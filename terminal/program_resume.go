@@ -32,6 +32,9 @@ const (
 	// resumeOwnerGone is the reason validateResumeOwner gives for a pid that
 	// is not running; verify then looks the pid up in the session.
 	resumeOwnerGone = "owner not running"
+	// resumeOwnerUnreadable is the reason for a pid /proc could not be read
+	// for; it proves neither that the pid runs nor that it is gone.
+	resumeOwnerUnreadable = "owner unreadable"
 )
 
 // programResumeGrace is how long a record outlives its owner's exit. The
@@ -87,6 +90,31 @@ func WithProgramResume(on bool) Option {
 type procIdentity struct {
 	pid   int
 	start uint64
+}
+
+// procState is what one /proc read says about a pid.
+type procState uint8
+
+const (
+	// procUnknown: the read failed for a reason other than the pid's exit.
+	procUnknown procState = iota
+	procRunning
+	// procZombie: exited but unreaped, so its identity still holds.
+	procZombie
+	procGone
+)
+
+// procLiveness reports whether id still runs. A zombie, a gone pid and a pid
+// with another start time are procGone; a failed read is procUnknown.
+func procLiveness(id procIdentity) procState {
+	got, _, st := readProcIdentity(id.pid)
+	switch {
+	case st == procUnknown:
+		return procUnknown
+	case st != procRunning || got != id:
+		return procGone
+	}
+	return procRunning
 }
 
 // resumeOwner is one owner's record.
@@ -157,10 +185,10 @@ func (r *resumeRecords) started(pid int) {
 	if r == nil {
 		return
 	}
-	id, _, ok := readProcIdentity(pid)
+	id, _, st := readProcIdentity(pid)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !ok {
+	if st != procRunning && st != procZombie {
 		return
 	}
 	r.head = id
@@ -272,11 +300,11 @@ func (r *resumeRecords) running() []procIdentity {
 }
 
 // check stamps every owner found gone at now and drops records whose grace
-// has passed.
+// has passed. An owner whose read failed stays running for the next poll.
 func (r *resumeRecords) check(now time.Time) {
 	var gone []procIdentity
 	for _, id := range r.running() {
-		if !procAlive(id) {
+		if procLiveness(id) == procGone {
 			gone = append(gone, id)
 		}
 	}
@@ -434,14 +462,15 @@ func (r *resumeRecords) storeLocked(v *resumeVerdict, prev *resumeOwner, now tim
 	}
 	if v.gone {
 		// Shown for the grace from the exit, never longer.
-		switch {
-		case prev != nil && !prev.exitedAt.IsZero():
+		o.exitedAt = now
+		if prev != nil && !prev.exitedAt.IsZero() {
 			o.exitedAt = prev.exitedAt
-		case v.rep.PID == r.head.pid && !r.headGoneAt.IsZero():
-			o.exitedAt = r.headGoneAt
-		default:
-			o.exitedAt = now
 		}
+	}
+	// verify read the owner outside r.mu, so headExited may have stamped
+	// every record since; a record stored after it must not outlive it.
+	if !r.headGoneAt.IsZero() && (o.exitedAt.IsZero() || o.exitedAt.After(r.headGoneAt)) {
+		o.exitedAt = r.headGoneAt
 	}
 	r.owners[v.rep.PID] = o
 	r.poke()
@@ -508,16 +537,22 @@ func validateResumeOwner(pid int, head procIdentity) (owner procIdentity, chain 
 	if head.pid == 0 {
 		return procIdentity{}, nil, "session process unknown"
 	}
-	id, ppid, ok := readProcIdentity(pid)
-	if !ok {
+	id, ppid, st := readProcIdentity(pid)
+	switch st {
+	case procUnknown:
+		return procIdentity{}, nil, resumeOwnerUnreadable
+	case procZombie, procGone:
 		return procIdentity{}, nil, resumeOwnerGone
 	}
 	if id == head {
 		return id, nil, ""
 	}
 	for range resumeMaxHops {
-		parent, next, ok := readProcIdentity(ppid)
-		if !ok {
+		parent, next, st := readProcIdentity(ppid)
+		if st == procUnknown {
+			return procIdentity{}, nil, resumeOwnerUnreadable
+		}
+		if st == procGone {
 			break
 		}
 		chain = append(chain, parent)

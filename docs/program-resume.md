@@ -52,7 +52,7 @@ The engine keeps one record per owner, up to 16 per session. A report for a 17th
 
 ## How long a record lasts
 
-A record ends when its owner sends `clear`, or when a later report for that owner is rejected. It also ends when its owner exits on its own. The engine checks running owners every 250 milliseconds and keeps a record for one second after its owner was seen gone, including a record the owner reported as it exited. A report never lengthens that second. When the session's first process exits on its own, every record of the session ends one second later.
+A record ends when its owner sends `clear`, or when a later report for that owner is rejected. It also ends when its owner exits on its own. The engine checks running owners every 250 milliseconds and keeps a record for one second after its owner was seen gone, including a record the owner reported as it exited. A `/proc` read that fails for any reason other than the process being gone proves nothing: the owner is checked again at the next poll, and a report whose owner cannot be read is rejected. A report never lengthens that second. When the session's first process exits on its own, every record of the session ends one second later.
 
 `Close`, `Shutdown`, the idle reaper and a manager shutdown keep the records. A record whose owner had already been gone for more than one second is dropped then, and the rest stay, whatever exits afterwards. The one-second grace covers a host shutdown that reaches the program a moment before the server, which is the case the protocol asks a terminal to keep. A longer grace would bring back a program the user had just quit. Reports that arrive after the session was closed are ignored.
 

@@ -6,6 +6,4 @@ package terminal
 // WithProgramResume sets no token and the session holds no record.
 const programResumeSupported = false
 
-func readProcIdentity(int) (procIdentity, int, bool) { return procIdentity{}, 0, false }
-
-func procAlive(procIdentity) bool { return false }
+func readProcIdentity(int) (procIdentity, int, procState) { return procIdentity{}, 0, procUnknown }

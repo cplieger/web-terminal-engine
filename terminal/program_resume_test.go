@@ -482,7 +482,7 @@ func awaitNotRunning(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(waitPatience)
 	for {
-		if _, _, ok := readProcIdentity(pid); !ok {
+		if _, _, st := readProcIdentity(pid); st != procRunning {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -623,29 +623,29 @@ func TestProcAliveTellsARecycledPID(t *testing.T) {
 		name string
 		stat []byte
 		want procIdentity
-		ok   bool
+		st   procState
 		ppid int
 	}{
-		{"running", line("S", 900), procIdentity{pid: 42, start: 900}, true, 41},
-		{"recycled", line("R", 901), procIdentity{pid: 42, start: 901}, true, 41},
-		{"zombie", line("Z", 900), procIdentity{}, false, 0},
-		{"dead", line("X", 900), procIdentity{}, false, 0},
-		{"truncated", []byte("42 (a) S 41"), procIdentity{}, false, 0},
-		{"no comm end", []byte("42 (a S 41"), procIdentity{}, false, 0},
+		{"running", line("S", 900), procIdentity{pid: 42, start: 900}, procRunning, 41},
+		{"recycled", line("R", 901), procIdentity{pid: 42, start: 901}, procRunning, 41},
+		{"zombie", line("Z", 900), procIdentity{pid: 42, start: 900}, procZombie, 41},
+		{"dead", line("X", 900), procIdentity{}, procGone, 0},
+		{"truncated", []byte("42 (a) S 41"), procIdentity{}, procUnknown, 0},
+		{"no comm end", []byte("42 (a S 41"), procIdentity{}, procUnknown, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			id, ppid, ok := parseProcIdentity(42, c.stat)
-			if id != c.want || ok != c.ok || ppid != c.ppid {
-				t.Errorf("parseProcIdentity = %+v, %d, %v; want %+v, %d, %v", id, ppid, ok, c.want, c.ppid, c.ok)
+			id, ppid, st := parseProcIdentity(42, c.stat)
+			if id != c.want || st != c.st || ppid != c.ppid {
+				t.Errorf("parseProcIdentity = %+v, %d, %v; want %+v, %d, %v", id, ppid, st, c.want, c.ppid, c.st)
 			}
 		})
 	}
-	self, _, ok := readProcIdentity(os.Getpid())
-	if !ok || !procAlive(self) {
+	self, _, st := readProcIdentity(os.Getpid())
+	if st != procRunning || procLiveness(self) != procRunning {
 		t.Fatal("the test process does not read as alive")
 	}
-	if procAlive(procIdentity{pid: self.pid, start: self.start + 1}) {
+	if procLiveness(procIdentity{pid: self.pid, start: self.start + 1}) != procGone {
 		t.Error("a pid with another start time reads as the same process")
 	}
 }

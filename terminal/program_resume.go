@@ -3,10 +3,16 @@ package terminal
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
@@ -60,6 +66,73 @@ type ProgramResume struct {
 func (r ProgramResume) clone() ProgramResume {
 	r.Argv = slices.Clone(r.Argv)
 	return r
+}
+
+// UnmarshalJSON refuses an argv element or cwd that is not a JSON string of
+// Unicode scalar values. encoding/json would read a null as "" and an
+// unpaired surrogate escape as U+FFFD, a command no writer stored.
+func (r *ProgramResume) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Cwd  json.RawMessage   `json:"cwd"`
+		Argv []json.RawMessage `json:"argv"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var out ProgramResume
+	if raw.Cwd != nil {
+		if !scalarJSONString(raw.Cwd) {
+			return errResumeText
+		}
+		_ = json.Unmarshal(raw.Cwd, &out.Cwd)
+	}
+	if raw.Argv != nil {
+		out.Argv = make([]string, len(raw.Argv))
+		for i, a := range raw.Argv {
+			if !scalarJSONString(a) {
+				return errResumeText
+			}
+			_ = json.Unmarshal(a, &out.Argv[i])
+		}
+	}
+	*r = out
+	return nil
+}
+
+var errResumeText = errors.New("program resume argv or cwd is not a string of Unicode scalar values")
+
+// scalarJSONString reports whether raw, one well-formed JSON value, is a
+// string whose \u escapes all decode to Unicode scalar values.
+func scalarJSONString(raw json.RawMessage) bool {
+	if len(raw) < 2 || raw[0] != '"' {
+		return false
+	}
+	s := string(raw[1 : len(raw)-1])
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			continue
+		}
+		i++
+		if s[i] != 'u' {
+			continue
+		}
+		r := escapedRune(s[i+1 : i+5])
+		i += 4
+		if !utf16.IsSurrogate(r) {
+			continue
+		}
+		if !strings.HasPrefix(s[i+1:], `\u`) || utf16.DecodeRune(r, escapedRune(s[i+3:i+7])) == utf8.RuneError {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
+// escapedRune decodes the four hex digits of a JSON \u escape.
+func escapedRune(hex string) rune {
+	n, _ := strconv.ParseUint(hex, 16, 16)
+	return rune(n)
 }
 
 // WithRestoredProgram makes the session start out holding rec, as a session

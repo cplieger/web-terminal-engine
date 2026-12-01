@@ -68,8 +68,8 @@ var (
 // CaptureSessionSet snapshots the sessions, their order, the layout and each
 // session's SessionInfo.ProgramResume as one manager state. resume runs once
 // per kept session outside the manager lock (it may call List); nil stores no
-// tokens. A cleanly exited session is left out, read live; a crashed one is
-// kept, up to MaxSessionSetSessions in display order. A token over
+// tokens. A cleanly exited session without a record is left out, read live,
+// and up to MaxSessionSetSessions are kept in display order. A token over
 // MaxResumeTokenBytes or not valid UTF-8 is dropped; then tokens, and after
 // them records, go from the last session backwards until the set fits
 // MaxSessionSetBytes, so the result always passes ParseSessionSet.
@@ -80,11 +80,12 @@ func (m *SessionManager) CaptureSessionSet(resume func(SessionInfo) string) Sess
 	return captureSessionSet(list, cleanExit, layout, resume)
 }
 
-// captureSessionSet builds the set from list; cleanExit[i] drops list[i].
+// captureSessionSet builds the set from list; cleanExit[i] drops list[i]
+// unless it holds a record.
 func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, resume func(SessionInfo) string) SessionSet {
 	kept := make([]SessionInfo, 0, len(list))
 	for i := range list {
-		if !cleanExit[i] && len(kept) < MaxSessionSetSessions {
+		if (!cleanExit[i] || list[i].ProgramResume != nil) && len(kept) < MaxSessionSetSessions {
 			kept = append(kept, list[i])
 		}
 	}
@@ -93,6 +94,12 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 	for i := range kept {
 		info := &kept[i]
 		ids[i] = info.ID
+		var stored *ProgramResume
+		if rec := info.ProgramResume; rec != nil {
+			own := rec.clone()
+			own.PID = 0
+			stored = &own
+		}
 		var token string
 		if resume != nil {
 			token = resume(*info)
@@ -102,12 +109,7 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		if len(token) > MaxResumeTokenBytes || !utf8.ValidString(token) {
 			token = ""
 		}
-		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token}
-		if rec := info.ProgramResume; rec != nil {
-			stored := rec.clone()
-			stored.PID = 0
-			entries[i].ProgramResume = &stored
-		}
+		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored}
 	}
 	set := SessionSet{
 		Version:  SessionSetVersion,
@@ -360,6 +362,10 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		if stop = ctx.Err(); stop != nil {
 			res.Skipped += len(set.Sessions) - i
 			break
+		}
+		if rec := entry.ProgramResume; rec != nil {
+			own := rec.clone()
+			entry.ProgramResume = &own
 		}
 		spec, ok := plan(ctx, i, entry)
 		if !ok {

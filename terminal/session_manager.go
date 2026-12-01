@@ -783,16 +783,16 @@ func (m *SessionManager) listSnapshot(layout *PaneLayout, cleanExit *[]bool) []S
 	// Read after the unlock, as every handler getter is: an end before the start
 	// shows at once, without waiting for a sweep to commit it.
 	for i := range items {
+		// The exit before the record: a session seen exited has drained its
+		// PTY, so the record read next includes a clear sent before the exit.
+		if cleanExit != nil {
+			exited, crashed := items[i].handler.exitOutcome()
+			items[i].cleanExit = exited && !crashed
+		}
 		if reason := items[i].handler.exitReason(); reason != "" {
 			items[i].info.Status, items[i].info.EndReason = StatusEnded, reason
 		}
 		items[i].info.ProgramResume = items[i].handler.programResumeInfo()
-	}
-	if cleanExit != nil {
-		for i := range items {
-			exited, crashed := items[i].handler.exitOutcome()
-			items[i].cleanExit = exited && !crashed
-		}
 	}
 	slices.SortFunc(items, func(a, b listItem) int {
 		return compareSessionOrder(

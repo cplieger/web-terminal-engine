@@ -62,7 +62,7 @@ No other sequence changes a record, because any displayed text can send one. A h
 
 `SessionInfo.ProgramResume` carries the session's record in `List` and in the result of `CreateWith`, with the owner's pid. It is never sent to a client. The REST list and the status stream leave it out, because a record is a command line that can hold a secret.
 
-`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`, without the pid. `ParseSessionSet` refuses a set whose stored record breaks the `argv` and `cwd` rules above. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
+`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`, without the pid. A session whose program exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set whose stored record breaks the `argv` and `cwd` rules above. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
 
 ## Resuming a record
 

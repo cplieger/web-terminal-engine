@@ -10,9 +10,9 @@ Sessions end when the server stops. A host that wants them back after a restart 
 
 `(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal.
 
-The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. Pass `nil` to store no tokens. The callback runs outside the manager lock, so it may call `List`.
+The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. The callback gets its own copy of the record, and `plan` below gets its own copy of the entry's record, so either may change it. Pass `nil` to store no tokens. The callback runs outside the manager lock, so it may call `List`.
 
-The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits, then records the same way.
+The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, unless it still holds a record inside the one-second exit grace, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits, then records the same way.
 
 ## Reading it back
 
@@ -24,7 +24,7 @@ Marshal the set with `encoding/json` and store it. A set that holds records is a
 - Each alias is empty or valid, and no two are equal.
 - Each pinned title is already clean, as `SetSessionPinnedTitle` would store it.
 - Each resume token is at most 1024 bytes.
-- Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
+- Each record's `argv` elements and `cwd` are JSON strings, with no `null` and no unpaired surrogate escape such as `\ud800`. Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
 - The layout's indices are in range and distinct, and its shape follows the [pane layout rules](sessions.md#pane-layout).
 
 ## Restoring

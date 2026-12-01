@@ -24,7 +24,7 @@ A report is ignored when it has no effect at all, and rejected when the engine v
 4. The report has a `pid`, and exactly one of `argv` and `clear`. `clear` is `1`. A `need` value names only keys the engine knows. Otherwise the report is rejected.
 5. Each `argv` element and the `cwd` are standard base64 of UTF-8 text with no control character. Padding is optional, and correct when present. The first element is an absolute path, or a bare name that does not start with `-`. The `cwd` is an absolute path. Otherwise the report is rejected.
 
-Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is earlier than the last accepted report for the same `pid` is ignored, so a replayed report cannot replace a newer one. The engine keeps that time for up to 64 `pid`s and forgets a time once it is more than 60 seconds old. A report from a new `pid` while 64 recent times are kept is rejected.
+Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is earlier than the last accepted report for the same `pid` is ignored and changes nothing. A report with the same `time` is applied, so the check stops a replay only once a later second has been accepted. The engine keeps that time for up to 64 `pid`s and forgets a time once it is more than 60 seconds old. A report from a new `pid` while 64 recent times are kept is rejected.
 
 | Report | Result |
 | --- | --- |
@@ -38,13 +38,13 @@ Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is ear
 | A `need` naming a key the engine does not implement | Rejected |
 | More than 256 `argv` elements | Rejected |
 | A `pid` that is missing, malformed, repeated or above 2147483647 | Rejected |
-| A command whose `pid` is not running and holds no record in the session, or is not the session's first process or one of its descendants | Rejected |
+| A command whose `pid` is not running, is not the session's first process and holds no record in the session, or is not the session's first process or one of its descendants | Rejected |
 
 The engine accepts an OSC payload of up to 4096 bytes (a full sequence of up to 4100 bytes) and up to 256 `argv` elements, above the protocol's floors of 2048 bytes for the full sequence and 64 elements.
 
 ## Which process owns a record
 
-The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A report from the session's first process, or from an owner that holds a record, still counts as that owner when the engine reads it just after the process exited, since a program often reports as it quits; a command it reports then ends one second after the exit. A `clear` report is accepted from any `pid`, because it can only remove a record.
+The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A report from the session's first process, or from an owner that holds a record, still counts as that owner when the engine reads it just after the process exited, since a program often reports as it quits; a command it reports then ends one second after the engine sees the exit, which for the first process is the exit itself. A `clear` report is accepted from any `pid`, because it can only remove a record.
 
 The engine keeps one record per owner, up to 16 per session. A report for a 17th owner is rejected, so a program that floods reports cannot push out its parent's record.
 

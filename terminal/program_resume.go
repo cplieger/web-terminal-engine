@@ -38,7 +38,7 @@ const (
 // spec counts an owner that exited shortly before the terminal ended as
 // running, so a host-wide shutdown that reaches the program before the server
 // keeps its record, and calls "a second or two" enough; longer brings back a
-// program the user just quit. A var so tests can shorten it.
+// program the user just quit. A var so tests can set it.
 var programResumeGrace = time.Second
 
 // ProgramResume is an OSC 7577 record: the command a program in the session

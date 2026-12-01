@@ -235,6 +235,9 @@ type resumeRecords struct {
 	token   string
 	session SessionID
 	head    procIdentity
+	// headPID is the first process's pid, kept so learnHead can read its
+	// identity again when the read in started fails.
+	headPID int
 	seq     uint64
 	// timeFloor is the latest time noteTimeLocked dropped from last: a
 	// report earlier than it may come from a pid whose time was forgotten,
@@ -281,17 +284,35 @@ func (r *resumeRecords) started(pid int) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	r.headPID = pid
+	r.mu.Unlock()
+	r.learnHead()
+}
+
+// learnHead reads the first process's identity while it is unknown and
+// returns what is known. The process is unreaped until headExited, so its
+// pid still names it; a failed read is retried at the next call.
+func (r *resumeRecords) learnHead() procIdentity {
+	r.mu.Lock()
+	head, pid := r.head, r.headPID
+	unknown := head.pid == 0 && pid != 0 && r.headGoneAt.IsZero()
+	r.mu.Unlock()
+	if !unknown {
+		return head
+	}
 	id, _, st := readProcIdentity(pid)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if st != procRunning && st != procZombie {
-		return
+	if (st != procRunning && st != procZombie) || r.head.pid != 0 || !r.headGoneAt.IsZero() {
+		return r.head
 	}
 	r.head = id
 	if r.restored != nil {
 		r.restored.id, r.restored.rec.PID = id, pid
 		r.poke()
 	}
+	return id
 }
 
 func (r *resumeRecords) poke() {
@@ -531,10 +552,7 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	if verdict == vt.ProgramResumeIgnored || rep.PID == 0 {
 		return v
 	}
-	r.mu.Lock()
-	head := r.head
-	r.mu.Unlock()
-	owner, chain, reason := validateResumeOwner(rep.PID, head)
+	owner, chain, reason := validateResumeOwner(rep.PID, r.learnHead())
 	command := verdict == vt.ProgramResumeAccepted && !rep.Clear
 	if reason == resumeOwnerGone || (reason == resumeOwnerUnreadable && !command) {
 		r.mu.Lock()

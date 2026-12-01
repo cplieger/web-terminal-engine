@@ -165,3 +165,45 @@ func TestProgramResume_unreadableProcIsNotAnExit(t *testing.T) {
 		}
 	})
 }
+
+// failProcStatOnce makes the next /proc stat read fail with EMFILE.
+func failProcStatOnce(t *testing.T) {
+	t.Helper()
+	old := readProcStat
+	failed := false
+	readProcStat = func(pid int) ([]byte, error) {
+		if !failed {
+			failed = true
+			return nil, syscall.EMFILE
+		}
+		return old(pid)
+	}
+	t.Cleanup(func() { readProcStat = old })
+}
+
+// TestProgramResume_unreadableFirstProcessIsReadAgain: a failed read of the
+// first process when it starts leaves it to be read at the next report.
+func TestProgramResume_unreadableFirstProcessIsReadAgain(t *testing.T) {
+	t.Run("a later command from it is accepted", func(t *testing.T) {
+		head := spawn(t, "sleep", "60").Process.Pid
+		r := newTestRecords(t, nil)
+		failProcStatOnce(t)
+		r.started(head)
+		now := time.Now()
+		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog"))}, now)
+		if _, ok := r.chosen(now); !ok {
+			t.Error("the first process's command was not accepted")
+		}
+	})
+	t.Run("a later clear from it ends the restored record", func(t *testing.T) {
+		head := spawn(t, "sleep", "60").Process.Pid
+		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
+		failProcStatOnce(t)
+		r.started(head)
+		now := time.Now()
+		r.apply([]string{resumeBody(r.token, head, now.Unix(), "clear=1")}, now)
+		if rec, ok := r.chosen(now); ok {
+			t.Errorf("chosen = %+v, want the restored record ended", rec)
+		}
+	})
+}

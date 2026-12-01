@@ -4,7 +4,7 @@
 
 web-terminal-engine puts a real terminal in a web page, with a Go server that runs each program in a PTY and a TypeScript renderer that draws it in the browser.
 
-The server keeps each terminal's screen and scrollback, so a browser that reconnects, reloads or opens a second tab gets the same screen back. A host can [restore sessions](docs/session-restore.md) after a restart. The Go module needs Go 1.27.2 or later and Linux, macOS or another Unix-like system, and depends on `coder/websocket`, `creack/pty`, `golang.org/x/sys` and `cplieger/go/textsafe`. The TypeScript package has no runtime dependencies. web-terminal-engine is licensed under MPL-2.0.
+The server keeps each terminal's screen and scrollback, so a browser that reconnects, reloads or opens a second tab sees the same screen. A host can [restore sessions](docs/session-restore.md) and their [programs](docs/program-resume.md) after a restart. The Go module needs Go 1.27.2 or later and Linux, macOS or another Unix-like system, and depends on `coder/websocket`, `creack/pty`, `golang.org/x/sys` and `cplieger/go/textsafe`. The TypeScript package has no runtime dependencies. web-terminal-engine is licensed under MPL-2.0.
 
 ## Why use it
 
@@ -13,7 +13,7 @@ web-terminal-engine is built for Go servers that host terminals people come back
 - A reconnect resends only the lines the browser missed.
 - One server runs many sessions, with a REST API, a status stream and a shared tab order and pane layout.
 - On Linux, a closed session's processes are stopped, even ones that called `setsid()`.
-- The DOM renderer holds your place in scrollback, and a helper turns your own toolbar buttons into keys.
+- The DOM renderer holds your place in scrollback, and a helper turns toolbar buttons into keys.
 - You can upgrade the Go and TypeScript halves separately.
 
 Consider [xterm.js](https://github.com/xtermjs/xterm.js) if you want a browser terminal you connect to a PTY yourself. It has an optional GPU-accelerated renderer and a screen reader mode. Consider [ttyd](https://github.com/tsl0922/ttyd) if you want a command-line tool that shares a terminal over the web, with basic authentication and SSL.
@@ -130,7 +130,8 @@ The engine reads these sequences and does nothing with them:
 
 - [Sessions and processes](docs/sessions.md) covers the session manager, its routes, statuses and process cleanup.
 - [Restoring sessions](docs/session-restore.md) covers saving the session set and bringing it back after a restart.
-- [Security for embedders](docs/security-model.md) covers origins, session ids, caching and logs.
+- [Program resume](docs/program-resume.md) covers the commands programs report over OSC 7577, their records and how to resume them.
+- [Security for embedders](docs/security-model.md) covers origins, session ids, caching, logs and program resume tokens.
 - [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging and restoring after a reload.
 - [Colors, links and input](docs/rendering.md) covers the palette, contrast, character width, links, keyboard and mouse.
 - [Wire protocol and compatibility](docs/wire-protocol.md) covers frames, revisions and the manifest.

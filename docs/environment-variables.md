@@ -15,7 +15,7 @@ The engine reads no environment itself. Your server parses its own configuration
 
 The names carry no prefix. An operator setting one knows the app they run, not the library that serves its terminal, so a component prefix would name something they never chose.
 
-The variable the engine adds to a session's child environment is different and keeps its prefix. `WT_SESSION_REAP`, described in [Sessions and processes](sessions.md#session-reaping), is not an operator setting. It lands in one shared namespace beside everything the system and the user's shell set, so there the prefix prevents a collision.
+The variables the engine adds to a session's child environment are different. `WT_SESSION_REAP`, described in [Sessions and processes](sessions.md#session-reaping), is not an operator setting. It lands in one shared namespace beside everything the system and the user's shell set, so there the prefix prevents a collision. `OSC7577_TOKEN` is the session's [program resume](program-resume.md) token, which the engine sets for the first process only when the handler has `WithProgramResume(true)`. Its name comes from the protocol. The engine removes both from the inherited environment and from `WithEnv`, option or not, so an outer session's values never reach a child.
 
 Two rules keep the list useful:
 

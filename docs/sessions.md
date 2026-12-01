@@ -6,7 +6,7 @@ This page covers the server side of the Go `terminal` package. It describes one 
 
 `NewHandler(command, ...Option)` returns a `Handler` that runs `command` in a PTY and serves one WebSocket. Mount it with `RegisterRoutes(mux)`, which serves `/ws`, or use it as an `http.Handler` directly. The handler owns the PTY lifecycle, the binary wire protocol, reconnect with scrollback replay, and an adaptive ping.
 
-The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment` and `WithContainmentSampleInterval`.
+The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment`, `WithContainmentSampleInterval`, `WithProgramResume` and `WithRestoredProgram`.
 
 A handler stops in one of two ways:
 
@@ -94,7 +94,7 @@ While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layo
 
 ## Saving and restoring the session set
 
-Sessions end when the server stops. [Restoring sessions](session-restore.md) covers how a host saves the session set and brings it back after a restart.
+Sessions end when the server stops. [Restoring sessions](session-restore.md) covers how a host saves the session set and brings it back after a restart. A session built with `WithProgramResume(true)` also keeps the command its program reports over `OSC 7577`, which a host can save with the set and resume. [Program resume](program-resume.md) covers the reports, the records and their lifetime.
 
 ## Status, activity and titles
 
@@ -203,6 +203,8 @@ A session created through `POST /api/sessions`, and a `Handler` served on its ow
 
 A session's process inherits the server's environment plus a default terminal identity: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=iTerm.app` and `TERM_PROGRAM_VERSION=3.6.6`. This identity advertises truecolor, `OSC 9;4` progress reporting and DEC 2026 synchronized output, which the engine implements. `WithEnv` values come after these defaults, so your entry for the same variable wins.
 
+With `WithProgramResume(true)`, the first process also gets the session's `OSC7577_TOKEN`. The engine removes `WT_SESSION_REAP` and `OSC7577_TOKEN` from both the inherited environment and `WithEnv`, so only its own values reach the process.
+
 ### Session reaping
 
 On Linux, a closed session does not leave processes behind. A child that calls `setsid()` leaves its process group and its session, so neither `kill(-pgid)` nor the `SIGHUP` from closing the PTY reaches it. A process moved to init has no ancestry left to follow. Some agent runtimes do exactly this, and some never exit on end of input.
@@ -229,4 +231,4 @@ The engine waits on the processes it spawns, and nothing else. A server running 
 
 ### Platforms
 
-The PTY needs a Unix-like system such as Linux or macOS. Session reaping does nothing outside Linux. `NewContainment` returns an error there, and the process-based title falls back to the command's name.
+The PTY needs a Unix-like system such as Linux or macOS. Session reaping and program resume do nothing outside Linux. `NewContainment` returns an error there, and the process-based title falls back to the command's name.

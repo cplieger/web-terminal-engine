@@ -8,13 +8,15 @@ Sessions end when the server stops. A host that wants them back after a restart 
 
 ## Capturing the set
 
-`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It holds no session id, because a session id lets anyone who has it attach to that terminal.
+`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal.
 
-The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. The callback runs outside the manager lock, so it may call `List`. The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits.
+The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. Pass `nil` to store no tokens. The callback runs outside the manager lock, so it may call `List`.
+
+The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits, then records the same way.
 
 ## Reading it back
 
-Marshal the set with `encoding/json` and store it. Write it atomically with owner-only permissions: write a temporary file, sync it, rename it over the old file, then sync the directory. A crash then leaves the old set or the new one, never a partial file. Read it back with a bounded read, refusing a file over `MaxSessionSetBytes` before reading it whole. `ParseSessionSet(data)` reads it back and refuses the whole set, wrapping `ErrInvalidSessionSet`, when any of these rules fails:
+Marshal the set with `encoding/json` and store it. A set that holds records is as sensitive as a shell startup file. Write it atomically with owner-only permissions: write a temporary file, sync it, rename it over the old file, then sync the directory. A crash then leaves the old set or the new one, never a partial file. Read it back with a bounded read, refusing a file over `MaxSessionSetBytes` before reading it whole. `ParseSessionSet(data)` reads it back and refuses the whole set, wrapping `ErrInvalidSessionSet`, when any of these rules fails:
 
 - The data is at most 1 MiB, is valid UTF-8, and is one JSON object with nothing after it. Unknown fields are ignored.
 - `version` is 1.
@@ -22,11 +24,12 @@ Marshal the set with `encoding/json` and store it. Write it atomically with owne
 - Each alias is empty or valid, and no two are equal.
 - Each pinned title is already clean, as `SetSessionPinnedTitle` would store it.
 - Each resume token is at most 1024 bytes.
+- Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
 - The layout's indices are in range and distinct, and its shape follows the [pane layout rules](sessions.md#pane-layout).
 
 ## Restoring
 
-`(*SessionManager).RestoreSessionSet(ctx, set, plan)` creates the sessions in order. For each entry, `plan` returns the `CreateSpec` to use, or `false` to skip it. A host uses `plan` to turn its token back into a command, for example a program's resume flag.
+`(*SessionManager).RestoreSessionSet(ctx, set, plan)` creates the sessions in order. For each entry, `plan` returns the `CreateSpec` to use, or `false` to skip it. A host uses `plan` to turn its token or the entry's record back into a command, for example a program's resume flag. Build a session that resumes a record with `WithRestoredProgram(*entry.ProgramResume)`, so it holds the record before its program reports again. [Program resume](program-resume.md#resuming-a-record) lists what a host that runs a record must do.
 
 The restore then puts the restored sessions first in the order and shows the stored layout over them. A client that set its own order or layout while the restore ran keeps it. One create that fails is logged and counted in `Failed`, and the rest continue. A cancelled `ctx` or a `Shutdown` stops the restore early, and the sessions already restored are still arranged. A second call while one runs returns `ErrRestoreRunning`.
 

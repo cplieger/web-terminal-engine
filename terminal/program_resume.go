@@ -159,8 +159,8 @@ func WithProgramResume(on bool) Option {
 }
 
 // WithProgramResumeChange calls fn each time the session's chosen record may
-// have changed: after reports were applied, and once a record's exit grace
-// has passed. A host that saves the records calls ProgramResume or
+// have changed: after reports stored or removed a record, and once a
+// record's exit grace has passed. A host that saves the records calls ProgramResume or
 // CaptureSessionSet from it, or wakes the goroutine that does. fn runs on the
 // PTY reader or a timer goroutine, may run more than once per change, and
 // must not block. It has no effect without WithProgramResume(true).
@@ -494,32 +494,36 @@ func (r *resumeRecords) commit(bodies []string, now time.Time) {
 	if len(bodies) == 0 {
 		return
 	}
-	r.apply(bodies, now)
+	changed := r.apply(bodies, now)
 	r.mu.Lock()
 	r.pending--
 	r.mu.Unlock()
 	r.settled.Broadcast()
-	if r.changed != nil {
+	if changed && r.changed != nil {
 		r.changed()
 	}
 }
 
-// apply verifies and applies report bodies in order. It reads /proc and so
-// must not run under the handler's lock.
-func (r *resumeRecords) apply(bodies []string, now time.Time) {
+// apply verifies and applies report bodies in order and reports whether any
+// stored or removed a record. It reads /proc and so must not run under the
+// handler's lock.
+func (r *resumeRecords) apply(bodies []string, now time.Time) (changed bool) {
 	if r == nil {
-		return
+		return false
 	}
 	for _, body := range bodies {
-		if reason := r.handle(body, now); reason != "" {
+		reason, did := r.handle(body, now)
+		changed = changed || did
+		if reason != "" {
 			r.log.Debug("terminal: program resume report not accepted",
 				"session", LogID(r.session), "reason", reason)
 		}
 	}
+	return changed
 }
 
-// handle applies one report and returns why it was not accepted, or "".
-func (r *resumeRecords) handle(body string, now time.Time) string {
+// handle applies one report; see applyLocked.
+func (r *resumeRecords) handle(body string, now time.Time) (reason string, changed bool) {
 	v := r.verify(body, now)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -576,30 +580,30 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 }
 
 // applyLocked applies a verified report and returns why it was not accepted,
-// or "".
-func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
+// or "", and whether it stored or removed a record. A rejected report can
+// still remove one, so changed is not the same as accepted.
+func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) (reason string, changed bool) {
 	rep := &v.rep
 	switch {
 	case v.verdict == vt.ProgramResumeIgnored:
-		return rep.Reason
+		return rep.Reason, false
 	case rep.PID == 0:
-		return rep.Reason // no owner, so nothing to remove
+		return rep.Reason, false // no owner, so nothing to remove
 	}
 	if last, ok := r.last[rep.PID]; ok && rep.Time < last {
-		return "time earlier than the owner's last accepted report"
+		return "time earlier than the owner's last accepted report", false
 	}
 	if rep.Time < r.timeFloor {
-		return "time earlier than a forgotten report"
+		return "time earlier than a forgotten report", false
 	}
 	r.sweepLocked(now)
 	prev := r.recordOfLocked(rep.PID)
 	r.limitLocked(v, prev, now)
 	if v.verdict == vt.ProgramResumeRejected || rep.Clear {
-		r.removeLocked(v)
-		return rep.Reason
+		return rep.Reason, r.removeLocked(v)
 	}
 	r.storeLocked(v, prev, now)
-	return ""
+	return "", true
 }
 
 // limitLocked rejects an accepted report the session's limits refuse; prev
@@ -679,13 +683,16 @@ func (r *resumeRecords) knownOwnerLocked(pid int) (owner procIdentity, chain []p
 	return procIdentity{}, nil, false
 }
 
-// removeLocked removes the records of v's pid: its own, and the restored
-// record when the pid is in the session.
-func (r *resumeRecords) removeLocked(v *resumeVerdict) {
+// removeLocked removes the records of v's pid, its own and the restored
+// record when the pid is in the session, and reports whether it held any.
+func (r *resumeRecords) removeLocked(v *resumeVerdict) bool {
+	_, held := r.owners[v.rep.PID]
 	delete(r.owners, v.rep.PID)
+	ended := v.inSession && r.restored != nil
 	if v.inSession {
 		r.restored = nil
 	}
+	return held || ended
 }
 
 // noteTimeLocked keeps t as pid's last accepted report time, first dropping

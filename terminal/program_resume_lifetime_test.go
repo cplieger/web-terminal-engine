@@ -69,7 +69,7 @@ func TestProgramResume_reportVerifiedBeforeTheFirstProcessExits(t *testing.T) {
 	v := r.verify(resumeBody(r.token, head, now.Unix(), resumeArgv("prog")), now)
 	r.headExited(now)
 	r.mu.Lock()
-	reason := r.applyLocked(&v, now)
+	reason, _ := r.applyLocked(&v, now)
 	r.mu.Unlock()
 	if reason != "" {
 		t.Fatalf("applyLocked = %q, want accepted", reason)

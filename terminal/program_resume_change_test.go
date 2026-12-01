@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -55,6 +56,29 @@ func TestProgramResume_changeCallback(t *testing.T) {
 		h.handlePTYData(resumeReport(h.resume.token, pid, time.Now().Unix(), "clear=1"))
 		if rec, ok := awaitChange(t, h, calls, "after a clear"); ok {
 			t.Fatalf("record at the call = %+v; want none after the clear", rec)
+		}
+	})
+
+	t.Run("reports that change no record make no call", func(t *testing.T) {
+		opt, calls := changeSignal()
+		h, _ := startResumeSession(t, `exec sleep 60`, opt)
+		tok, pid, outside := h.resume.token, headPID(h), os.Getpid()
+		for name, report := range map[string][]byte{
+			"a report under another token":       resumeReport("other", pid, time.Now().Unix(), resumeArgv("a")),
+			"a clear with no record to end":      resumeReport(tok, pid, time.Now().Unix(), "clear=1"),
+			"a command from outside the session": resumeReport(tok, outside, time.Now().Unix(), resumeArgv("a")),
+			"a clear from outside the session":   resumeReport(tok, outside, time.Now().Unix(), "clear=1"),
+		} {
+			h.handlePTYData(report)
+			select {
+			case <-calls:
+				t.Errorf("%s made a change call", name)
+			default:
+			}
+		}
+		h.handlePTYData(resumeReport(tok, pid, time.Now().Unix(), resumeArgv("a")))
+		if rec, ok := awaitChange(t, h, calls, "after a command"); !ok || rec.Argv[0] != "a" {
+			t.Fatalf("record at the call = %+v, %v; want argv a", rec, ok)
 		}
 	})
 

@@ -15,6 +15,10 @@ func FuzzParseSessionSet_roundtrip(f *testing.F) {
 	f.Add([]byte(`{"version":1,"sessions":[],"layout":{"selected":"left","handle":0.5}}{"version":1}`))
 	f.Add([]byte(`{"version":1,"sessions":[{"alias":"a","resume":"NaN"}],"layout":{"left":0,"selected":"left","handle":NaN}}`))
 	f.Add([]byte("{\"version\":1,\"sessions\":[{\"alias\":\"a\",\"resume\":\"r\xffr\"}],\"layout\":{\"left\":0,\"selected\":\"left\",\"handle\":0.5}}"))
+	f.Add([]byte(`{"version":1,"sessions":[{"alias":"a","programResume":{"argv":["prog","-s","<x>"],"cwd":"/w"}},` +
+		`{"programResume":null}],"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"sessions":[{"programResume":{"argv":["./x","\u0007"],"cwd":"w","pid":3}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		set, err := ParseSessionSet(data)
 		if err != nil {

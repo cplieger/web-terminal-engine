@@ -10,12 +10,15 @@ import (
 	"slices"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
 // SessionSet is the persistable shape of the session set: the display order,
-// each session's public name, pinned title and an opaque host resume token,
-// and the pane layout by position. It holds no SessionID, because an id is a
-// capability.
+// each session's public name, pinned title, opaque host resume token and OSC
+// 7577 record, and the pane layout by position. It holds no SessionID,
+// because an id is a capability. A stored set that holds records is as
+// sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
 	Sessions []SessionSetEntry `json:"sessions"`
 	Layout   SessionSetLayout  `json:"layout"`
@@ -24,9 +27,13 @@ type SessionSet struct {
 
 // SessionSetEntry is one session of a SessionSet, in display order.
 type SessionSetEntry struct {
-	Alias       string `json:"alias"`
-	PinnedTitle string `json:"pinnedTitle,omitempty"`
-	Resume      string `json:"resume,omitempty"` // host-owned; untrusted on read
+	// ProgramResume is the session's OSC 7577 record at capture, PID zero;
+	// nil when it held none. ParseSessionSet checks it against the record
+	// rules; whether to resume it is the host's call (WithRestoredProgram).
+	ProgramResume *ProgramResume `json:"programResume,omitempty"`
+	Alias         string         `json:"alias"`
+	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
+	Resume        string         `json:"resume,omitempty"` // host-owned; untrusted on read
 }
 
 // SessionSetLayout is PaneLayout with each side an index into
@@ -59,13 +66,15 @@ var (
 )
 
 // CaptureSessionSet snapshots the live set: the sessions, their order and the
-// layout as one manager state. resume is called once per kept session, outside
-// the manager lock (it may call List). A session whose process has exited
-// cleanly is left out, read live; a crashed one is kept. Only the first
+// layout as one manager state, with each session's SessionInfo.ProgramResume.
+// resume is called once per kept session, outside the manager lock (it may
+// call List); a nil resume stores no tokens. A session whose process has
+// exited cleanly is left out, read live; a crashed one is kept. Only the first
 // MaxSessionSetSessions in display order are kept. A token over
-// MaxResumeTokenBytes or not valid UTF-8 is dropped, then tokens are dropped
-// from the last session backwards until the set marshals within
-// MaxSessionSetBytes, so the result always passes ParseSessionSet.
+// MaxResumeTokenBytes or not valid UTF-8 is dropped, then tokens, and after
+// them records, are dropped from the last session backwards until the set
+// marshals within MaxSessionSetBytes, so the result always passes
+// ParseSessionSet.
 func (m *SessionManager) CaptureSessionSet(resume func(SessionInfo) string) SessionSet {
 	var layout PaneLayout
 	var cleanExit []bool
@@ -86,13 +95,21 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 	for i := range kept {
 		info := &kept[i]
 		ids[i] = info.ID
+		var token string
+		if resume != nil {
+			token = resume(*info)
+		}
 		// json.Marshal would rewrite invalid UTF-8 to U+FFFD, silently handing
 		// the host back a different token than it gave.
-		token := resume(*info)
 		if len(token) > MaxResumeTokenBytes || !utf8.ValidString(token) {
 			token = ""
 		}
 		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token}
+		if rec := info.ProgramResume; rec != nil {
+			stored := rec.clone()
+			stored.PID = 0
+			entries[i].ProgramResume = &stored
+		}
 	}
 	set := SessionSet{
 		Version:  SessionSetVersion,
@@ -103,11 +120,12 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 	return set
 }
 
-// fitSessionSet drops resume tokens from the last entry backwards until set
-// marshals within MaxSessionSetBytes. MaxResumeTokenBytes alone does not bound
-// the JSON: an escaped control byte takes six. Without tokens a set at its
-// caps (aliases, sanitized pinned titles) marshals well under the limit, so
-// the loop always ends inside it.
+// fitSessionSet drops resume tokens, then records, from the last entry
+// backwards until set marshals within MaxSessionSetBytes. Neither cap bounds
+// the JSON alone: an escaped control byte in a token takes six bytes, as does
+// an escaped <, > or & in a record. Without both a set at its caps (aliases,
+// sanitized pinned titles) marshals well under the limit, so the loops always
+// end inside it.
 func fitSessionSet(set *SessionSet) {
 	data, err := json.Marshal(set)
 	if err != nil {
@@ -122,6 +140,15 @@ func fitSessionSet(set *SessionSet) {
 		enc, _ := json.Marshal(token)
 		size -= len(`,"resume":`) + len(enc)
 		set.Sessions[i].Resume = ""
+	}
+	for i := len(set.Sessions) - 1; i >= 0 && size > MaxSessionSetBytes; i-- {
+		rec := set.Sessions[i].ProgramResume
+		if rec == nil {
+			continue
+		}
+		enc, _ := json.Marshal(rec)
+		size -= len(`"programResume":,`) + len(enc)
+		set.Sessions[i].ProgramResume = nil
 	}
 }
 
@@ -163,7 +190,8 @@ func ParseSessionSet(data []byte) (SessionSet, error) {
 // invalidEntries names the first entry rule broken, or "".
 func invalidEntries(entries []SessionSetEntry) string {
 	seen := make(map[string]struct{}, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.Alias != "" {
 			if !validSessionAlias(e.Alias) {
 				return fmt.Sprintf("entry %d: alias outside [A-Za-z0-9_-]{1,64}", i)
@@ -173,12 +201,22 @@ func invalidEntries(entries []SessionSetEntry) string {
 			}
 			seen[e.Alias] = struct{}{}
 		}
-		if e.PinnedTitle != sanitizeTitle(e.PinnedTitle, maxPinnedTitleRunes) {
-			return fmt.Sprintf("entry %d: pinned title is not sanitized", i)
+		if rule := e.invalid(); rule != "" {
+			return fmt.Sprintf("entry %d: %s", i, rule)
 		}
-		if len(e.Resume) > MaxResumeTokenBytes {
-			return fmt.Sprintf("entry %d: resume token longer than %d bytes", i, MaxResumeTokenBytes)
-		}
+	}
+	return ""
+}
+
+// invalid names the first rule e breaks on its own, or "".
+func (e *SessionSetEntry) invalid() string {
+	switch r := e.ProgramResume; {
+	case e.PinnedTitle != sanitizeTitle(e.PinnedTitle, maxPinnedTitleRunes):
+		return "pinned title is not sanitized"
+	case len(e.Resume) > MaxResumeTokenBytes:
+		return fmt.Sprintf("resume token longer than %d bytes", MaxResumeTokenBytes)
+	case r != nil && !vt.ValidProgramResumeCommand(r.Argv, r.Cwd):
+		return "program resume record breaks the argv or cwd rules"
 	}
 	return ""
 }

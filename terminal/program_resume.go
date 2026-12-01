@@ -477,3 +477,12 @@ func (r *resumeRecords) hasRecordedAncestorLocked(o *resumeOwner, now time.Time)
 func (h *Handler) ProgramResume() (ProgramResume, bool) {
 	return h.resume.chosen(time.Now())
 }
+
+// programResumeInfo is ProgramResume in SessionInfo's form.
+func (h *Handler) programResumeInfo() *ProgramResume {
+	rec, ok := h.ProgramResume()
+	if !ok {
+		return nil
+	}
+	return &rec
+}

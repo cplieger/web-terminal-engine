@@ -63,7 +63,15 @@ func sameSetLayout(a, b SessionSetLayout) bool {
 }
 
 func sameSessionSet(a, b SessionSet) bool {
-	return a.Version == b.Version && slices.Equal(a.Sessions, b.Sessions) && sameSetLayout(a.Layout, b.Layout)
+	return a.Version == b.Version && slices.EqualFunc(a.Sessions, b.Sessions, sameSetEntry) && sameSetLayout(a.Layout, b.Layout)
+}
+
+// sameSetEntry compares entries by value, records included.
+func sameSetEntry(a, b SessionSetEntry) bool {
+	ra, rb := a.ProgramResume, b.ProgramResume
+	a.ProgramResume, b.ProgramResume = nil, nil
+	return a == b && (ra == nil) == (rb == nil) &&
+		(ra == nil || slices.Equal(ra.Argv, rb.Argv) && ra.Cwd == rb.Cwd && ra.PID == rb.PID)
 }
 
 func TestCaptureSessionSet(t *testing.T) {
@@ -118,8 +126,8 @@ func TestCaptureSessionSet(t *testing.T) {
 		},
 		Layout: SessionSetLayout{Left: new(1), Selected: PaneLeft, Handle: 0.3, Open: true},
 	}
-	if !slices.Equal(got.Sessions, want.Sessions) {
-		t.Errorf("Sessions = %+q, want %+q (exited dropped, crashed kept, oversize and invalid-UTF-8 tokens dropped)",
+	if !slices.EqualFunc(got.Sessions, want.Sessions, sameSetEntry) {
+		t.Errorf("Sessions = %+v, want %+v (exited dropped, crashed kept, oversize and invalid-UTF-8 tokens dropped)",
 			got.Sessions, want.Sessions)
 	}
 	if !sameSetLayout(got.Layout, want.Layout) {
@@ -151,8 +159,8 @@ func TestCaptureSessionSet_readsExitLive(t *testing.T) {
 	}
 	got := m.CaptureSessionSet(func(SessionInfo) string { return "" })
 	want := []SessionSetEntry{{Alias: "alias-live"}}
-	if !slices.Equal(got.Sessions, want) {
-		t.Errorf("Sessions = %+q, want %+q (the exited session left out before any sweep)", got.Sessions, want)
+	if !slices.EqualFunc(got.Sessions, want, sameSetEntry) {
+		t.Errorf("Sessions = %+v, want %+v (the exited session left out before any sweep)", got.Sessions, want)
 	}
 }
 

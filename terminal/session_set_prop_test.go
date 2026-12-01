@@ -11,6 +11,14 @@ import (
 
 var propTitles = []string{"", "fix build", "日本語", "a b c"}
 
+// propRecords are records a session may be restored with; nil is none.
+var propRecords = []*ProgramResume{
+	nil,
+	{Argv: []string{"prog"}},
+	{Argv: []string{"/opt/prog", "--state", "<a & b>", ""}, Cwd: "/srv/w"},
+	{Argv: []string{"日本語", "\u2028"}, Cwd: "/"},
+}
+
 // propSide picks a session id from ids, or nil.
 func propSide(r *rand.Rand, ids []SessionID) *SessionID {
 	if len(ids) == 0 || r.IntN(3) == 0 {
@@ -83,6 +91,10 @@ func TestCaptureSessionSet_roundTripsThroughParse(t *testing.T) {
 			ends := r.IntN(3) == 0
 			if ends {
 				spec.Build = handlerRunning(t, "true")
+			} else if rec := propRecords[r.IntN(len(propRecords))]; rec != nil {
+				spec.Build = func(SessionID) *Handler {
+					return NewHandler([]string{"/bin/cat"}, WithLogger(nil), WithProgramResume(true), WithRestoredProgram(*rec))
+				}
 			}
 			info, err := m.CreateWith(spec)
 			if err != nil {

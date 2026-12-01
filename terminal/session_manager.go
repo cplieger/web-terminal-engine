@@ -44,8 +44,12 @@ type SessionID string
 //     remember (for example a session's first submitted line); not user-authored.
 type SessionInfo struct {
 	CreatedAt time.Time `json:"createdAt"`
-	ID        SessionID `json:"id"`    // marshals as a plain string; the wire shape is unchanged
-	Title     string    `json:"title"` // resolved display title (effectiveTitle)
+	// ProgramResume is the session's OSC 7577 record (Handler.ProgramResume),
+	// a copy; nil when it holds none. Never on the wire: a record is a
+	// command line, and may carry secrets.
+	ProgramResume *ProgramResume `json:"-"`
+	ID            SessionID      `json:"id"`    // marshals as a plain string; the wire shape is unchanged
+	Title         string         `json:"title"` // resolved display title (effectiveTitle)
 	// Alias is the session's short public name, safe to show in a URL: 1 to 64
 	// characters of [A-Za-z0-9_-], unique among live sessions, and NOT a
 	// capability (nothing attaches with it; only ID does). The manager mints a
@@ -469,6 +473,7 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool) (SessionInfo
 		ID: id, Alias: alias, PinnedTitle: pinned,
 		Title:  title,
 		Status: StatusIdle, CreatedAt: now, Order: order,
+		ProgramResume: h.programResumeInfo(),
 	}, nil
 }
 
@@ -781,6 +786,7 @@ func (m *SessionManager) listSnapshot(layout *PaneLayout, cleanExit *[]bool) []S
 		if reason := items[i].handler.exitReason(); reason != "" {
 			items[i].info.Status, items[i].info.EndReason = StatusEnded, reason
 		}
+		items[i].info.ProgramResume = items[i].handler.programResumeInfo()
 	}
 	if cleanExit != nil {
 		for i := range items {

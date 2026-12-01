@@ -101,7 +101,7 @@ func TestOSC7501DiscardRules(t *testing.T) {
 		{"msg over 2732 bytes encoded", "state=done:msg=" + strings.Repeat("QUFB", 684)},
 		{"msg over 2048 bytes decoded", "state=done:msg=" + strings.TrimRight(b64(strings.Repeat("a", 2049)), "=")},
 		{"title over 256 bytes encoded", "state=done:title=" + strings.Repeat("QUFB", 65)},
-		{"title at 257 bytes encoded", "state=done:title=" + b64(strings.Repeat("a", 192)) + "A"},
+		{"title at 193 bytes decoded", "state=done:title=" + b64(strings.Repeat("a", 193))},
 		{"payload over the OSC cap", "state=done:pad=" + strings.Repeat("a", maxOSCLen)},
 	}
 	for _, c := range cases {

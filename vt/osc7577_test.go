@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -264,14 +265,38 @@ func TestOSC7577ScreenQueue(t *testing.T) {
 			t.Errorf("TakeProgramResumeReports() = %q after RIS, DECSTR and an alt-screen switch", got)
 		}
 	})
-	t.Run("queue cap", func(t *testing.T) {
+	t.Run("queue cap drops the oldest", func(t *testing.T) {
 		s := New(24, 80, WithProgramResume(true))
-		for i := range programResumeMaxQueued + 3 {
-			s.Write(fmt.Appendf(nil, "\x1b]7577;%d\a", i))
+		body := strings.Repeat("a", 994) // a 1000-byte payload with its index
+		for i := range 10 {
+			s.Write(fmt.Appendf(nil, "\x1b]7577;%d%s\a", i, body))
 		}
 		got := s.TakeProgramResumeReports()
-		if len(got) != programResumeMaxQueued || got[0] != "0" {
-			t.Errorf("queued %d bodies starting %q, want the first %d", len(got), got[0], programResumeMaxQueued)
+		if len(got) != 8 || got[0] != "2"+body || got[7] != "9"+body {
+			t.Errorf("queued %d bodies, want the last 8 of 10 within %d bytes", len(got), 2*maxOSCLen)
+		}
+	})
+	t.Run("queue cap counts empty bodies", func(t *testing.T) {
+		s := New(24, 80, WithProgramResume(true))
+		s.Write(bytes.Repeat([]byte("\x1b]7577;\a"), 2*maxOSCLen))
+		if got := s.TakeProgramResumeReports(); len(got) != 2*maxOSCLen/len("7577;") {
+			t.Errorf("queued %d empty bodies, want %d", len(got), 2*maxOSCLen/len("7577;"))
+		}
+	})
+	t.Run("a full write after a carried buffer keeps every body", func(t *testing.T) {
+		s := New(24, 80, WithProgramResume(true))
+		long := strings.Repeat("a", maxOSCLen-len("7577;"))
+		s.Write([]byte("\x1b]7577;" + long))
+		write := []byte("\a")
+		var want []string
+		for i := 0; len(write)+len(fmt.Sprintf("\x1b]7577;%d\a", i)) <= maxOSCLen; i++ {
+			write = fmt.Appendf(write, "\x1b]7577;%d\a", i)
+			want = append(want, strconv.Itoa(i))
+		}
+		s.Write(write)
+		got := s.TakeProgramResumeReports()
+		if len(got) != len(want)+1 || got[0] != long || !slices.Equal(got[1:], want) {
+			t.Errorf("queued %d bodies, want all %d", len(got), len(want)+1)
 		}
 	})
 }

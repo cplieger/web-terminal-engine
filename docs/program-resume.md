@@ -16,7 +16,7 @@ The option needs `/proc` to check who owns a report, so it works on Linux only. 
 
 ## What a report must pass
 
-A report is ignored when it has no effect at all, and rejected when the engine verified it and refuses it. A rejected report removes the records of the process it names. The engine checks each report in the order the protocol sets:
+A report is ignored when it has no effect at all, and rejected when the engine verified it and refuses it. A rejected report removes the records of the process it names. A rejected report with no usable `pid` names no process, so it removes nothing. The engine checks each report in the order the protocol sets:
 
 1. The body ends with `:mac=` and 64 lowercase hexadecimal characters. The `mac` must equal the SHA-256 hash of the body before `:mac=`, then one `:`, then the session's token. Otherwise the report is ignored.
 2. The first `time` value is a whole number of seconds since the Unix epoch, within 60 seconds of the server's clock. Otherwise the report is ignored.
@@ -24,7 +24,7 @@ A report is ignored when it has no effect at all, and rejected when the engine v
 4. The report has a `pid`, and exactly one of `argv` and `clear`. `clear` is `1`. A `need` value names only keys the engine knows. Otherwise the report is rejected.
 5. Each `argv` element and the `cwd` are standard base64 of UTF-8 text with no control character. Padding is optional, and correct when present. The first element is an absolute path, or a bare name that does not start with `-`. The `cwd` is an absolute path. Otherwise the report is rejected.
 
-Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is earlier than the last accepted report for the same `pid` is ignored, so a replayed report cannot replace a newer one.
+Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is earlier than the last accepted report for the same `pid` is ignored, so a replayed report cannot replace a newer one. The engine keeps that time for up to 64 `pid`s and forgets a time once it is more than 60 seconds old. A report from a new `pid` while 64 recent times are kept is rejected.
 
 | Report | Result |
 | --- | --- |
@@ -37,13 +37,14 @@ Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is ear
 | A relative `cwd` | Rejected |
 | A `need` naming a key the engine does not implement | Rejected |
 | More than 256 `argv` elements | Rejected |
-| A `pid` that is not running, is not the session's first process or one of its descendants, or is above 2147483647 | Rejected |
+| A `pid` that is missing, malformed, repeated or above 2147483647 | Rejected |
+| A command whose `pid` is not running, or is not the session's first process or one of its descendants | Rejected |
 
 The engine accepts a sequence of up to 4096 bytes and up to 256 `argv` elements, above the protocol's floors of 2048 bytes and 64 elements.
 
 ## Which process owns a record
 
-The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A `clear` report is not checked, because it can only remove a record.
+The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A `clear` report is accepted from any `pid`, because it can only remove a record.
 
 The engine keeps one record per owner, up to 16 per session. A report for a 17th owner is rejected, so a program that floods reports cannot push out its parent's record.
 
@@ -65,7 +66,7 @@ No other sequence changes a record, because any displayed text can send one. A h
 
 ## Resuming a record
 
-`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, owned by its first process, so a set saved before the program reports again still holds it. The restored record ends at the first report the session accepts or rejects, or when the first process exits. A record that breaks the `argv` and `cwd` rules is ignored.
+`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, owned by its first process, so a set saved before the program reports again still holds it. The restored record ends when the session accepts or rejects a report whose `pid` is the first process or one of its descendants, or when the first process exits. A report from any other `pid` leaves it in place. A record that breaks the `argv` and `cwd` rules is ignored.
 
 A host that runs a record owes the protocol these rules:
 

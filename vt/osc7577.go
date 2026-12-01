@@ -21,17 +21,21 @@ const (
 	// sequence unread, which the spec treats as a cut report.
 	programResumeMaxBody = maxOSCLen - len("7577;")
 	programResumeMaxArgs = 256
-	// programResumeMaxCommand caps the decoded bytes of argv and cwd together,
-	// so a stored command is never larger than a report could carry.
+	// programResumeMaxCommand caps the decoded bytes of argv and cwd together
+	// at the largest report body, an upper bound on what a report carries.
 	programResumeMaxCommand = programResumeMaxBody
-	// programResumeWindow is how far a report's time may sit from the
-	// terminal's clock; the spec's SHOULD value.
-	programResumeWindow = 60 * time.Second
-	// programResumeMaxQueued bounds the report bodies a Screen holds between
-	// takes; a later one is dropped.
-	programResumeMaxQueued = 16
+	// programResumeMaxQueued bounds the OSC payload bytes a Screen queues
+	// between takes: a full OSC buffer carried into a Write plus a Write of
+	// maxOSCLen bytes, so a caller taking after each such Write loses no body.
+	programResumeMaxQueued = 2 * maxOSCLen
 	programResumeMACLen    = 64
 )
+
+// ProgramResumeWindow is how far a report's time may sit from the terminal's
+// clock, the Program Resume Protocol's SHOULD value for time. A report time
+// kept for the per-pid ordering rule can be dropped once it is older than
+// this, since it orders no report ParseProgramResume still lets through.
+const ProgramResumeWindow = 60 * time.Second
 
 // ProgramResumeVerdict is what the Program Resume Protocol makes of one report.
 type ProgramResumeVerdict uint8
@@ -134,7 +138,7 @@ func programResumeTime(signed string, now time.Time) (unix int64, reason string)
 		if !ok {
 			return 0, "time malformed or too large"
 		}
-		n, window := now.Unix(), int64(programResumeWindow/time.Second)
+		n, window := now.Unix(), int64(ProgramResumeWindow/time.Second)
 		if t < n-window || t > n+window {
 			return 0, "time outside the window"
 		}
@@ -240,19 +244,25 @@ func (f *programResumeFields) owner() int {
 	return 0
 }
 
-// command decodes argv and cwd once every earlier rule passed.
+// command decodes argv and cwd once every earlier rule passed and checks
+// them: a command against ValidProgramResumeCommand, a clear's cwd alone.
 func (f *programResumeFields) command() (argv []string, cwd string) {
 	if f.reason == "" && f.hasArgv {
 		argv, f.reason = decodeProgramResumeArgv(f.argv)
 	}
 	if f.reason == "" && f.hasCwd {
 		var ok bool
-		if cwd, ok = decodeProgramResumeText(f.cwd); !ok || cwd == "" || !validProgramResumeCwd(cwd) {
-			f.fail("cwd not an absolute path")
+		// A present but empty cwd would pass below as an absent one.
+		if cwd, ok = decodeProgramResumeBase64(f.cwd); !ok || cwd == "" {
+			f.fail("cwd not base64 of a path")
 		}
 	}
-	if f.reason == "" && f.hasArgv && !ValidProgramResumeCommand(argv, cwd) {
-		f.fail("argv breaks the command rules")
+	switch {
+	case f.reason != "":
+	case f.hasArgv && !ValidProgramResumeCommand(argv, cwd):
+		f.fail("argv or cwd breaks the command rules")
+	case f.hasClear && !validProgramResumeCwd(cwd):
+		f.fail("cwd not an absolute path")
 	}
 	return argv, cwd
 }
@@ -279,26 +289,25 @@ func decodeProgramResumeArgv(v string) (argv []string, reason string) {
 	}
 	argv = make([]string, 0, n)
 	for el := range strings.SplitSeq(v, ",") {
-		text, ok := decodeProgramResumeText(el)
+		text, ok := decodeProgramResumeBase64(el)
 		if !ok {
-			return nil, "argv element not base64 of control-free text"
+			return nil, "argv element not base64"
 		}
 		argv = append(argv, text)
 	}
 	return argv, ""
 }
 
-// decodeProgramResumeText decodes standard base64, unpadded when it holds no
-// "=" and correctly padded otherwise, to text that passes
-// isProgramResumeText. The value set excludes the CR and LF the decoder
-// would skip.
-func decodeProgramResumeText(v string) (string, bool) {
+// decodeProgramResumeBase64 decodes standard base64, unpadded when it holds
+// no "=" and correctly padded otherwise. The value set excludes the CR and LF
+// the decoder would skip.
+func decodeProgramResumeBase64(v string) (string, bool) {
 	enc := base64.RawStdEncoding
 	if strings.Contains(v, "=") {
 		enc = base64.StdEncoding
 	}
 	b, err := enc.DecodeString(v)
-	if err != nil || !isProgramResumeText(string(b)) {
+	if err != nil {
 		return "", false
 	}
 	return string(b), true
@@ -370,12 +379,23 @@ func isLowerHex(v string) bool {
 }
 
 // handleOsc7577 queues one report body for TakeProgramResumeReports when the
-// screen was built WithProgramResume(true).
+// screen was built WithProgramResume(true), dropping the oldest bodies once
+// the queue passes programResumeMaxQueued bytes.
 func (s *Screen) handleOsc7577(data string) {
-	if s.programResume && len(s.resumeReports) < programResumeMaxQueued {
-		s.resumeReports = append(s.resumeReports, data)
+	if !s.programResume {
+		return
+	}
+	s.resumeReports = append(s.resumeReports, data)
+	s.resumeQueued += osc7577Payload(data)
+	for s.resumeQueued > programResumeMaxQueued {
+		s.resumeQueued -= osc7577Payload(s.resumeReports[0])
+		s.resumeReports = s.resumeReports[1:]
 	}
 }
+
+// osc7577Payload is the OSC buffer bytes body took, so an empty body still
+// counts against the queue bound.
+func osc7577Payload(body string) int { return len("7577;") + len(body) }
 
 // WithProgramResume makes the screen queue each OSC 7577 report body for
 // TakeProgramResumeReports. Off by default: the screen holds no token, so it
@@ -385,10 +405,12 @@ func WithProgramResume(on bool) Option {
 }
 
 // TakeProgramResumeReports returns the OSC 7577 report bodies queued since the
-// last take, oldest first, and clears the queue. No escape sequence, RIS
-// included, removes a queued body.
+// last take, oldest first, and clears the queue. A caller that takes after
+// every Write of at most 4096 bytes gets every body; with longer gaps the
+// oldest bodies are dropped. No escape sequence, RIS included, removes a
+// queued body.
 func (s *Screen) TakeProgramResumeReports() []string {
 	r := s.resumeReports
-	s.resumeReports = nil
+	s.resumeReports, s.resumeQueued = nil, 0
 	return r
 }

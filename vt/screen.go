@@ -94,6 +94,8 @@ type Screen struct {
 	rightMargin      int
 	Height           int
 	Width            int
+	// resumeQueued is the OSC payload bytes resumeReports holds.
+	resumeQueued int
 	// Progress holds the last ConEmu OSC 9;4 progress state: -1 when none has
 	// been seen, else the state (0 off, 1 value, 2 error, 3 indeterminate,
 	// 4 paused). Set only by an OSC 9;4 sequence; a program that never emits

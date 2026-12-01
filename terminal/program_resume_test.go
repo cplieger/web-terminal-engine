@@ -26,9 +26,13 @@ import (
 // resumeBody builds a signed OSC 7577 body for pid at time t, with pairs
 // after pid and time, as a reporting program computes it.
 func resumeBody(token string, pid int, t int64, pairs string) string {
-	body := fmt.Sprintf("pid=%d:time=%d:%s", pid, t, pairs)
-	sum := sha256.Sum256([]byte(body + ":" + token))
-	return body + ":mac=" + hex.EncodeToString(sum[:])
+	return signResumeBody(token, fmt.Sprintf("pid=%d:time=%d:%s", pid, t, pairs))
+}
+
+// signResumeBody appends the mac of signed under token.
+func signResumeBody(token, signed string) string {
+	sum := sha256.Sum256([]byte(signed + ":" + token))
+	return signed + ":mac=" + hex.EncodeToString(sum[:])
 }
 
 // resumeReport wraps resumeBody in its escape sequence.
@@ -177,6 +181,27 @@ func TestProgramResume_records(t *testing.T) {
 	})
 }
 
+// TestProgramResume_everyReportOfAReadApplies: an owner's clear behind a
+// burst of other reports in one PTY read still withdraws its record.
+func TestProgramResume_everyReportOfAReadApplies(t *testing.T) {
+	h, _ := startResumeSession(t, "exec sleep 60")
+	tok, pid, now := h.resume.token, headPID(h), time.Now().Unix()
+	h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog")))
+	var read []byte
+	for range 20 {
+		read = append(read, resumeReport("another-token-of-26-chars0", pid, now, resumeArgv("x"))...)
+	}
+	read = append(read, resumeReport(tok, pid, now, "clear=1")...)
+	if len(read) > ptyReadBuf {
+		t.Fatalf("the burst is %d bytes, more than one %d-byte read", len(read), ptyReadBuf)
+	}
+	h.handlePTYData(read)
+	assertNoResume(t, h)
+	if ptyReadBuf > 4096 {
+		t.Errorf("ptyReadBuf = %d, past the 4096-byte Write the screen queues whole", ptyReadBuf)
+	}
+}
+
 func TestProgramResume_ownerOutsideTheSessionIsRejected(t *testing.T) {
 	h, _ := startResumeSession(t, "exec sleep 60")
 	now := time.Now().Unix()
@@ -221,6 +246,23 @@ func TestProgramResume_ownerCap(t *testing.T) {
 	}
 }
 
+// TestProgramResume_expiredOwnersFreeTheCap: owners gone past the grace stop
+// counting against the owner cap, though no owner is left running to wake
+// the exit poll.
+func TestProgramResume_expiredOwnersFreeTheCap(t *testing.T) {
+	h, dir := startResumeSession(t, fmt.Sprintf(`for i in $(seq %d); do sleep 60 & echo $! >> kids; done; wait`, resumeMaxOwners+1))
+	kids := awaitPIDs(t, dir, "kids", resumeMaxOwners+1)
+	tok, now := h.resume.token, time.Now().Unix()
+	for _, pid := range kids[:resumeMaxOwners] {
+		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("kid")))
+		killPID(t, pid)
+	}
+	awaitResume(t, h, "dropped after every owner exited", func(_ ProgramResume, ok bool) bool { return !ok })
+	next := kids[resumeMaxOwners]
+	h.handlePTYData(resumeReport(tok, next, time.Now().Unix(), resumeArgv("next")))
+	assertResume(t, h, ProgramResume{Argv: []string{"next"}, PID: next})
+}
+
 // TestProgramResume_reportingPIDCap: the per-pid times the ordering rule keeps
 // are bounded, and a time older than the window frees its slot.
 func TestProgramResume_reportingPIDCap(t *testing.T) {
@@ -238,6 +280,18 @@ func TestProgramResume_reportingPIDCap(t *testing.T) {
 	later := at.Add(61 * time.Second)
 	h.resume.apply([]string{resumeBody(tok, head, later.Unix(), resumeArgv("prog"))}, later)
 	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: head})
+
+	t.Run("a pruned owner's clear at the cap removes its record", func(t *testing.T) {
+		last := later.Add(61 * time.Second)
+		fill = fill[:0]
+		for i := range resumeMaxPIDs {
+			fill = append(fill, resumeBody(tok, 2_000_000+i, last.Unix(), "clear=1"))
+		}
+		h.resume.apply(fill, last)
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: head})
+		h.resume.apply([]string{resumeBody(tok, head, last.Unix(), "clear=1")}, last)
+		assertNoResume(t, h)
+	})
 }
 
 func TestProgramResume_optionOff(t *testing.T) {
@@ -504,15 +558,37 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("kid")))
 		assertResume(t, h, ProgramResume{Argv: []string{"kid"}, PID: kid})
 	})
-	t.Run("ended by a rejection", func(t *testing.T) {
-		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
-		h.handlePTYData(resumeReport(h.resume.token, os.Getpid(), time.Now().Unix(), resumeArgv("x")))
+	t.Run("ended by a descendant's rejection", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; wait`, WithRestoredProgram(saved))
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("./x")))
 		assertNoResume(t, h)
 	})
-	t.Run("ended by a clear", func(t *testing.T) {
-		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
-		h.handlePTYData(resumeReport(h.resume.token, 999999, time.Now().Unix(), "clear=1"))
+	t.Run("ended by a descendant's clear", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; wait`, WithRestoredProgram(saved))
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), "clear=1"))
 		assertNoResume(t, h)
+	})
+	t.Run("kept through reports from no process of the session", func(t *testing.T) {
+		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
+		want := saved
+		want.PID = headPID(h)
+		tok, now := h.resume.token, time.Now().Unix()
+		cases := []struct{ name, body string }{
+			{"foreign clear", resumeBody(tok, 999999, now, "clear=1")},
+			{"foreign command", resumeBody(tok, os.Getpid(), now, resumeArgv("x"))},
+			{"foreign rejection", resumeBody(tok, 999999, now, resumeArgv("./x"))},
+			{"no pid", signResumeBody(tok, fmt.Sprintf("time=%d:clear=1", now))},
+			{"pid past int32", signResumeBody(tok, fmt.Sprintf("pid=2147483648:time=%d:clear=1", now))},
+			{"repeated pid", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=%d:time=%d:clear=1", want.PID, want.PID, now))},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				h.resume.apply([]string{c.body}, time.Now())
+				assertResume(t, h, want)
+			})
+		}
 	})
 	t.Run("ended by the first process's exit", func(t *testing.T) {
 		h, dir := startResumeSession(t, `while [ ! -e go ]; do sleep 0.05; done`, WithRestoredProgram(saved))

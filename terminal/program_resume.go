@@ -21,14 +21,11 @@ const (
 	// ancestor's record.
 	resumeMaxOwners = 16
 	// resumeMaxPIDs caps the pids whose last accepted report time is kept for
-	// the spec's ordering rule; a report from one more pid is ignored.
+	// the spec's ordering rule; a report from one more pid is rejected.
 	resumeMaxPIDs = 64
 	// resumeMaxHops bounds the parent walk from an owner to the session's
 	// first process.
 	resumeMaxHops = 64
-	// resumeTimeWindow matches the parser's time window: a kept time older
-	// than it can order no report the parser still lets through.
-	resumeTimeWindow = 60
 	// resumeOwnerPoll is how often owners are checked for an exit while any
 	// is running; the lag only lengthens the grace below.
 	resumeOwnerPoll = 250 * time.Millisecond
@@ -49,7 +46,8 @@ type ProgramResume struct {
 	Cwd string `json:"cwd,omitempty"`
 	// Argv is the command, one element per argument, the first the program.
 	Argv []string `json:"argv"`
-	// PID is the owning process; 0 when no running process owns the record.
+	// PID is the owning process when the report was accepted, which may
+	// since have exited; 0 for a restored record before its session starts.
 	PID int `json:"-"`
 }
 
@@ -60,10 +58,10 @@ func (r ProgramResume) clone() ProgramResume {
 
 // WithRestoredProgram makes the session start out holding rec, as a session
 // resumed from a saved record does: the record is owned by the session's
-// first process until the first report the session accepts or rejects, or
-// that process's exit. rec.PID is ignored. It has no effect without
-// WithProgramResume(true), or when rec breaks the argv and cwd rules
-// (vt.ValidProgramResumeCommand).
+// first process until the session accepts or rejects a report whose pid is
+// that process or a descendant, or that process exits. rec.PID is ignored.
+// It has no effect without WithProgramResume(true), or when rec breaks the
+// argv and cwd rules (vt.ValidProgramResumeCommand).
 func WithRestoredProgram(rec ProgramResume) Option {
 	rec = rec.clone()
 	return func(c *handlerConfig) { c.restoredProgram = &rec }
@@ -283,6 +281,13 @@ func (r *resumeRecords) check(now time.Time) {
 			o.exitedAt = now
 		}
 	}
+	r.sweepLocked(now)
+}
+
+// sweepLocked drops the records whose grace has passed at now. watch sleeps
+// once no owner runs, so applyLocked sweeps too: otherwise expired owners
+// would hold the resumeMaxOwners slots for good.
+func (r *resumeRecords) sweepLocked(now time.Time) {
 	for pid, o := range r.owners {
 		if !r.shownLocked(o, now) {
 			delete(r.owners, pid)
@@ -315,29 +320,37 @@ func (r *resumeRecords) handle(body string, now time.Time) string {
 	return r.applyLocked(&v, now)
 }
 
-// resumeVerdict is one report after the parse and, for a command, the owner
-// check.
+// resumeVerdict is one report after the parse and the owner check.
 type resumeVerdict struct {
 	chain   []procIdentity
 	rep     vt.ProgramResumeReport
 	owner   procIdentity
 	verdict vt.ProgramResumeVerdict
+	// inSession is set when the report's pid is the session's first process
+	// or a descendant, the owners that can end the restored record.
+	inSession bool
 }
 
-// verify parses body and validates a command's owner through /proc, outside
-// r.mu.
+// verify parses body and validates its pid through /proc, outside r.mu. A
+// command from a pid outside the session is rejected; a clear or a rejected
+// report keeps its verdict and only learns whether the pid is in the session.
 func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	rep, verdict := vt.ParseProgramResume(body, r.token, now)
 	v := resumeVerdict{rep: rep, verdict: verdict}
-	if verdict != vt.ProgramResumeAccepted || rep.Clear {
+	if verdict == vt.ProgramResumeIgnored || rep.PID == 0 {
 		return v
 	}
 	r.mu.Lock()
 	head := r.head
 	r.mu.Unlock()
-	var reason string
-	if v.owner, v.chain, reason = validateResumeOwner(rep.PID, head); reason != "" {
+	owner, chain, reason := validateResumeOwner(rep.PID, head)
+	v.inSession = reason == ""
+	switch {
+	case verdict != vt.ProgramResumeAccepted || rep.Clear:
+	case reason != "":
 		v.verdict, v.rep.Reason = vt.ProgramResumeRejected, reason
+	default:
+		v.owner, v.chain = owner, chain
 	}
 	return v
 }
@@ -351,27 +364,25 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 		return "session closed"
 	case v.verdict == vt.ProgramResumeIgnored:
 		return rep.Reason
+	case rep.PID == 0:
+		return rep.Reason // no owner, so nothing to remove
 	}
 	if last, ok := r.last[rep.PID]; ok && rep.Time < last {
 		return "time earlier than the owner's last accepted report"
 	}
+	r.sweepLocked(now)
 	_, held := r.owners[rep.PID]
 	if v.verdict == vt.ProgramResumeAccepted && !rep.Clear && !held && len(r.owners) >= resumeMaxOwners {
 		v.verdict, rep.Reason = vt.ProgramResumeRejected, "too many owners"
 	}
-	if v.verdict == vt.ProgramResumeRejected {
-		delete(r.owners, rep.PID)
-		r.restored = nil
+	if v.verdict == vt.ProgramResumeAccepted && !r.noteTimeLocked(rep.PID, rep.Time, now) {
+		v.verdict, rep.Reason = vt.ProgramResumeRejected, "too many reporting pids"
+	}
+	if v.verdict == vt.ProgramResumeRejected || rep.Clear {
+		r.removeLocked(v)
 		return rep.Reason
 	}
-	if !r.noteTimeLocked(rep.PID, rep.Time, now) {
-		return "too many reporting pids"
-	}
 	r.restored = nil
-	if rep.Clear {
-		delete(r.owners, rep.PID)
-		return ""
-	}
 	r.seq++
 	if r.owners == nil {
 		r.owners = make(map[int]*resumeOwner)
@@ -386,13 +397,22 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 	return ""
 }
 
+// removeLocked removes the records of v's pid: its own, and the restored
+// record when the pid is in the session.
+func (r *resumeRecords) removeLocked(v *resumeVerdict) {
+	delete(r.owners, v.rep.PID)
+	if v.inSession {
+		r.restored = nil
+	}
+}
+
 // noteTimeLocked keeps t as pid's last accepted report time, first dropping
 // times too old to order any report; false when pid is new and the set is
 // full.
 func (r *resumeRecords) noteTimeLocked(pid int, t int64, now time.Time) bool {
 	if _, known := r.last[pid]; !known {
 		for p, kept := range r.last {
-			if kept < now.Unix()-resumeTimeWindow {
+			if kept < now.Add(-vt.ProgramResumeWindow).Unix() {
 				delete(r.last, p)
 			}
 		}

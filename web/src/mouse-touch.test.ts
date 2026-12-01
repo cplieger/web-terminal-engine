@@ -211,6 +211,18 @@ describe("a one-finger vertical swipe under mouse tracking sends wheel reports",
     expect(sent).toEqual([]);
   });
 
+  it("leaves the swipe to the browser when the move past the slop cannot be cancelled", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 200 });
+    const at = { x: 16, y: 200 - 2 * CELL_H };
+    const touch = new Touch({ identifier: 1, target: term, clientX: at.x, clientY: at.y });
+    const init = { bubbles: true, cancelable: false, touches: [touch], changedTouches: [touch] };
+    term.dispatchEvent(new TouchEvent("touchmove", init));
+    expect(move(term, { x: 16, y: 200 - 4 * CELL_H }).defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
   it("sends no modifier bits", () => {
     track();
     const { term, sent } = setup();
@@ -572,6 +584,76 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
   });
 });
 
+// A native fling consumes the touch that stops it (Chromium
+// TapSuppressionController, Android ScrollView.onInterceptTouchEvent); a
+// cancelled touchend dispatches no compatibility mouse events or click
+// (https://w3c.github.io/touch-events/#mouse-events).
+describe("a tap that stops a fling is not a click", () => {
+  it("cancels the stopping tap's touchend and sends nothing more", () => {
+    track();
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    move(term, { x: 18, y: 203 }, lift + 30);
+    expect(end(term, { x: 18, y: 203 }, lift + 40).defaultPrevented).toBe(true);
+    runFrames(lift + 48, lift + 20 * TAU_MS);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("cancels it after a repaint removed the touched node", () => {
+    track();
+    const term = document.createElement("div");
+    const span = document.createElement("span");
+    term.appendChild(span);
+    const { sent } = setup(term);
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(span, { x: 16, y: 200 }, lift + 20);
+    term.replaceChildren(document.createElement("span"));
+    expect(end(span, { x: 16, y: 200 }, lift + 40).defaultPrevented).toBe(true);
+    expect(sent.length).toBeGreaterThan(12);
+  });
+
+  it("cancels the tap that stops a two-finger coast", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [], pair(600 - 192), 1100);
+    frame(1116);
+    const atStop = sum(deltas);
+    start(term, { x: 16, y: 200 }, 1120);
+    expect(end(term, { x: 16, y: 200 }, 1130).defaultPrevented).toBe(true);
+    runFrames(1132, 1100 + 20 * TAU_MS);
+    expect(sum(deltas)).toBe(atStop);
+  });
+
+  it("leaves the next tap a click", () => {
+    track();
+    const { term } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(term, { x: 16, y: 200 }, lift + 20);
+    end(term, { x: 16, y: 200 }, lift + 40);
+    start(term, { x: 16, y: 200 }, lift + 200);
+    expect(end(term, { x: 16, y: 200 }, lift + 260).defaultPrevented).toBe(false);
+  });
+
+  it("leaves the touchend of a fling that ended on its own", () => {
+    track();
+    const { term } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    runFrames(lift + 16, lift + 20 * TAU_MS);
+    expect(frames.size).toBe(0);
+    start(term, { x: 16, y: 200 }, lift + 30 * TAU_MS);
+    expect(end(term, { x: 16, y: 200 }, lift + 30 * TAU_MS + 50).defaultPrevented).toBe(false);
+  });
+});
+
 // A tap's click is the browser's compatibility mouse events (Touch Events,
 // "Interaction with Mouse Events and click"), which the mouse handlers already
 // report; e2e/touch-mouse.e2e.test.ts proves the real sequence. The touch
@@ -584,7 +666,7 @@ describe("a tap under mouse tracking is a click", () => {
     start(term, { x: 16, y: 32 });
     move(term, { x: 18, y: 35 });
     term.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", bubbles: true }));
-    end(term, { x: 18, y: 35 });
+    expect(end(term, { x: 18, y: 35 }).defaultPrevented).toBe(false);
     const mouse = { clientX: 18, clientY: 35, button: 0, bubbles: true, cancelable: true };
     term.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 1 }));
     term.dispatchEvent(new MouseEvent("mouseup", { ...mouse, buttons: 0 }));

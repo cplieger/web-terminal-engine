@@ -81,12 +81,17 @@ function wheelCells(log: string): Set<string> {
 }
 
 // The page records each wheel report the client sends and each binary frame it
-// receives, on page time, plus the time of the last touchend.
+// receives, on page time, plus the times of the last touchstart and touchend.
 async function openTerminal(page: Page, baseURL: string): Promise<void> {
   await page.goto(baseURL);
   await page.addScriptTag({ content: bundle });
   await page.evaluate(() => {
-    const probe = { reports: [] as number[], frames: [] as number[], touchEndAt: 0 };
+    const probe = {
+      reports: [] as number[],
+      frames: [] as number[],
+      touchStartAt: 0,
+      touchEndAt: 0,
+    };
     window.__probe = probe;
     const watched = new WeakSet<WebSocket>();
     const decode = (data: unknown): string => {
@@ -123,6 +128,13 @@ async function openTerminal(page: Page, baseURL: string): Promise<void> {
       }
       send.call(this, data);
     };
+    document.addEventListener(
+      "touchstart",
+      () => {
+        probe.touchStartAt = performance.now();
+      },
+      { capture: true },
+    );
     document.addEventListener(
       "touchend",
       () => {
@@ -164,30 +176,31 @@ interface Drag {
   fingers?: number[];
 }
 
-// The last move and the lift go out back to back: a CDP round trip can take
-// longer than the 40 ms after which a lift counts as a stopped finger.
+// Every event carries a timestamp on the drag's own clock, so the launch
+// velocity and the 40 ms stopped-finger rule see the gesture as written, not
+// the CDP latency of a loaded host.
 async function drag(page: Page, d: Drag): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
+  const t0 = Date.now() / 1000;
+  const stepMs = d.stepMs ?? 16;
   const points = (y: number) => (d.fingers ?? [0]).map((dx, id) => ({ x: 200 + dx, y, id }));
-  const move = (k: number) =>
+  const send = (type: "touchStart" | "touchMove" | "touchEnd", atMs: number, y?: number) =>
     cdp.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: points(d.fromY + ((d.toY - d.fromY) * k) / d.steps),
+      type,
+      touchPoints: y === undefined ? [] : points(y),
+      timestamp: t0 + atMs / 1000,
     });
-  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(d.fromY) });
-  for (let k = 1; k < d.steps; k++) {
-    await move(k);
-    await page.waitForTimeout(d.stepMs ?? 16);
+  await send("touchStart", 0, d.fromY);
+  for (let k = 1; k <= d.steps; k++) {
+    await send("touchMove", k * stepMs, d.fromY + ((d.toY - d.fromY) * k) / d.steps);
+    if (k < d.steps) {
+      await page.waitForTimeout(stepMs);
+    }
   }
-  const last = move(d.steps);
   if (d.restMs !== undefined) {
-    await last;
     await page.waitForTimeout(d.restMs);
   }
-  await Promise.all([
-    last,
-    cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }),
-  ]);
+  await send("touchEnd", d.steps * stepMs + (d.restMs ?? 4));
   await cdp.detach();
 }
 
@@ -285,6 +298,25 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     const got = await settledLog(log);
     expect(count(got, WHEEL_UP)).toBe(0);
     expect(wheelCells(got).size).toBe(1);
+  });
+
+  test("a tap during a fling stops it and reaches the program as nothing", async ({ page }) => {
+    await drag(page, { fromY: 700, toY: 300, steps: 5, stepMs: 16 });
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () => window.__probe!.reports.filter((t) => t > window.__probe!.touchEndAt).length,
+          ),
+        { timeout: 3000 },
+      )
+      .toBeGreaterThan(0);
+    await page.touchscreen.tap(100, 170);
+    const got = await settledLog(log);
+    const { reports, touchStartAt } = await page.evaluate(() => window.__probe!);
+    expect(touchStartAt - reports.at(-1)!).toBeLessThan(100);
+    expect(reports.filter((t) => t > touchStartAt)).toEqual([]);
+    expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+[Mm]`, "g"))).toBeNull();
   });
 
   test("a tap reaches the program as one press and one release", async ({ page }) => {
@@ -416,6 +448,6 @@ declare const WTE: Pick<typeof import("../src/index.js"), "createTerminalEngine"
 declare global {
   interface Window {
     __engine?: TerminalEngine;
-    __probe?: { reports: number[]; frames: number[]; touchEndAt: number };
+    __probe?: { reports: number[]; frames: number[]; touchStartAt: number; touchEndAt: number };
   }
 }

@@ -191,6 +191,12 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   let drag: TouchDrag | null = null;
   let pan: TouchPan | null = null;
   let fling: Fling | null = null;
+  // The touch that stopped a fling. A native scroller consumes that touch
+  // (Chromium TapSuppressionController, Android ScrollView), but this fling is
+  // the controller's own, so its touchend is cancelled here: a cancelled
+  // touchend dispatches no compatibility mouse events or click
+  // (https://w3c.github.io/touch-events/#mouse-events).
+  let flingStopper: number | null = null;
   const touchPath = createTouchPath(onPathTouch, { passive: false });
 
   // The one predicate every read and every write of `pressed` is gated on: the
@@ -295,6 +301,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     clearGesture();
     releaseDrag();
     stopFling();
+    flingStopper = null;
   }
 
   // pixelToCell returns the coordinate pair to report for a mouse event. Normally
@@ -583,13 +590,19 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   }
 
   function onTouchStart(e: TouchEvent): void {
+    const caught = fling !== null;
     stopFling();
     releaseDrag();
+    flingStopper = null;
     const el = attachedEl;
     if (el === null || trackingOff() || !handler) {
       return;
     }
     const [a, b] = e.touches;
+    if (caught && e.touches.length === 1 && a !== undefined) {
+      flingStopper = a.identifier;
+      touchPath.follow(e, el);
+    }
     if (e.touches.length === 2 && a !== undefined && b !== undefined) {
       if (scrollHistory !== null) {
         pan = {
@@ -683,6 +696,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         releaseDrag();
         return;
       }
+      if (!e.cancelable) {
+        releaseDrag();
+        return;
+      }
       d.claimed = true;
     }
     if (e.cancelable) {
@@ -696,6 +713,12 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const lifted = (id: number): boolean => [...e.changedTouches].some((t) => t.identifier === id);
     const p = pan;
     const d = drag;
+    if (flingStopper !== null && lifted(flingStopper)) {
+      flingStopper = null;
+      if (e.type === "touchend" && e.cancelable) {
+        e.preventDefault();
+      }
+    }
     if (p?.ids.some(lifted) === true) {
       releaseDrag();
       if (e.type === "touchend" && p.claimed) {
@@ -776,6 +799,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     detach();
     releaseDrag();
     stopFling();
+    flingStopper = null;
     handler = null;
     scrollHistory = null;
     shiftBypass = false;
@@ -793,9 +817,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("touchstart", onTouchStart, { passive: true });
     // Non-passive: a claimed swipe cancels its moves so the page does not pan
-    // under the reports.
+    // under the reports, and a fling's stopping touch cancels its touchend.
     el.addEventListener("touchmove", onTouchMove, { passive: false });
-    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: false });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true });
   } catch (err) {
     dispose();
@@ -820,7 +844,7 @@ interface TouchDrag {
   readonly id: number;
   readonly x0: number;
   readonly y0: number;
-  // Past the touch slop and vertical: its moves are cancelled and reported.
+  // Past the slop, vertical and cancelable: its moves are cancelled and reported.
   claimed: boolean;
   readonly samples: VelocitySample[];
   readonly scroll: TouchScroll;

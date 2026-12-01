@@ -1,10 +1,10 @@
 // The mouse controller's two DOM-contract obligations no behavioural test can
-// see, asserted at the registration: the wheel listener's `passive: false`,
-// which is what makes its unconditional preventDefault legal (a passive
+// see, asserted at the registration: the `passive: false` of the listeners
+// that cancel, which is what makes their preventDefault legal (a passive
 // listener's preventDefault is ignored with a console warning and the page
 // scrolls behind the terminal; xterm.js swallows the gesture the same way), and
 // the disposer's detach, since nulling the handler already stops every report,
-// so a dropped detach leaves four listeners on a released element with nothing
+// so a dropped detach leaves its listeners on a released element with nothing
 // to show it.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -48,7 +48,7 @@ function setup(): { term: HTMLDivElement; sent: string[]; handler: MouseInputHan
 }
 
 describe("mouse: the wheel listener's passive flag", () => {
-  it("registers the wheel and touchmove listeners as NON-passive so preventDefault holds", () => {
+  it("registers the wheel, touchmove and touchend listeners as NON-passive so preventDefault holds", () => {
     const { term, handler } = setup();
     const spy = vi.spyOn(term, "addEventListener");
 
@@ -56,6 +56,7 @@ describe("mouse: the wheel listener's passive flag", () => {
 
     expect(spy).toHaveBeenCalledWith("wheel", expect.any(Function), { passive: false });
     expect(spy).toHaveBeenCalledWith("touchmove", expect.any(Function), { passive: false });
+    expect(spy).toHaveBeenCalledWith("touchend", expect.any(Function), { passive: false });
     controller.dispose();
     spy.mockRestore();
   });
@@ -66,7 +67,7 @@ describe("mouse: the wheel listener's passive flag", () => {
 
     const controller = createMouseController({ ...handler, modes });
 
-    for (const type of ["touchstart", "touchend", "touchcancel"]) {
+    for (const type of ["touchstart", "touchcancel"]) {
       expect(spy).toHaveBeenCalledWith(type, expect.any(Function), { passive: true });
     }
     controller.dispose();

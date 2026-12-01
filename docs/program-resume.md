@@ -31,20 +31,20 @@ Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is ear
 | A `mac` that does not match, or no `mac` | Ignored |
 | `mac` not the last key | Ignored |
 | `time` more than 60 seconds from the server's clock, missing, or too large | Ignored |
-| A sequence longer than 4096 bytes, or one cut short | Ignored |
+| An OSC payload (`7577;` and the body) over 4096 bytes, or a sequence cut short | Ignored |
 | A first element such as `./run.sh` | Rejected |
 | Both `argv` and `clear` | Rejected |
 | A relative `cwd` | Rejected |
 | A `need` naming a key the engine does not implement | Rejected |
 | More than 256 `argv` elements | Rejected |
 | A `pid` that is missing, malformed, repeated or above 2147483647 | Rejected |
-| A command whose `pid` is not running, or is not the session's first process or one of its descendants | Rejected |
+| A command whose `pid` is not running and holds no record in the session, or is not the session's first process or one of its descendants | Rejected |
 
-The engine accepts a sequence of up to 4096 bytes and up to 256 `argv` elements, above the protocol's floors of 2048 bytes and 64 elements.
+The engine accepts an OSC payload of up to 4096 bytes (a full sequence of up to 4100 bytes) and up to 256 `argv` elements, above the protocol's floors of 2048 bytes for the full sequence and 64 elements.
 
 ## Which process owns a record
 
-The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A `clear` report is accepted from any `pid`, because it can only remove a record.
+The `pid` names the program the command brings back. For a command report, the engine reads `/proc` and checks that this process is running and is the session's first process or descends from it, within 64 parent steps. It also stores the process start time, so a reused pid reads as a different process. A report from the session's first process, or from an owner that holds a record, still counts as that owner when the engine reads it just after the process exited, since a program often reports as it quits; a command it reports then ends one second after the exit. A `clear` report is accepted from any `pid`, because it can only remove a record.
 
 The engine keeps one record per owner, up to 16 per session. A report for a 17th owner is rejected, so a program that floods reports cannot push out its parent's record.
 
@@ -52,7 +52,7 @@ The engine keeps one record per owner, up to 16 per session. A report for a 17th
 
 ## How long a record lasts
 
-A record ends when its owner sends `clear`, or when a later report for that owner is rejected. It also ends when its owner exits on its own. The engine checks running owners every 250 milliseconds and keeps a record for one second after its owner was seen gone. When the session's first process exits on its own, every record of the session ends one second later.
+A record ends when its owner sends `clear`, or when a later report for that owner is rejected. It also ends when its owner exits on its own. The engine checks running owners every 250 milliseconds and keeps a record for one second after its owner was seen gone, including a record the owner reported as it exited. A report never lengthens that second. When the session's first process exits on its own, every record of the session ends one second later.
 
 `Close`, `Shutdown`, the idle reaper and a manager shutdown keep the records. A record whose owner had already been gone for more than one second is dropped then, and the rest stay, whatever exits afterwards. The one-second grace covers a host shutdown that reaches the program a moment before the server, which is the case the protocol asks a terminal to keep. A longer grace would bring back a program the user had just quit. Reports that arrive after the session was closed are ignored.
 

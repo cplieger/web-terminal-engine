@@ -29,6 +29,9 @@ const (
 	// resumeOwnerPoll is how often owners are checked for an exit while any
 	// is running; the lag only lengthens the grace below.
 	resumeOwnerPoll = 250 * time.Millisecond
+	// resumeOwnerGone is the reason validateResumeOwner gives for a pid that
+	// is not running; verify then looks the pid up in the session.
+	resumeOwnerGone = "owner not running"
 )
 
 // programResumeGrace is how long a record outlives its owner's exit. The
@@ -110,6 +113,8 @@ type resumeRecords struct {
 	last     map[int]int64 // per pid, the time of its last accepted report
 	// restored is the record the session was created with, until it ends.
 	restored *resumeOwner
+	// headGoneAt is when the first process exited; zero while it runs.
+	headGoneAt time.Time
 	// wake tells watch a running owner appeared.
 	wake    chan struct{}
 	token   string
@@ -184,6 +189,7 @@ func (r *resumeRecords) headExited(now time.Time) {
 	if !r.frozenAt.IsZero() {
 		return
 	}
+	r.headGoneAt = now
 	for _, o := range r.allLocked() {
 		if o.exitedAt.IsZero() {
 			o.exitedAt = now
@@ -329,11 +335,16 @@ type resumeVerdict struct {
 	// inSession is set when the report's pid is the session's first process
 	// or a descendant, the owners that can end the restored record.
 	inSession bool
+	// gone is set when the pid no longer runs but is the first process or
+	// holds a record: a program's last report is often read after its exit.
+	gone bool
 }
 
 // verify parses body and validates its pid through /proc, outside r.mu. A
 // command from a pid outside the session is rejected; a clear or a rejected
 // report keeps its verdict and only learns whether the pid is in the session.
+// A pid no longer running counts as in the session when goneOwnerLocked
+// knows it.
 func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	rep, verdict := vt.ParseProgramResume(body, r.token, now)
 	v := resumeVerdict{rep: rep, verdict: verdict}
@@ -344,6 +355,14 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	head := r.head
 	r.mu.Unlock()
 	owner, chain, reason := validateResumeOwner(rep.PID, head)
+	if reason == resumeOwnerGone {
+		r.mu.Lock()
+		owner, chain, v.gone = r.goneOwnerLocked(rep.PID)
+		r.mu.Unlock()
+		if v.gone {
+			reason = ""
+		}
+	}
 	v.inSession = reason == ""
 	switch {
 	case verdict != vt.ProgramResumeAccepted || rep.Clear:
@@ -371,30 +390,86 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 		return "time earlier than the owner's last accepted report"
 	}
 	r.sweepLocked(now)
+	prev := r.recordOfLocked(rep.PID)
+	r.limitLocked(v, prev, now)
+	if v.verdict == vt.ProgramResumeRejected || rep.Clear {
+		r.removeLocked(v)
+		return rep.Reason
+	}
+	r.storeLocked(v, prev, now)
+	return ""
+}
+
+// limitLocked rejects an accepted report the session's limits refuse; prev
+// is the record its pid holds.
+func (r *resumeRecords) limitLocked(v *resumeVerdict, prev *resumeOwner, now time.Time) {
+	rep := &v.rep
 	_, held := r.owners[rep.PID]
-	if v.verdict == vt.ProgramResumeAccepted && !rep.Clear && !held && len(r.owners) >= resumeMaxOwners {
+	command := v.verdict == vt.ProgramResumeAccepted && !rep.Clear
+	switch {
+	case command && v.gone && prev == nil && rep.PID != r.head.pid:
+		// The record verify found has passed its grace since.
+		v.verdict, rep.Reason = vt.ProgramResumeRejected, resumeOwnerGone
+	case command && !held && len(r.owners) >= resumeMaxOwners:
 		v.verdict, rep.Reason = vt.ProgramResumeRejected, "too many owners"
 	}
 	if v.verdict == vt.ProgramResumeAccepted && !r.noteTimeLocked(rep.PID, rep.Time, now) {
 		v.verdict, rep.Reason = vt.ProgramResumeRejected, "too many reporting pids"
 	}
-	if v.verdict == vt.ProgramResumeRejected || rep.Clear {
-		r.removeLocked(v)
-		return rep.Reason
-	}
+}
+
+// storeLocked makes v's command its owner's record, replacing prev, the
+// record the owner held.
+func (r *resumeRecords) storeLocked(v *resumeVerdict, prev *resumeOwner, now time.Time) {
 	r.restored = nil
 	r.seq++
 	if r.owners == nil {
 		r.owners = make(map[int]*resumeOwner)
 	}
-	r.owners[rep.PID] = &resumeOwner{
+	o := &resumeOwner{
 		id:    v.owner,
 		chain: v.chain,
-		rec:   ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, PID: rep.PID},
+		rec:   ProgramResume{Argv: v.rep.Argv, Cwd: v.rep.Cwd, PID: v.rep.PID},
 		seq:   r.seq,
 	}
+	if v.gone {
+		// Shown for the grace from the exit, never longer.
+		switch {
+		case prev != nil && !prev.exitedAt.IsZero():
+			o.exitedAt = prev.exitedAt
+		case v.rep.PID == r.head.pid && !r.headGoneAt.IsZero():
+			o.exitedAt = r.headGoneAt
+		default:
+			o.exitedAt = now
+		}
+	}
+	r.owners[v.rep.PID] = o
 	r.poke()
-	return ""
+}
+
+// recordOfLocked returns pid's record: its own, or the restored record when
+// pid is the first process; nil when it holds none.
+func (r *resumeRecords) recordOfLocked(pid int) *resumeOwner {
+	if o, ok := r.owners[pid]; ok {
+		return o
+	}
+	if r.restored != nil && r.head.pid != 0 && pid == r.head.pid {
+		return r.restored
+	}
+	return nil
+}
+
+// goneOwnerLocked returns the identity and ancestors the session already
+// holds for pid after it stopped running: the first process's, or those of
+// the owner of pid's record. false for any other pid.
+func (r *resumeRecords) goneOwnerLocked(pid int) (owner procIdentity, chain []procIdentity, known bool) {
+	if r.head.pid != 0 && pid == r.head.pid {
+		return r.head, nil, true
+	}
+	if o, ok := r.owners[pid]; ok {
+		return o.id, slices.Clone(o.chain), true
+	}
+	return procIdentity{}, nil, false
 }
 
 // removeLocked removes the records of v's pid: its own, and the restored
@@ -435,7 +510,7 @@ func validateResumeOwner(pid int, head procIdentity) (owner procIdentity, chain 
 	}
 	id, ppid, ok := readProcIdentity(pid)
 	if !ok {
-		return procIdentity{}, nil, "owner not running"
+		return procIdentity{}, nil, resumeOwnerGone
 	}
 	if id == head {
 		return id, nil, ""

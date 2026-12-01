@@ -387,9 +387,9 @@ func TestProgramResume_tokenNeverLogged(t *testing.T) {
 	}
 }
 
-// shortenResumeGrace sets the exit grace for one test; tests calling it stay
+// setResumeGrace sets the exit grace for one test; tests calling it stay
 // serial.
-func shortenResumeGrace(t *testing.T, d time.Duration) {
+func setResumeGrace(t *testing.T, d time.Duration) {
 	t.Helper()
 	old := programResumeGrace
 	programResumeGrace = d
@@ -450,7 +450,7 @@ func TestProgramResume_closeFreezesTheRecords(t *testing.T) {
 		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: kid})
 	})
 	t.Run("exit before the grace", func(t *testing.T) {
-		shortenResumeGrace(t, 50*time.Millisecond)
+		setResumeGrace(t, 50*time.Millisecond)
 		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
 		kid := awaitPIDs(t, dir, "kids", 1)[0]
 		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("prog")))
@@ -475,6 +475,139 @@ func TestProgramResume_firstProcessExitEndsEveryRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitResume(t, h, "dropped after the first process exited", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+// awaitNotRunning polls until pid reads as gone or a zombie.
+func awaitNotRunning(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		if _, _, ok := readProcIdentity(pid); !ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d still running after %v", pid, waitPatience)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func awaitExited(t *testing.T, h *Handler) {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for !h.Exited() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the first process did not exit within %v", waitPatience)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// exitStamp returns when the owner of pid's record was seen gone.
+func exitStamp(h *Handler, pid int) time.Time {
+	h.resume.mu.Lock()
+	defer h.resume.mu.Unlock()
+	if o, ok := h.resume.owners[pid]; ok {
+		return o.exitedAt
+	}
+	return time.Time{}
+}
+
+// TestProgramResume_reportReadAfterItsOwnerExited: the spec counts an owner
+// that exited shortly before as running, so the last report of a program
+// that reports and exits applies, and lasts the grace from the exit.
+func TestProgramResume_reportReadAfterItsOwnerExited(t *testing.T) {
+	setResumeGrace(t, 3*time.Second)
+	t.Run("from a descendant", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		tok := h.resume.token
+		h.handlePTYData(resumeReport(tok, kid, time.Now().Unix(), resumeArgv("a")))
+		killPID(t, kid)
+		awaitExitStamped(t, h, kid)
+		stamp := exitStamp(h, kid)
+		h.resume.apply([]string{resumeBody(tok, kid, time.Now().Unix(), resumeArgv("b"))}, time.Now())
+		assertResume(t, h, ProgramResume{Argv: []string{"b"}, PID: kid})
+		if got := exitStamp(h, kid); !got.Equal(stamp) {
+			t.Errorf("the replacement's exit stamp = %v, want the owner's %v", got, stamp)
+		}
+		awaitResume(t, h, "dropped after the grace", func(_ ProgramResume, ok bool) bool { return !ok })
+	})
+	t.Run("a record past its grace is not renewed", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		tok := h.resume.token
+		h.handlePTYData(resumeReport(tok, kid, time.Now().Unix(), resumeArgv("a")))
+		killPID(t, kid)
+		awaitExitStamped(t, h, kid)
+		late := exitStamp(h, kid).Add(programResumeGrace + time.Second)
+		h.resume.apply([]string{resumeBody(tok, kid, late.Unix(), resumeArgv("b"))}, late)
+		if _, ok := h.resume.chosen(late); ok {
+			t.Error("a report read past its owner's grace renewed the record")
+		}
+	})
+	t.Run("from the first process", func(t *testing.T) {
+		h, dir := startResumeSession(t, `while [ ! -e stop ]; do sleep 0.05; done`)
+		tok, head := h.resume.token, headPID(h)
+		h.handlePTYData(resumeReport(tok, head, time.Now().Unix(), resumeArgv("a")))
+		if err := os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		awaitExited(t, h)
+		stamp := exitStamp(h, head)
+		h.resume.apply([]string{resumeBody(tok, head, time.Now().Unix(), resumeArgv("b"))}, time.Now())
+		assertResume(t, h, ProgramResume{Argv: []string{"b"}, PID: head})
+		if got := exitStamp(h, head); stamp.IsZero() || !got.Equal(stamp) {
+			t.Errorf("the replacement's exit stamp = %v, want the first process's %v", got, stamp)
+		}
+		awaitResume(t, h, "dropped after the grace", func(_ ProgramResume, ok bool) bool { return !ok })
+	})
+	t.Run("from a first process that held no record", func(t *testing.T) {
+		h, dir := startResumeSession(t, `while [ ! -e stop ]; do sleep 0.05; done`)
+		tok, head := h.resume.token, headPID(h)
+		if err := os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		awaitExited(t, h)
+		h.resume.mu.Lock()
+		exited := h.resume.headGoneAt
+		h.resume.mu.Unlock()
+		late := exited.Add(programResumeGrace / 2)
+		h.resume.apply([]string{resumeBody(tok, head, late.Unix(), resumeArgv("b"))}, late)
+		if _, ok := h.resume.chosen(late); !ok {
+			t.Fatal("the first process's report read after its exit was not kept")
+		}
+		if _, ok := h.resume.chosen(exited.Add(programResumeGrace + time.Millisecond)); ok {
+			t.Error("the record outlived the grace counted from the first process's exit")
+		}
+	})
+	t.Run("a clear from the exited first process ends the restored record", func(t *testing.T) {
+		saved := ProgramResume{Argv: []string{"prog"}}
+		h, dir := startResumeSession(t, `while [ ! -e stop ]; do sleep 0.05; done`, WithRestoredProgram(saved))
+		if err := os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		awaitExited(t, h)
+		assertResume(t, h, ProgramResume{Argv: saved.Argv, PID: headPID(h)})
+		h.resume.apply([]string{resumeBody(h.resume.token, headPID(h), time.Now().Unix(), "clear=1")}, time.Now())
+		assertNoResume(t, h)
+	})
+	t.Run("a pid holding no record is still rejected", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		tok, head, now := h.resume.token, headPID(h), time.Now().Unix()
+		h.handlePTYData(resumeReport(tok, head, now, resumeArgv("head")))
+		killPID(t, kid)
+		awaitNotRunning(t, kid)
+		h.resume.apply([]string{resumeBody(tok, kid, now, resumeArgv("kid"))}, time.Now())
+		assertResume(t, h, ProgramResume{Argv: []string{"head"}, PID: head})
+		h.resume.mu.Lock()
+		n := len(h.resume.owners)
+		h.resume.mu.Unlock()
+		if n != 1 {
+			t.Errorf("owners = %d, want only the first process's", n)
+		}
+	})
 }
 
 func TestProcAliveTellsARecycledPID(t *testing.T) {
@@ -538,7 +671,7 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 		}
 	})
 	t.Run("owned by the first process through its exec", func(t *testing.T) {
-		shortenResumeGrace(t, 50*time.Millisecond)
+		setResumeGrace(t, 50*time.Millisecond)
 		h, dir := startResumeSession(t, gate, WithRestoredProgram(saved))
 		want := saved
 		want.PID = headPID(h)

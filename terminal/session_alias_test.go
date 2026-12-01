@@ -123,6 +123,37 @@ func TestSetSessionAlias(t *testing.T) {
 	}
 }
 
+func TestResetSessionAlias(t *testing.T) {
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	m.stopSweep()
+	a, err := m.Create()
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	b, err := m.Create()
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !m.SetSessionAlias(a, "named") {
+		t.Fatal("SetSessionAlias(a, named) = false, want true")
+	}
+
+	if !m.ResetSessionAlias(a) {
+		t.Fatal("ResetSessionAlias(a) = false, want true")
+	}
+	got := aliasOf(m, a)
+	if !mintedAlias.MatchString(got) || got == aliasOf(m, b) {
+		t.Errorf("alias after reset = %q, want a fresh minted alias distinct from b's %q", got, aliasOf(m, b))
+	}
+	if !m.SetSessionAlias(b, "named") {
+		t.Error("SetSessionAlias(b, named) after a reset freed it = false, want true")
+	}
+	if m.ResetSessionAlias("nope") {
+		t.Error("ResetSessionAlias(unknown) = true, want false")
+	}
+}
+
 func aliasOf(m *SessionManager, id SessionID) string {
 	for _, s := range m.List() {
 		if s.ID == id {

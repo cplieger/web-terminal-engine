@@ -871,6 +871,20 @@ func (m *SessionManager) SetSessionAlias(id SessionID, alias string) bool {
 	return true
 }
 
+// ResetSessionAlias gives a session a freshly minted alias, the way a host
+// drops a name that no longer describes what the session holds. It returns
+// false for an unknown id. Pushed to subscribers by the next sweep.
+func (m *SessionManager) ResetSessionAlias(id SessionID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return false
+	}
+	s.alias = m.mintAliasLocked()
+	return true
+}
+
 // maxSessionAliasLen bounds an alias; 64 leaves room for a UUID plus a short
 // prefix.
 const maxSessionAliasLen = 64

@@ -139,6 +139,8 @@ type resumeRecords struct {
 	log      *slog.Logger
 	owners   map[int]*resumeOwner
 	last     map[int]int64 // per pid, the time of its last accepted report
+	// settled is signalled, on mu, each time an admitted batch is applied.
+	settled *sync.Cond
 	// restored is the record the session was created with, until it ends.
 	restored *resumeOwner
 	// headGoneAt is when the first process exited; zero while it runs.
@@ -149,6 +151,13 @@ type resumeRecords struct {
 	session SessionID
 	head    procIdentity
 	seq     uint64
+	// timeFloor is the latest time noteTimeLocked dropped from last: a
+	// report earlier than it may come from a pid whose time was forgotten,
+	// so a clock set back could otherwise replay it.
+	timeFloor int64
+	// pending counts the batches admit let through that commit has not
+	// applied yet.
+	pending int
 	mu      sync.Mutex
 }
 
@@ -164,6 +173,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		session: cfg.containmentID,
 		wake:    make(chan struct{}, 1),
 	}
+	r.settled = sync.NewCond(&r.mu)
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
 		r.restored = &resumeOwner{rec: ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}}
 	}
@@ -332,6 +342,38 @@ func (r *resumeRecords) sweepLocked(now time.Time) {
 	}
 }
 
+// admit takes bodies the reader has just taken from the screen under the
+// handler's lock, the lock Close freezes under, so every batch is ordered
+// against the freeze. It returns bodies for commit, or nil once the session
+// was closed: a batch taken after Close never applies.
+func (r *resumeRecords) admit(bodies []string) []string {
+	if r == nil || len(bodies) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.frozenAt.IsZero() {
+		r.log.Debug("terminal: program resume report not accepted",
+			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
+		return nil
+	}
+	r.pending++
+	return bodies
+}
+
+// commit applies a batch admit returned; chosen on a closed session waits
+// for it.
+func (r *resumeRecords) commit(bodies []string, now time.Time) {
+	if len(bodies) == 0 {
+		return
+	}
+	r.apply(bodies, now)
+	r.mu.Lock()
+	r.pending--
+	r.mu.Unlock()
+	r.settled.Broadcast()
+}
+
 // apply verifies and applies report bodies in order. It reads /proc and so
 // must not run under the handler's lock.
 func (r *resumeRecords) apply(bodies []string, now time.Time) {
@@ -407,8 +449,6 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 	rep := &v.rep
 	switch {
-	case !r.frozenAt.IsZero():
-		return "session closed"
 	case v.verdict == vt.ProgramResumeIgnored:
 		return rep.Reason
 	case rep.PID == 0:
@@ -416,6 +456,9 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 	}
 	if last, ok := r.last[rep.PID]; ok && rep.Time < last {
 		return "time earlier than the owner's last accepted report"
+	}
+	if rep.Time < r.timeFloor {
+		return "time earlier than a forgotten report"
 	}
 	r.sweepLocked(now)
 	prev := r.recordOfLocked(rep.PID)
@@ -511,12 +554,13 @@ func (r *resumeRecords) removeLocked(v *resumeVerdict) {
 }
 
 // noteTimeLocked keeps t as pid's last accepted report time, first dropping
-// times too old to order any report; false when pid is new and the set is
-// full.
+// times too old to order any report into timeFloor; false when pid is new
+// and the set is full.
 func (r *resumeRecords) noteTimeLocked(pid int, t int64, now time.Time) bool {
 	if _, known := r.last[pid]; !known {
 		for p, kept := range r.last {
 			if kept < now.Add(-vt.ProgramResumeWindow).Unix() {
+				r.timeFloor = max(r.timeFloor, kept)
 				delete(r.last, p)
 			}
 		}
@@ -566,13 +610,17 @@ func validateResumeOwner(pid int, head procIdentity) (owner procIdentity, chain 
 
 // chosen returns the record a resume would use at now: the restored one
 // while it stands, else, among shown records whose owner has no shown
-// ancestor record, the most recently accepted.
+// ancestor record, the most recently accepted. On a closed session it first
+// waits for the batches read before the close.
 func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	if r == nil {
 		return ProgramResume{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for !r.frozenAt.IsZero() && r.pending > 0 {
+		r.settled.Wait()
+	}
 	if r.restored != nil && r.shownLocked(r.restored, now) {
 		return r.restored.rec.clone(), true
 	}
@@ -602,7 +650,8 @@ func (r *resumeRecords) hasRecordedAncestorLocked(o *resumeOwner, now time.Time)
 
 // ProgramResume returns the session's chosen OSC 7577 record, a copy the
 // caller owns; false when the session holds none or was built without
-// WithProgramResume(true). docs/program-resume.md describes which record is
+// WithProgramResume(true). After Close it first waits for the reports read
+// before the close to apply. docs/program-resume.md describes which record is
 // chosen and how long it lasts.
 func (h *Handler) ProgramResume() (ProgramResume, bool) {
 	return h.resume.chosen(time.Now())

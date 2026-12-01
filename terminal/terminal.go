@@ -1363,11 +1363,14 @@ func awaitReadDrain(readDone <-chan struct{}) {
 // testExitDrainHold, when non-nil, is invoked by awaitReadDrain before it waits,
 // and testPTYReadHold by readLoop after a read returns data and before the data
 // reaches the screen. Test-only: together they hold the reader at the instant the
-// monitor starts draining, which no real timing reaches deterministically. Atomic
-// for the same reason as testResumeBatchHold. Never set in production.
+// monitor starts draining, which no real timing reaches deterministically.
+// testResumeCommitHold holds handlePTYData between taking OSC 7577 reports and
+// applying them. Atomic for the same reason as testResumeBatchHold. Never set in
+// production.
 var (
-	testExitDrainHold atomic.Pointer[func()]
-	testPTYReadHold   atomic.Pointer[func()]
+	testExitDrainHold    atomic.Pointer[func()]
+	testPTYReadHold      atomic.Pointer[func()]
+	testResumeCommitHold atomic.Pointer[func()]
 )
 
 func (h *Handler) readLoop(ctx context.Context) {
@@ -1428,9 +1431,12 @@ func (h *Handler) handlePTYData(data []byte) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
-	resumeReports := h.screen.TakeProgramResumeReports()
+	resumeReports := h.resume.admit(h.screen.TakeProgramResumeReports())
 	h.mu.Unlock()
-	h.resume.apply(resumeReports, time.Now())
+	if hold := testResumeCommitHold.Load(); hold != nil && resumeReports != nil {
+		(*hold)()
+	}
+	h.resume.commit(resumeReports, time.Now())
 	// PTY output is the primary dirty source: wake the flush scheduler.
 	h.markDirty()
 	if reply {

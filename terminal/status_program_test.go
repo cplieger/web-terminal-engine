@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -432,6 +433,42 @@ func TestStatusOccurrence(t *testing.T) {
 				last = seq
 			}
 		})
+	}
+}
+
+// TestStatusChildRecordStream feeds a member stream in the protocol's shape: a
+// root record, then child records with an id, a 192-byte title and an app,
+// each BEL-terminated, and an OSC 9 notification a classifier latches. The
+// expected values are docs/sessions.md's fold ("Program status") and latch
+// ("Notifications") rules.
+func TestStatusChildRecordStream(t *testing.T) {
+	title := "title=" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("t", 192)))
+	steps := []struct {
+		name, input, want string
+		isNew             bool
+	}{
+		{"root working", string(program7501("state=working:app=a")), StatusWorking, true},
+		{"a blocked child wins", string(program7501("state=blocked:kind=permission:id=m1:" + title + ":app=a")), StatusInput, true},
+		{"the child resuming hands back the root", string(program7501("state=working:id=m1:" + title + ":app=a")), StatusWorking, true},
+		{"blocked again", string(program7501("state=blocked:kind=question:id=m1:" + title)), StatusInput, true},
+		{"its clear hands back the root", string(program7501("state=clear:id=m1")), StatusWorking, true},
+		{"root error", string(program7501("state=error")), StatusFailed, true},
+		{"a classified notification latches", "\x1b]9;Approval needed\a", StatusInput, true},
+		{"a child the status does not show keeps the latch", string(program7501("state=working:id=m2:" + title)), StatusInput, false},
+		{"the next root change clears it", string(program7501("state=working")), StatusWorking, true},
+	}
+	m, id, h := newProgramManager(t, WithStatusClassifier(inputClassifier))
+	var last uint64
+	for i, st := range steps {
+		h.handlePTYData([]byte(st.input))
+		status, seq := sweepSeq(t, m, id)
+		if status != st.want {
+			t.Errorf("step %d %s: Status = %q, want %q", i, st.name, status, st.want)
+		}
+		if (seq > last) != st.isNew {
+			t.Errorf("step %d %s: StatusSeq %d -> %d, want a new occurrence %v", i, st.name, last, seq, st.isNew)
+		}
+		last = seq
 	}
 }
 

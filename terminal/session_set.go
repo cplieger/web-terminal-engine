@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strconv"
 	"unicode/utf8"
@@ -20,9 +21,24 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
+	// UID is the effective user id the records were accepted under, nil
+	// where the platform has none. RestoreSessionSet hands plan no record
+	// unless it is this process's.
+	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
 	Layout   SessionSetLayout  `json:"layout"`
 	Version  int               `json:"version"` // SessionSetVersion
+}
+
+// processUID is the effective user id this process accepts reports under;
+// -1 on Windows.
+var processUID = os.Geteuid
+
+func ownUID() *int {
+	if uid := processUID(); uid >= 0 {
+		return &uid
+	}
+	return nil
 }
 
 // SessionSetEntry is one session of a SessionSet, in display order.
@@ -112,6 +128,7 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored}
 	}
 	set := SessionSet{
+		UID:      ownUID(),
 		Version:  SessionSetVersion,
 		Sessions: entries,
 		Layout:   normalizeSetLayout(indexLayout(layout, ids), len(ids)),
@@ -174,6 +191,9 @@ func ParseSessionSet(data []byte) (SessionSet, error) {
 	}
 	if set.Version != SessionSetVersion {
 		return SessionSet{}, fmt.Errorf("%w: version %d, want %d", ErrInvalidSessionSet, set.Version, SessionSetVersion)
+	}
+	if set.UID != nil && *set.UID < 0 {
+		return SessionSet{}, fmt.Errorf("%w: negative uid", ErrInvalidSessionSet)
 	}
 	if len(set.Sessions) > MaxSessionSetSessions {
 		return SessionSet{}, fmt.Errorf("%w: more than %d sessions", ErrInvalidSessionSet, MaxSessionSetSessions)
@@ -339,7 +359,9 @@ type RestoreResult struct {
 // 503 with Retry-After: 1 and RestoringMessage. It returns ErrRestoreRunning
 // when another call is in flight, and ctx.Err() or ErrManagerClosed with the
 // partial result when the restore stopped early; the arrangement is applied
-// to whatever was restored either way. set is only read.
+// to whatever was restored either way. set is only read. Every entry reaches
+// plan without its record unless set.UID is this process's effective user id:
+// a record runs as the user who accepted it, never another.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {
@@ -355,6 +377,11 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.mu.Unlock()
 	}()
 
+	own := ownUID()
+	sameUser := set.UID != nil && own != nil && *set.UID == *own
+	if !sameUser && slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil }) {
+		m.logger.Info("session restore: records saved under another user are not resumed")
+	}
 	var res RestoreResult
 	created := make([]*SessionID, len(set.Sessions))
 	var stop error
@@ -363,11 +390,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 			res.Skipped += len(set.Sessions) - i
 			break
 		}
-		if rec := entry.ProgramResume; rec != nil {
-			own := rec.clone()
-			entry.ProgramResume = &own
-		}
-		spec, ok := plan(ctx, i, entry)
+		spec, ok := plan(ctx, i, entryForPlan(entry, sameUser))
 		if !ok {
 			res.Skipped++
 			continue
@@ -393,6 +416,18 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	m.logger.Info("session restore: done",
 		"restored", len(res.Restored), "skipped", res.Skipped, "failed", res.Failed)
 	return res, stop
+}
+
+// entryForPlan is e with its own copy of the record, or none when the record
+// was accepted under another user.
+func entryForPlan(e SessionSetEntry, sameUser bool) SessionSetEntry {
+	if rec := e.ProgramResume; rec != nil && sameUser {
+		own := rec.clone()
+		e.ProgramResume = &own
+	} else {
+		e.ProgramResume = nil
+	}
+	return e
 }
 
 // applyRestoredLocked puts the restored sessions first, in index order, and

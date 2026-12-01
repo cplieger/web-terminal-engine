@@ -68,13 +68,13 @@ A host that saves the records passes `WithProgramResumeChange(fn)`. The engine c
 
 ## Resuming a record
 
-`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, owned by its first process, so a set saved before the program reports again still holds it. The restored record ends when the session accepts or rejects a report whose `pid` is the first process or one of its descendants, or when the first process exits. A report from any other `pid` leaves it in place. A record that breaks the `argv` and `cwd` rules is ignored.
+`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`, when the set was saved under this process's effective user id; otherwise the entries arrive without records. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, owned by its first process, so a set saved before the program reports again still holds it. The restored record ends when the session accepts or rejects a report whose `pid` is the first process or one of its descendants, or when the first process exits. A report from any other `pid` leaves it in place. A record that breaks the `argv` and `cwd` rules is ignored.
 
 A host that runs a record owes the protocol these rules:
 
 - Pass each `argv` element to the program as one argument. Never build shell text from an element.
 - Look up a bare first element on the `PATH` of the environment the command starts in.
-- Resume a record only as the user the server ran as when it saved the record.
+- Resume a record only as the user the server ran as when it saved the record. `RestoreSessionSet` checks the set's `uid`, and a host that reads the file also checks that its own user owns it and that no other account can write it.
 - Skip a record whose `cwd` no longer exists.
 - Do not retry a resume that failed. A session whose restored command exits on its own drops the record, so the next saved set no longer holds it.
 

@@ -212,6 +212,7 @@ func TestRestoreSessionSet_resumesTheRecord(t *testing.T) {
 	t.Cleanup(func() { shutdownManager(t, m) })
 	stored := ProgramResume{Argv: []string{"prog", "--session", "s-1"}, Cwd: "/srv"}
 	set := SessionSet{
+		UID:      ownUID(),
 		Version:  SessionSetVersion,
 		Sessions: []SessionSetEntry{{Alias: "alias-r", ProgramResume: &stored}, {Alias: "alias-plain"}},
 		Layout:   SessionSetLayout{Left: new(0), Selected: PaneLeft, Handle: 0.5},

@@ -124,6 +124,7 @@ func TestSessionSet_callbacksGetTheirOwnRecord(t *testing.T) {
 		m := NewSessionManager(catFactory)
 		t.Cleanup(func() { shutdownManager(t, m) })
 		set := SessionSet{
+			UID:      ownUID(),
 			Version:  SessionSetVersion,
 			Sessions: []SessionSetEntry{{Alias: "alias-0", ProgramResume: &ProgramResume{Argv: []string{"prog", "s-1"}}}},
 			Layout:   SessionSetLayout{Selected: PaneLeft, Handle: 0.5},

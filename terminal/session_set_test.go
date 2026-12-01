@@ -117,6 +117,7 @@ func TestCaptureSessionSet(t *testing.T) {
 	}
 
 	want := SessionSet{
+		UID:     ownUID(),
 		Version: SessionSetVersion,
 		Sessions: []SessionSetEntry{
 			{Alias: "alias-b"},

@@ -8,7 +8,7 @@ Sessions end when the server stops. A host that wants them back after a restart 
 
 ## Capturing the set
 
-`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal.
+`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal. Its `uid` is the effective user id the records were accepted under; on Windows, which has none, it is left out.
 
 The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. The callback gets its own copy of the record, and `plan` below gets its own copy of the entry's record, so either may change it. Pass `nil` to store no tokens. The callback runs outside the manager lock, so it may call `List`.
 
@@ -20,6 +20,7 @@ Marshal the set with `encoding/json` and store it. A set that holds records is a
 
 - The data is at most 1 MiB, is valid UTF-8, and is one JSON object with nothing after it. Unknown fields are ignored.
 - `version` is 1.
+- `uid` is absent or not negative.
 - There are at most 512 sessions.
 - Each alias is empty or valid, and no two are equal.
 - Each pinned title is already clean, as `SetSessionPinnedTitle` would store it.
@@ -29,7 +30,7 @@ Marshal the set with `encoding/json` and store it. A set that holds records is a
 
 ## Restoring
 
-`(*SessionManager).RestoreSessionSet(ctx, set, plan)` creates the sessions in order. For each entry, `plan` returns the `CreateSpec` to use, or `false` to skip it. A host uses `plan` to turn its token or the entry's record back into a command, for example a program's resume flag. Build a session that resumes a record with `WithRestoredProgram(*entry.ProgramResume)`, so it holds the record before its program reports again. [Program resume](program-resume.md#resuming-a-record) lists what a host that runs a record must do.
+`(*SessionManager).RestoreSessionSet(ctx, set, plan)` creates the sessions in order. For each entry, `plan` returns the `CreateSpec` to use, or `false` to skip it. When the set's `uid` is missing or is not this process's effective user id, every entry reaches `plan` without its record, so a record never runs as a user other than the one who accepted it. The tabs, their names and the layout still come back. A host uses `plan` to turn its token or the entry's record back into a command, for example a program's resume flag. Build a session that resumes a record with `WithRestoredProgram(*entry.ProgramResume)`, so it holds the record before its program reports again. [Program resume](program-resume.md#resuming-a-record) lists what a host that runs a record must do.
 
 The restore then puts the restored sessions first in the order and shows the stored layout over them. A client that set its own order or layout while the restore ran keeps it. One create that fails is logged and counted in `Failed`, and the rest continue. A cancelled `ctx` or a `Shutdown` stops the restore early, and the sessions already restored are still arranged. A second call while one runs returns `ErrRestoreRunning`.
 

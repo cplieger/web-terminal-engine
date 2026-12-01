@@ -1,0 +1,333 @@
+//go:build linux
+
+package terminal
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Program Resume Protocol (OSC 7577 rev 0.5) records:
+// https://www.superlogical.com/rex/docs/build/program-resume
+
+// resumeBody builds a signed OSC 7577 body for pid at time t, with pairs
+// after pid and time, as a reporting program computes it.
+func resumeBody(token string, pid int, t int64, pairs string) string {
+	body := fmt.Sprintf("pid=%d:time=%d:%s", pid, t, pairs)
+	sum := sha256.Sum256([]byte(body + ":" + token))
+	return body + ":mac=" + hex.EncodeToString(sum[:])
+}
+
+// resumeReport wraps resumeBody in its escape sequence.
+func resumeReport(token string, pid int, t int64, pairs string) []byte {
+	return []byte("\x1b]7577;" + resumeBody(token, pid, t, pairs) + "\x1b\\")
+}
+
+// resumeArgv encodes a command as an argv value.
+func resumeArgv(args ...string) string {
+	els := make([]string, len(args))
+	for i, a := range args {
+		els[i] = base64.StdEncoding.EncodeToString([]byte(a))
+	}
+	return "argv=" + strings.Join(els, ",")
+}
+
+func resumeCwd(dir string) string { return "cwd=" + base64.StdEncoding.EncodeToString([]byte(dir)) }
+
+// startResumeSession starts script under /bin/sh with program resume on, in
+// a fresh working directory it returns.
+func startResumeSession(t *testing.T, script string, opts ...Option) (*Handler, string) {
+	t.Helper()
+	dir := t.TempDir()
+	base := []Option{WithLogger(nil), WithWorkDir(dir), WithProgramResume(true)}
+	h := NewHandler([]string{"/bin/sh", "-c", script}, append(base, opts...)...)
+	shutdownOnCleanup(t, h)
+	if err := h.StartEager(); err != nil {
+		t.Fatalf("StartEager() = %v, want nil", err)
+	}
+	return h, dir
+}
+
+// awaitPIDs polls file in dir until it lists n pids, one per line.
+func awaitPIDs(t *testing.T, dir, file string, n int) []int {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		b, _ := os.ReadFile(filepath.Join(dir, file)) // #nosec G304 -- test temp dir
+		var pids []int
+		for f := range strings.FieldsSeq(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+		if len(pids) >= n {
+			return pids
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s listed %d pids within %v, want %d", file, len(pids), waitPatience, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// awaitResume polls h until its record satisfies ok, and fails with the last
+// record read.
+func awaitResume(t *testing.T, h *Handler, what string, ok func(ProgramResume, bool) bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		rec, held := h.ProgramResume()
+		if ok(rec, held) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("record never %s within %v; last %+v held=%v", what, waitPatience, rec, held)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func headPID(h *Handler) int { return h.cmd.Process.Pid }
+
+func assertResume(t *testing.T, h *Handler, want ProgramResume) {
+	t.Helper()
+	got, ok := h.ProgramResume()
+	if !ok || !slices.Equal(got.Argv, want.Argv) || got.Cwd != want.Cwd || got.PID != want.PID {
+		t.Fatalf("ProgramResume() = %+v, %v; want %+v, true", got, ok, want)
+	}
+}
+
+func assertNoResume(t *testing.T, h *Handler) {
+	t.Helper()
+	if got, ok := h.ProgramResume(); ok {
+		t.Fatalf("ProgramResume() = %+v, true; want none", got)
+	}
+}
+
+// TestProgramResume_childReportsWithTheInjectedToken runs the spec's report
+// wrapper in the session's first process: it computes the mac from
+// $OSC7577_TOKEN with sha256sum, so the record proves the token reached it.
+func TestProgramResume_childReportsWithTheInjectedToken(t *testing.T) {
+	script := `args=$(printf prog | base64)
+body=$(printf 'pid=%s:time=%s:argv=%s' "$$" "$(date +%s)" "$args")
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum | cut -c1-64)
+printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"
+exec sleep 60`
+	h, _ := startResumeSession(t, script)
+	awaitResume(t, h, "accepted", func(r ProgramResume, ok bool) bool { return ok })
+	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
+}
+
+func TestProgramResume_records(t *testing.T) {
+	h, _ := startResumeSession(t, "exec sleep 60")
+	tok, pid, now := h.resume.token, headPID(h), time.Now().Unix()
+	h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("/usr/bin/prog", "-s", "a b")+":"+resumeCwd("/srv/w")))
+	want := ProgramResume{Argv: []string{"/usr/bin/prog", "-s", "a b"}, Cwd: "/srv/w", PID: pid}
+	assertResume(t, h, want)
+
+	t.Run("a copy", func(t *testing.T) {
+		got, _ := h.ProgramResume()
+		got.Argv[0] = "changed"
+		assertResume(t, h, want)
+	})
+	t.Run("ignored reports change nothing", func(t *testing.T) {
+		h.handlePTYData(resumeReport("another-token-of-26-chars0", pid, now, resumeArgv("x")))
+		h.handlePTYData(resumeReport(tok, pid, now-61, resumeArgv("x")))
+		h.handlePTYData(resumeReport(tok, pid, now-1, resumeArgv("x")))
+		h.handlePTYData(resumeReport(tok, pid, now-1, resumeArgv("x")+":"+resumeCwd("rel")))
+		h.handlePTYData(resumeReport(tok, pid, now-1, "clear=1"))
+		assertResume(t, h, want)
+	})
+	t.Run("unauthenticated sequences change nothing", func(t *testing.T) {
+		h.handlePTYData([]byte("\x1bc\x1b[?1049h\x1b[2J\x1b[?1049l\x1b[3J\x1b]133;A\a\x1b[!p"))
+		assertResume(t, h, want)
+	})
+	t.Run("another owner's rejection changes nothing", func(t *testing.T) {
+		h.handlePTYData(resumeReport(tok, os.Getpid(), now, resumeArgv("x")))
+		h.handlePTYData(resumeReport(tok, 1, now, resumeArgv("x")))
+		assertResume(t, h, want)
+	})
+	t.Run("a replacement", func(t *testing.T) {
+		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog", "2")))
+		want = ProgramResume{Argv: []string{"prog", "2"}, PID: pid}
+		assertResume(t, h, want)
+	})
+	t.Run("a rejection removes the owner's record", func(t *testing.T) {
+		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog")+":"+resumeCwd("relative")))
+		assertNoResume(t, h)
+	})
+	t.Run("a clear removes it", func(t *testing.T) {
+		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog")))
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: pid})
+		h.handlePTYData(resumeReport(tok, pid, now, "clear=1"))
+		assertNoResume(t, h)
+	})
+}
+
+func TestProgramResume_ownerOutsideTheSessionIsRejected(t *testing.T) {
+	h, _ := startResumeSession(t, "exec sleep 60")
+	now := time.Now().Unix()
+	for _, pid := range []int{1, os.Getpid(), 2147483647} {
+		h.handlePTYData(resumeReport(h.resume.token, pid, now, resumeArgv("prog")))
+		assertNoResume(t, h)
+	}
+}
+
+// TestProgramResume_ancestorIsPreferred: the spec's record choice for a
+// terminal aware of process hierarchies.
+func TestProgramResume_ancestorIsPreferred(t *testing.T) {
+	h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; sleep 60 & echo $! >> kids; wait`)
+	kids := awaitPIDs(t, dir, "kids", 2)
+	tok, head, now := h.resume.token, headPID(h), time.Now().Unix()
+
+	h.handlePTYData(resumeReport(tok, kids[0], now, resumeArgv("first")))
+	assertResume(t, h, ProgramResume{Argv: []string{"first"}, PID: kids[0]})
+	h.handlePTYData(resumeReport(tok, kids[1], now, resumeArgv("second")))
+	assertResume(t, h, ProgramResume{Argv: []string{"second"}, PID: kids[1]})
+
+	h.handlePTYData(resumeReport(tok, head, now, resumeArgv("parent")))
+	assertResume(t, h, ProgramResume{Argv: []string{"parent"}, PID: head})
+	h.handlePTYData(resumeReport(tok, kids[0], now, resumeArgv("first", "again")))
+	assertResume(t, h, ProgramResume{Argv: []string{"parent"}, PID: head})
+
+	h.handlePTYData(resumeReport(tok, head, now, "clear=1"))
+	assertResume(t, h, ProgramResume{Argv: []string{"first", "again"}, PID: kids[0]})
+}
+
+func TestProgramResume_ownerCap(t *testing.T) {
+	h, dir := startResumeSession(t, fmt.Sprintf(`for i in $(seq %d); do sleep 60 & echo $! >> kids; done; wait`, resumeMaxOwners+1))
+	kids := awaitPIDs(t, dir, "kids", resumeMaxOwners+1)
+	tok, now := h.resume.token, time.Now().Unix()
+	for _, pid := range kids[:resumeMaxOwners] {
+		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("kid")))
+	}
+	h.handlePTYData(resumeReport(tok, kids[resumeMaxOwners], now, resumeArgv("one", "more")))
+	assertResume(t, h, ProgramResume{Argv: []string{"kid"}, PID: kids[resumeMaxOwners-1]})
+	if n := len(h.resume.owners); n != resumeMaxOwners {
+		t.Errorf("owners = %d, want %d: the extra report evicted or joined", n, resumeMaxOwners)
+	}
+}
+
+// TestProgramResume_reportingPIDCap: the per-pid times the ordering rule keeps
+// are bounded, and a time older than the window frees its slot.
+func TestProgramResume_reportingPIDCap(t *testing.T) {
+	h, _ := startResumeSession(t, "exec sleep 60")
+	tok, head := h.resume.token, headPID(h)
+	at := time.Now()
+	var fill []string
+	for i := range resumeMaxPIDs {
+		fill = append(fill, resumeBody(tok, 1_000_000+i, at.Unix(), "clear=1"))
+	}
+	h.resume.apply(fill, at)
+	h.resume.apply([]string{resumeBody(tok, head, at.Unix(), resumeArgv("prog"))}, at)
+	assertNoResume(t, h)
+
+	later := at.Add(61 * time.Second)
+	h.resume.apply([]string{resumeBody(tok, head, later.Unix(), resumeArgv("prog"))}, later)
+	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: head})
+}
+
+func TestProgramResume_optionOff(t *testing.T) {
+	h := NewHandler([]string{"/bin/sh", "-c", "exec sleep 60"}, WithLogger(nil), WithWorkDir("/"))
+	shutdownOnCleanup(t, h)
+	if err := h.StartEager(); err != nil {
+		t.Fatalf("StartEager() = %v, want nil", err)
+	}
+	for _, token := range []string{"", "x"} {
+		h.handlePTYData(resumeReport(token, headPID(h), time.Now().Unix(), resumeArgv("prog")))
+	}
+	assertNoResume(t, h)
+	if slices.ContainsFunc(h.childEnv(nil), func(kv string) bool { return strings.HasPrefix(kv, programResumeTokenEnv+"=") }) {
+		t.Error("the child environment carries a token with program resume off")
+	}
+}
+
+// TestProgramResume_tokenEnvironment: the first process gets the session's own
+// token, never one from the server's environment or from WithEnv. Serial: it
+// sets the process environment.
+func TestProgramResume_tokenEnvironment(t *testing.T) {
+	t.Setenv(programResumeTokenEnv, "outer-token-from-the-server-env")
+	consumer := WithEnv([]string{programResumeTokenEnv + "=consumer-token-from-with-env", "KEEP=1"})
+	tokenRE := regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("option %v", on), func(t *testing.T) {
+			h := NewHandler([]string{"/bin/true"}, WithProgramResume(on), consumer)
+			var tokens []string
+			for _, kv := range h.childEnv(nil) {
+				if v, ok := strings.CutPrefix(kv, programResumeTokenEnv+"="); ok {
+					tokens = append(tokens, v)
+				}
+			}
+			if !slices.Contains(h.childEnv(nil), "KEEP=1") {
+				t.Error("WithEnv's other keys were dropped")
+			}
+			if !on {
+				if len(tokens) != 0 {
+					t.Errorf("tokens = %q with the option off, want none", tokens)
+				}
+				return
+			}
+			if len(tokens) != 1 || tokens[0] != h.resume.token || !tokenRE.MatchString(tokens[0]) {
+				t.Errorf("tokens = %d, want only the session's own, of 22-64 [A-Za-z0-9_-]", len(tokens))
+			}
+		})
+	}
+	t.Run("spawned", func(t *testing.T) {
+		h, dir := startResumeSession(t, `printf '%s' "$OSC7577_TOKEN" > token; exec sleep 60`, consumer)
+		deadline := time.Now().Add(waitPatience)
+		for {
+			b, _ := os.ReadFile(filepath.Join(dir, "token")) // #nosec G304 -- test temp dir
+			if len(b) > 0 {
+				if string(b) != h.resume.token {
+					t.Error("the first process holds a token other than the session's")
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the first process never wrote its token")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	t.Run("one per session", func(t *testing.T) {
+		a, b := NewHandler([]string{"/bin/true"}, WithProgramResume(true)), NewHandler([]string{"/bin/true"}, WithProgramResume(true))
+		if a.resume.token == b.resume.token {
+			t.Error("two sessions share a token")
+		}
+	})
+}
+
+// TestProgramResume_tokenNeverLogged captures the session's debug log through
+// accepted, ignored and rejected reports and the process lifecycle.
+func TestProgramResume_tokenNeverLogged(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	h, _ := startResumeSession(t, "exec sleep 60", WithLogger(logger))
+	tok, pid, now := h.resume.token, headPID(h), time.Now().Unix()
+	h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog")))
+	h.handlePTYData(resumeReport(tok+"x", pid, now, resumeArgv("prog")))
+	h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("./prog")))
+	h.handlePTYData([]byte("\x1b]7577;pid=1:time=1:mac=" + tok + "\x1b\\"))
+	if err := h.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, tok) {
+		t.Fatal("the token reached the log")
+	}
+	if !strings.Contains(out, "program resume report not accepted") {
+		t.Errorf("no debug line for the refused reports; log:\n%s", out)
+	}
+}

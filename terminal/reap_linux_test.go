@@ -530,7 +530,7 @@ func TestReapMarkerSurvivesAnInheritedMarker(t *testing.T) {
 	}
 }
 
-func TestStripReapMarker(t *testing.T) {
+func TestStripEngineKeys(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -543,13 +543,15 @@ func TestStripReapMarker(t *testing.T) {
 		{"drops every occurrence", []string{reapMarkerEnv + "=x", reapMarkerEnv + "=y"}, nil},
 		{"empty value still drops", []string{reapMarkerEnv + "="}, nil},
 		{"a longer key that merely starts the same is kept", []string{reapMarkerEnv + "_EXTRA=x"}, []string{reapMarkerEnv + "_EXTRA=x"}},
+		{"drops the resume token", []string{"A=1", programResumeTokenEnv + "=outer", programResumeTokenEnv + "="}, []string{"A=1"}},
+		{"keeps a key that only starts with the token's", []string{programResumeTokenEnv + "X=1"}, []string{programResumeTokenEnv + "X=1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := stripReapMarker(tc.in)
+			got := stripEngineKeys(tc.in)
 			if !slices.Equal(got, tc.want) {
-				t.Errorf("stripReapMarker(%q) = %q, want %q", tc.in, got, tc.want)
+				t.Errorf("stripEngineKeys(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -558,13 +560,13 @@ func TestStripReapMarker(t *testing.T) {
 // The strip must not mutate the consumer's slice: handlerConfig.env is the
 // caller's backing array, and a session that quietly edited it would corrupt
 // every later session built from the same options.
-func TestStripReapMarkerDoesNotMutateItsInput(t *testing.T) {
+func TestStripEngineKeysDoesNotMutateItsInput(t *testing.T) {
 	t.Parallel()
 	in := []string{"A=1", reapMarkerEnv + "=x", "B=2"}
 	original := slices.Clone(in)
-	_ = stripReapMarker(in)
+	_ = stripEngineKeys(in)
 	if !slices.Equal(in, original) {
-		t.Errorf("stripReapMarker mutated its input: %q, want %q", in, original)
+		t.Errorf("stripEngineKeys mutated its input: %q, want %q", in, original)
 	}
 }
 

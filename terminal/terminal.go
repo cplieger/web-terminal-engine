@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -224,6 +225,7 @@ type handlerConfig struct {
 	minContrast   float64
 	startBound    time.Duration
 	keepUnfocused bool
+	programResume bool
 }
 
 // WithWorkDir sets the working directory for the spawned process.
@@ -477,7 +479,9 @@ type Handler struct {
 	// a failed spawn, or when its marker could not be minted. Read under exactly the same rules as
 	// contain above: written before the monitor goroutine is created, read only
 	// by that goroutine.
-	reap       *sessionReap
+	reap *sessionReap
+	// resume is nil unless WithProgramResume(true) took effect.
+	resume     *resumeRecords
 	procExitCh chan struct{}
 	// done closes once every goroutine this handler started, teardown included,
 	// has returned. It is derived from h.wg, never closed by hand, so it cannot
@@ -592,9 +596,14 @@ func NewHandler(command []string, opts ...Option) *Handler {
 	if cfg.minContrast > vt.MinimumContrastOff {
 		vtOpts = append(vtOpts, vt.WithMinimumContrast(cfg.minContrast))
 	}
+	resume := newResumeRecords(&cfg)
+	if resume != nil {
+		vtOpts = append(vtOpts, vt.WithProgramResume(true))
+	}
 	return &Handler{
 		command:    command,
 		cfg:        cfg,
+		resume:     resume,
 		screen:     vt.New(defaultRows, defaultCols, vtOpts...),
 		registry:   newClientRegistry(cfg.logger),
 		builder:    &flushFrameBuilder{},
@@ -1188,6 +1197,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// Captured once: the monitor below needs it after cmd.Wait, where reading
 	// cmd.Process would race the exec package's own bookkeeping.
 	pid := cmd.Process.Pid
+	h.resume.started(pid)
 	h.cfg.logger.Info("terminal: process started",
 		"pid", pid, "command", loggedCommand, "cols", cols, "rows", rows)
 
@@ -1271,14 +1281,12 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 // and truecolor; TERM_PROGRAM=iTerm.app at version 3.6.6 advertises an iTerm2
 // identity, whose OSC 9;4 progress and DEC 2026 synchronized output the engine
 // implements. h.cfg.env is appended last so WithEnv wins. The reap marker goes
-// FIRST so the reap scan reads a bounded environ prefix, and both sources are
-// stripped of it: os/exec keeps the last value of a repeated key, and an
-// inherited marker (a server started inside a session) would silently disable
-// reaping.
+// FIRST so the reap scan reads a bounded environ prefix. stripEngineKeys owns
+// why both sources lose the engine's keys.
 func (h *Handler) childEnv(reap *sessionReap) []string {
-	inherited := stripReapMarker(os.Environ())
-	consumer := stripReapMarker(h.cfg.env)
-	env := make([]string, 0, len(inherited)+len(consumer)+5)
+	inherited := stripEngineKeys(os.Environ())
+	consumer := stripEngineKeys(h.cfg.env)
+	env := make([]string, 0, len(inherited)+len(consumer)+6)
 	if pair := reap.envPair(); pair != "" {
 		env = append(env, pair)
 	}
@@ -1289,7 +1297,25 @@ func (h *Handler) childEnv(reap *sessionReap) []string {
 		"TERM_PROGRAM=iTerm.app",
 		"TERM_PROGRAM_VERSION=3.6.6",
 	)
+	if pair := h.resume.envPair(); pair != "" {
+		env = append(env, pair)
+	}
 	return append(env, consumer...)
+}
+
+// stripEngineKeys returns env without any assignment to the reap marker or
+// the OSC 7577 token, leaving env itself untouched. os/exec keeps the last
+// value of a repeated key, so a later marker would disable reaping; and an
+// inherited marker or token belongs to an outer session (a server started
+// inside one), which the Program Resume Protocol forbids passing on.
+func stripEngineKeys(env []string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, reapMarkerEnv+"=") && !strings.HasPrefix(kv, programResumeTokenEnv+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // startSessionPTY forks the session's process on a new PTY.
@@ -1394,7 +1420,9 @@ func (h *Handler) handlePTYData(data []byte) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
+	resumeReports := h.screen.TakeProgramResumeReports()
 	h.mu.Unlock()
+	h.resume.apply(resumeReports, time.Now())
 	// PTY output is the primary dirty source: wake the flush scheduler.
 	h.markDirty()
 	if reply {

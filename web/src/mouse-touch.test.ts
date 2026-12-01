@@ -90,9 +90,11 @@ function setup(
   return { term, sent, mouse };
 }
 
+// `id` defaults to the point's index in its list plus one.
 interface Pt {
   x: number;
   y: number;
+  id?: number;
 }
 
 const clock = 1000;
@@ -105,7 +107,7 @@ function touchEvent(
   t = clock,
 ): TouchEvent {
   const mk = (p: Pt, i: number): Touch =>
-    new Touch({ identifier: i + 1, target, clientX: p.x, clientY: p.y });
+    new Touch({ identifier: p.id ?? i + 1, target, clientX: p.x, clientY: p.y });
   const touches = down.map(mk);
   const ev = new TouchEvent(type, {
     bubbles: true,
@@ -558,7 +560,7 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
     const { term, deltas } = historySetup();
     touchEvent("touchstart", term, pair(400), undefined, 1000);
     touchEvent("touchmove", term, pair(380), undefined, 1016);
-    touchEvent("touchend", term, [{ x: 16, y: 380 }], [{ x: 80, y: 400 }], 1100);
+    touchEvent("touchend", term, [{ x: 16, y: 380 }], [{ x: 80, y: 400, id: 2 }], 1100);
     const alone = move(term, { x: 16, y: 300 }, 1116);
     expect(alone.defaultPrevented).toBe(false);
     expect(deltas).toEqual([20]);
@@ -719,6 +721,58 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
   });
 });
 
+// TouchEvent.touches lists every touch on the surface
+// (https://w3c.github.io/touch-events/#dom-touchevent-touches).
+describe("a finger resting outside the terminal is not part of its gesture", () => {
+  it("one finger on it is a swipe", () => {
+    track();
+    const { term, sent } = setup();
+    const bar = document.createElement("div");
+    const thumb = new Touch({ identifier: 9, target: bar, clientX: 300, clientY: 900 });
+    const at = (y: number): Touch =>
+      new Touch({ identifier: 1, target: term, clientX: 16, clientY: y });
+    const fire = (type: "touchstart" | "touchmove", y: number): TouchEvent => {
+      const ev = new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches: [thumb, at(y)],
+        targetTouches: [at(y)],
+        changedTouches: [at(y)],
+      });
+      term.dispatchEvent(ev);
+      return ev;
+    };
+    fire("touchstart", 200);
+    expect(fire("touchmove", 200 - 2 * CELL_H).defaultPrevented).toBe(true);
+    expect(sent).toEqual([wheel(65, 3, 13), wheel(65, 3, 13)]);
+  });
+
+  it("two fingers on it are a history drag", () => {
+    track();
+    const { term, sent, deltas } = historySetup();
+    const bar = document.createElement("div");
+    const thumb = new Touch({ identifier: 9, target: bar, clientX: 300, clientY: 900 });
+    const fire = (type: "touchstart" | "touchmove", y: number): TouchEvent => {
+      const own = pair(y).map(
+        (p, i) => new Touch({ identifier: i + 1, target: term, clientX: p.x, clientY: p.y }),
+      );
+      const ev = new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches: [thumb, ...own],
+        targetTouches: own,
+        changedTouches: own,
+      });
+      term.dispatchEvent(ev);
+      return ev;
+    };
+    fire("touchstart", 400);
+    expect(fire("touchmove", 360).defaultPrevented).toBe(true);
+    expect(deltas).toEqual([40]);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("gestures that stay the page's", () => {
   it("tracking off: a swipe sends nothing and keeps native scrolling", () => {
     const { term, sent } = setup();
@@ -754,14 +808,14 @@ describe("gestures that stay the page's", () => {
       { x: 16, y: 400 - CELL_H - dy },
       { x: 80, y: 400 - dy },
     ];
-    touchEvent("touchstart", term, pts(0), [{ x: 80, y: 400 }], 1020);
+    touchEvent("touchstart", term, pts(0), [{ x: 80, y: 400, id: 2 }], 1020);
     const both = touchEvent("touchmove", term, pts(4 * CELL_H), undefined, 1036);
     expect(both.defaultPrevented).toBe(false);
     touchEvent(
       "touchend",
       term,
       [pts(4 * CELL_H)[0] as Pt],
-      [{ x: 80, y: 400 - 4 * CELL_H }],
+      [{ x: 80, y: 400 - 4 * CELL_H, id: 2 }],
       1040,
     );
     const alone = move(term, { x: 16, y: 400 - 8 * CELL_H }, 1044);

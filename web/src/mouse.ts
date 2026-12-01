@@ -200,6 +200,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // touchend dispatches no compatibility mouse events or click
   // (https://w3c.github.io/touch-events/#mouse-events).
   let flingStopper: number | null = null;
+  // Touches that started on the element: TouchEvent.touches also lists ones
+  // elsewhere on the page (https://w3c.github.io/touch-events/#dom-touchevent-touches).
+  let ownTouches = new Set<number>();
   const touchPath = createTouchPath(onPathTouch, { passive: false });
 
   // The one predicate every read and every write of `pressed` is gated on: the
@@ -301,6 +304,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (!on && touchListening) {
       releaseDrag();
       flingStopper = null;
+      ownTouches.clear();
     }
     listenToTouch(on);
   }
@@ -336,6 +340,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     releaseDrag();
     stopFling();
     flingStopper = null;
+    ownTouches.clear();
   }
 
   // pixelToCell returns the coordinate pair to report for a mouse event. Normally
@@ -632,12 +637,18 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (el === null || trackingOff() || !handler) {
       return;
     }
-    const [a, b] = e.touches;
-    if (caught && e.touches.length === 1 && a !== undefined) {
+    for (const t of e.changedTouches) {
+      ownTouches.add(t.identifier);
+    }
+    // Prunes a lift this element missed: a repaint detached the node of a touch no path followed.
+    const own = [...e.touches].filter((t) => ownTouches.has(t.identifier));
+    ownTouches = new Set(own.map((t) => t.identifier));
+    const [a, b] = own;
+    if (caught && own.length === 1 && a !== undefined) {
       flingStopper = a.identifier;
       touchPath.follow(e, el);
     }
-    if (e.touches.length === 2 && a !== undefined && b !== undefined) {
+    if (own.length === 2 && a !== undefined && b !== undefined) {
       if (scrollHistory !== null) {
         pan = {
           ids: [a.identifier, b.identifier],
@@ -651,7 +662,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       }
       return;
     }
-    const t = e.touches.length === 1 ? a : undefined;
+    const t = own.length === 1 ? a : undefined;
     if (t === undefined) {
       return;
     }
@@ -682,16 +693,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // An uncancelable first move means the browser already took the gesture, and
   // driving it too would move the view twice.
   function onPanMove(p: TouchPan, e: TouchEvent): void {
-    const [a, b] = e.touches;
-    if (
-      e.touches.length !== 2 ||
-      a === undefined ||
-      b === undefined ||
-      !p.ids.includes(a.identifier) ||
-      !p.ids.includes(b.identifier) ||
-      trackingOff() ||
-      (!p.claimed && !e.cancelable)
-    ) {
+    const a = touchById(e, p.ids[0]);
+    const b = touchById(e, p.ids[1]);
+    if (a === undefined || b === undefined || trackingOff() || (!p.claimed && !e.cancelable)) {
       releaseDrag();
       return;
     }
@@ -713,8 +717,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (d === null) {
       return;
     }
-    const t = e.touches.length === 1 ? e.touches[0] : undefined;
-    if (t?.identifier !== d.id || trackingOff()) {
+    const t = touchById(e, d.id);
+    if (t === undefined || trackingOff()) {
       releaseDrag();
       return;
     }
@@ -745,6 +749,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
 
   function onTouchEnd(e: TouchEvent): void {
     const lifted = (id: number): boolean => [...e.changedTouches].some((t) => t.identifier === id);
+    for (const t of e.changedTouches) {
+      ownTouches.delete(t.identifier);
+    }
     const p = pan;
     const d = drag;
     if (flingStopper !== null && lifted(flingStopper)) {
@@ -834,6 +841,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     releaseDrag();
     stopFling();
     flingStopper = null;
+    ownTouches.clear();
     handler = null;
     scrollHistory = null;
     shiftBypass = false;
@@ -907,6 +915,10 @@ interface Fling {
   readonly lift: number;
   readonly doc: Document;
   frame: number;
+}
+
+function touchById(e: TouchEvent, id: number): Touch | undefined {
+  return [...e.touches].find((t) => t.identifier === id);
 }
 
 // Keeps the samples the launch velocity can read, plus one older as its base.

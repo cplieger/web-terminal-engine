@@ -102,6 +102,8 @@ With tracking off the controller handles no touch, and a swipe scrolls the histo
 
 While tracking is on, a two-finger vertical drag, and its fling, scroll the history. Pass `scrollHistory`, which `createTerminalEngine` wires to the scroll controller's `scrollBy`. Without it the browser keeps the gesture, but Chromium treats any scroll with more than one finger as a pinch for `touch-action` and blocks it wherever pinch zoom is disallowed ([crbug.com/632525](https://crbug.com/632525)), so under `touch-action: pan-x pan-y` it scrolls nothing.
 
+The controller counts only the fingers that touched down on the terminal. A finger resting elsewhere on the page, such as on a toolbar, is not part of the gesture, so a one-finger swipe beside it still sends wheel reports.
+
 The host's `touch-action` over the terminal must disallow double-tap zoom, as `pan-x pan-y` does. Otherwise the browser waits about 300 ms after each tap before it sends the tap's mouse events.
 
 The view still differs from native scrolling. It moves in whole rows rather than pixels, each step waits for the application to repaint, and a fling cannot overscroll because the application owns the bounds.

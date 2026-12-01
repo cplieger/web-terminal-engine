@@ -209,6 +209,8 @@ type handlerConfig struct {
 	logger        *slog.Logger
 	originPolicy  *OriginPolicy
 	onProcessExit func(error)
+	// programResumeChange is WithProgramResumeChange's fn, nil without one.
+	programResumeChange func()
 	// errs writes the origin refusal; a manager that builds the handler
 	// replaces the default with its own.
 	errs  httpserver.ErrorResponder

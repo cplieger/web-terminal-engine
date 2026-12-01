@@ -158,6 +158,16 @@ func WithProgramResume(on bool) Option {
 	return func(c *handlerConfig) { c.programResume = on }
 }
 
+// WithProgramResumeChange calls fn each time the session's chosen record may
+// have changed: after reports were applied, and once a record's exit grace
+// has passed. A host that saves the records calls ProgramResume or
+// CaptureSessionSet from it, or wakes the goroutine that does. fn runs on the
+// PTY reader or a timer goroutine, may run more than once per change, and
+// must not block. It has no effect without WithProgramResume(true).
+func WithProgramResumeChange(fn func()) Option {
+	return func(c *handlerConfig) { c.programResumeChange = fn }
+}
+
 // procIdentity names one process across pid reuse: its pid and its start
 // time in clock ticks since boot.
 type procIdentity struct {
@@ -204,7 +214,7 @@ type resumeOwner struct {
 
 // resumeRecords is a session's OSC 7577 state. Reports are applied on the
 // PTY read goroutine, in arrival order. mu guards every field but log, token,
-// session and wake.
+// session, wake and changed.
 type resumeRecords struct {
 	// frozenAt is when the session was closed: from then on no report
 	// applies and an exit after it no longer removes a record.
@@ -219,7 +229,9 @@ type resumeRecords struct {
 	// headGoneAt is when the first process exited; zero while it runs.
 	headGoneAt time.Time
 	// wake tells watch a running owner appeared.
-	wake    chan struct{}
+	wake chan struct{}
+	// changed is WithProgramResumeChange's fn, nil without one.
+	changed func()
 	token   string
 	session SessionID
 	head    procIdentity
@@ -245,6 +257,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		token:   rand.Text(),
 		session: cfg.containmentID,
 		wake:    make(chan struct{}, 1),
+		changed: cfg.programResumeChange,
 	}
 	r.settled = sync.NewCond(&r.mu)
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
@@ -301,11 +314,26 @@ func (r *resumeRecords) headExited(now time.Time) {
 		return
 	}
 	r.headGoneAt = now
+	stamped := false
 	for _, o := range r.allLocked() {
 		if o.exitedAt.IsZero() {
 			o.exitedAt = now
+			stamped = true
 		}
 	}
+	if stamped {
+		r.expiresLocked(now)
+	}
+}
+
+// expiresLocked has changed called once a record stamped gone at exitedAt
+// has passed its grace and no longer counts.
+func (r *resumeRecords) expiresLocked(exitedAt time.Time) {
+	if r.changed == nil || !r.frozenAt.IsZero() {
+		return
+	}
+	// shownLocked keeps a record at exactly the grace, so fire just past it.
+	time.AfterFunc(time.Until(exitedAt.Add(programResumeGrace))+time.Millisecond, r.changed)
 }
 
 // freeze records that the session was closed at now; the first call wins.
@@ -393,10 +421,15 @@ func (r *resumeRecords) check(now time.Time) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	stamped := false
 	for _, o := range r.allLocked() {
 		if o.exitedAt.IsZero() && slices.Contains(gone, o.id) {
 			o.exitedAt = now
+			stamped = true
 		}
+	}
+	if stamped {
+		r.expiresLocked(now)
 	}
 	r.sweepLocked(now)
 }
@@ -445,6 +478,9 @@ func (r *resumeRecords) commit(bodies []string, now time.Time) {
 	r.pending--
 	r.mu.Unlock()
 	r.settled.Broadcast()
+	if r.changed != nil {
+		r.changed()
+	}
 }
 
 // apply verifies and applies report bodies in order. It reads /proc and so
@@ -587,6 +623,9 @@ func (r *resumeRecords) storeLocked(v *resumeVerdict, prev *resumeOwner, now tim
 	// every record since; a record stored after it must not outlive it.
 	if !r.headGoneAt.IsZero() && (o.exitedAt.IsZero() || o.exitedAt.After(r.headGoneAt)) {
 		o.exitedAt = r.headGoneAt
+	}
+	if !o.exitedAt.IsZero() {
+		r.expiresLocked(o.exitedAt)
 	}
 	r.owners[v.rep.PID] = o
 	r.poke()

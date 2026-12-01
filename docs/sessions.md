@@ -6,7 +6,7 @@ This page covers the server side of the Go `terminal` package. It describes one 
 
 `NewHandler(command, ...Option)` returns a `Handler` that runs `command` in a PTY and serves one WebSocket. Mount it with `RegisterRoutes(mux)`, which serves `/ws`, or use it as an `http.Handler` directly. The handler owns the PTY lifecycle, the binary wire protocol, reconnect with scrollback replay, and an adaptive ping.
 
-The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment`, `WithContainmentSampleInterval`, `WithProgramResume` and `WithRestoredProgram`.
+The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment`, `WithContainmentSampleInterval`, `WithProgramResume`, `WithProgramResumeChange` and `WithRestoredProgram`.
 
 A handler stops in one of two ways:
 

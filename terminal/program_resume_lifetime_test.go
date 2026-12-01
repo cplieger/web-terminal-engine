@@ -131,6 +131,28 @@ func TestProgramResume_unreadableProcIsNotAnExit(t *testing.T) {
 			t.Error("one failed /proc read ended a running owner's record")
 		}
 	})
+	t.Run("the first process's clear still ends the restored record", func(t *testing.T) {
+		head := spawn(t, "sleep", "60").Process.Pid
+		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
+		r.started(head)
+		failProcStat(t, syscall.EMFILE)
+		now := time.Now()
+		r.apply([]string{resumeBody(r.token, head, now.Unix(), "clear=1")}, now)
+		if rec, ok := r.chosen(now); ok {
+			t.Errorf("chosen = %+v, want the restored record ended", rec)
+		}
+	})
+	t.Run("the first process's rejected report still ends the restored record", func(t *testing.T) {
+		head := spawn(t, "sleep", "60").Process.Pid
+		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
+		r.started(head)
+		failProcStat(t, syscall.EMFILE)
+		now := time.Now()
+		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog")+":"+resumeCwd("relative"))}, now)
+		if rec, ok := r.chosen(now); ok {
+			t.Errorf("chosen = %+v, want the restored record ended", rec)
+		}
+	})
 	t.Run("a new owner is not validated", func(t *testing.T) {
 		head := spawn(t, "sleep", "60").Process.Pid
 		r := newTestRecords(t, nil)

@@ -522,8 +522,9 @@ type resumeVerdict struct {
 // verify parses body and validates its pid through /proc, outside r.mu. A
 // command from a pid outside the session is rejected; a clear or a rejected
 // report keeps its verdict and only learns whether the pid is in the session.
-// A pid no longer running counts as in the session when goneOwnerLocked
-// knows it.
+// A pid knownOwnerLocked knows counts as in the session once it stops
+// running, and for a clear or a rejected report also when /proc cannot be
+// read: removing a record needs no proof the pid still runs.
 func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	rep, verdict := vt.ParseProgramResume(body, r.token, now)
 	v := resumeVerdict{rep: rep, verdict: verdict}
@@ -534,17 +535,20 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	head := r.head
 	r.mu.Unlock()
 	owner, chain, reason := validateResumeOwner(rep.PID, head)
-	if reason == resumeOwnerGone {
+	command := verdict == vt.ProgramResumeAccepted && !rep.Clear
+	if reason == resumeOwnerGone || (reason == resumeOwnerUnreadable && !command) {
 		r.mu.Lock()
-		owner, chain, v.gone = r.goneOwnerLocked(rep.PID)
+		var known bool
+		owner, chain, known = r.knownOwnerLocked(rep.PID)
 		r.mu.Unlock()
-		if v.gone {
+		if known {
+			v.gone = reason == resumeOwnerGone
 			reason = ""
 		}
 	}
 	v.inSession = reason == ""
 	switch {
-	case verdict != vt.ProgramResumeAccepted || rep.Clear:
+	case !command:
 	case reason != "":
 		v.verdict, v.rep.Reason = vt.ProgramResumeRejected, reason
 	default:
@@ -643,10 +647,11 @@ func (r *resumeRecords) recordOfLocked(pid int) *resumeOwner {
 	return nil
 }
 
-// goneOwnerLocked returns the identity and ancestors the session already
-// holds for pid after it stopped running: the first process's, or those of
-// the owner of pid's record. false for any other pid.
-func (r *resumeRecords) goneOwnerLocked(pid int) (owner procIdentity, chain []procIdentity, known bool) {
+// knownOwnerLocked returns the identity and ancestors the session already
+// holds for pid, for a pid /proc no longer shows running or cannot read: the
+// first process's, or those of the owner of pid's record. false for any
+// other pid.
+func (r *resumeRecords) knownOwnerLocked(pid int) (owner procIdentity, chain []procIdentity, known bool) {
 	if r.head.pid != 0 && pid == r.head.pid {
 		return r.head, nil, true
 	}

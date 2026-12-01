@@ -381,10 +381,36 @@ func isLowerHex(v string) bool {
 // handleOsc7577 queues one report body for TakeProgramResumeReports when the
 // screen was built WithProgramResume(true), dropping the oldest bodies once
 // the queue passes programResumeMaxQueued bytes.
-func (s *Screen) handleOsc7577(data string) {
+func (s *Screen) handleOsc7577(data string, end byte) {
 	if !s.programResume {
 		return
 	}
+	if end == 0x1b {
+		// The spec ignores a report cut short, so one ended by ESC waits for
+		// the byte that makes the ESC an ST.
+		s.resumeHeld = &data
+		return
+	}
+	s.queueResumeReport(data)
+}
+
+// settleResumeReport settles the report held on an ESC with the byte after
+// it: only "\\" completes ST, and any other byte ends the report unread.
+func (s *Screen) settleResumeReport(b byte) {
+	if s.resumeHeld != nil {
+		s.confirmResumeReport(b)
+	}
+}
+
+func (s *Screen) confirmResumeReport(b byte) {
+	held := *s.resumeHeld
+	s.resumeHeld = nil
+	if b == '\\' {
+		s.queueResumeReport(held)
+	}
+}
+
+func (s *Screen) queueResumeReport(data string) {
 	s.resumeReports = append(s.resumeReports, data)
 	s.resumeQueued += osc7577Payload(data)
 	for s.resumeQueued > programResumeMaxQueued {

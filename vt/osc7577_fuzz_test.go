@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -19,6 +20,8 @@ func FuzzParseProgramResume_verdict(f *testing.F) {
 		"pid=1:time=1795543200:argv=cHJvZw:need=argv,cwd:x=y", "pid=1:time=1795543200:argv=,cHJvZw==",
 		"pid=1:time=1795543200:argv=Li9ydW4uc2g=", "time=1795543200:clear=1", "pid=1:time=1795543261:clear=1",
 		"pid=1:time=1795543200:mac=00:clear=1", "?", "",
+		// The longest body: one unpadded argument that padding would push past the cap.
+		"pid=1:time=1795543200:argv=" + base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 2996)),
 	} {
 		f.Add(seed)
 	}
@@ -64,12 +67,12 @@ func encodeResume(rep ProgramResumeReport) string {
 	} else {
 		els := make([]string, len(rep.Argv))
 		for i, a := range rep.Argv {
-			els[i] = base64.StdEncoding.EncodeToString([]byte(a))
+			els[i] = base64.RawStdEncoding.EncodeToString([]byte(a))
 		}
 		pairs += "argv=" + strings.Join(els, ",")
 	}
 	if rep.Cwd != "" {
-		pairs += ":cwd=" + base64.StdEncoding.EncodeToString([]byte(rep.Cwd))
+		pairs += ":cwd=" + base64.RawStdEncoding.EncodeToString([]byte(rep.Cwd))
 	}
 	return signResume(pairs, resumeSpecToken)
 }

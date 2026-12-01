@@ -76,7 +76,10 @@ type Screen struct {
 	// resumeReports holds OSC 7577 report bodies queued for the consumer;
 	// drained via TakeProgramResumeReports.
 	resumeReports []string
-	titleStack    []titleEntry
+	// resumeHeld is an OSC 7577 body ended by ESC, held until the next byte
+	// shows whether the ESC began ST; nil when none is held.
+	resumeHeld *string
+	titleStack []titleEntry
 	// mainKbd/altKbd hold the kitty keyboard-protocol flags and push/pop stack
 	// for the main and alternate screens respectively (see kitty.go). They are
 	// independent per the spec; activeKbd() selects by InAltScreen.

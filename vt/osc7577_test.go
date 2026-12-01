@@ -232,6 +232,31 @@ func TestOSC7577ScreenQueue(t *testing.T) {
 			t.Errorf("second take = %q, want nil", got)
 		}
 	})
+	t.Run("a terminator split across writes", func(t *testing.T) {
+		s := New(24, 80, WithProgramResume(true))
+		s.Write([]byte("\x1b]7577;" + body + "\x1b"))
+		if got := s.TakeProgramResumeReports(); got != nil {
+			t.Fatalf("TakeProgramResumeReports() = %q before the \\ of ST arrived", got)
+		}
+		s.Write([]byte("\\"))
+		if got := s.TakeProgramResumeReports(); !slices.Equal(got, []string{body}) {
+			t.Errorf("TakeProgramResumeReports() = %q after the \\ of ST", got)
+		}
+	})
+	t.Run("ESC then another byte cuts the report", func(t *testing.T) {
+		for _, after := range []string{"[2C", "]2;t\a", "\x18", "c"} {
+			s := New(24, 80, WithProgramResume(true))
+			s.Write([]byte("\x1b]7577;" + body + "\x1b" + after))
+			if got := s.TakeProgramResumeReports(); got != nil {
+				t.Errorf("ESC then %q queued %q", after, got)
+			}
+		}
+		s := New(24, 80, WithProgramResume(true))
+		s.Write([]byte("\x1b]7577;" + body + "\x1b]2;t\a"))
+		if s.Title != "t" {
+			t.Errorf("Title = %q, want the OSC 2 that cut the report to apply", s.Title)
+		}
+	})
 	t.Run("option off", func(t *testing.T) {
 		s := New(24, 80)
 		s.Write([]byte("\x1b]7577;" + body + "\a"))

@@ -31,7 +31,7 @@ Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is ear
 | A `mac` that does not match, or no `mac` | Ignored |
 | `mac` not the last key | Ignored |
 | `time` more than 60 seconds from the server's clock, missing, or too large | Ignored |
-| An OSC payload (`7577;` and the body) over 4096 bytes, or a sequence cut short | Ignored |
+| An OSC payload (`7577;` and the body) over 4096 bytes, or a sequence cut short, such as an ESC followed by anything but `\` | Ignored |
 | A first element such as `./run.sh` | Rejected |
 | Both `argv` and `clear` | Rejected |
 | A relative `cwd` | Rejected |

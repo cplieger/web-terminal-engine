@@ -1,5 +1,6 @@
-// Command e2etestserver backs the typed-framing e2e test: a real terminal
-// Handler (running /bin/cat) plus a minimal harness page, listening on an
+// Command e2etestserver backs the Playwright e2e tests: a real terminal
+// Handler running its arguments as the command (/bin/cat when there are none)
+// plus a minimal harness page, listening on an
 // ephemeral 127.0.0.1 port printed to stdout. The Playwright test spawns it
 // (`go run ./internal/e2etestserver` from the repo root), drives the REAL
 // browser client against it, and kills it when done; the stdin watchdog
@@ -23,7 +24,11 @@ const harnessPage = `<!doctype html><html><head><meta charset="utf-8"></head>
 <body><div id="out"></div></body></html>`
 
 func main() {
-	h := terminal.NewHandler([]string{"/bin/cat"}, terminal.WithLogger(nil))
+	command := os.Args[1:]
+	if len(command) == 0 {
+		command = []string{"/bin/cat"}
+	}
+	h := terminal.NewHandler(command, terminal.WithLogger(nil))
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {

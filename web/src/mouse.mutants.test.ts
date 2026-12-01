@@ -15,7 +15,16 @@ import { createMouseController, type MouseInputHandler } from "./mouse.js";
 const modes = createModeState();
 
 /** Every listener the constructor attaches, in the order it attaches them. */
-const ATTACHED = ["mousedown", "mouseup", "mousemove", "wheel"] as const;
+const ATTACHED = [
+  "mousedown",
+  "mouseup",
+  "mousemove",
+  "wheel",
+  "touchstart",
+  "touchmove",
+  "touchend",
+  "touchcancel",
+] as const;
 
 beforeEach(() => {
   modes.applySnapshot(POWER_ON_MODES);
@@ -39,29 +48,40 @@ function setup(): { term: HTMLDivElement; sent: string[]; handler: MouseInputHan
 }
 
 describe("mouse: the wheel listener's passive flag", () => {
-  it("registers the wheel listener as NON-passive so preventDefault holds", () => {
+  it("registers the wheel and touchmove listeners as NON-passive so preventDefault holds", () => {
     const { term, handler } = setup();
     const spy = vi.spyOn(term, "addEventListener");
 
     const controller = createMouseController({ ...handler, modes });
 
     expect(spy).toHaveBeenCalledWith("wheel", expect.any(Function), { passive: false });
+    expect(spy).toHaveBeenCalledWith("touchmove", expect.any(Function), { passive: false });
     controller.dispose();
     spy.mockRestore();
   });
 
-  it("registers the other three listeners with no options at all", () => {
-    // The control for the case above: the flag is on the wheel listener
-    // specifically, because the wheel is the only gesture this module cancels.
+  it("registers the touch listeners it never cancels as passive", () => {
     const { term, handler } = setup();
     const spy = vi.spyOn(term, "addEventListener");
 
     const controller = createMouseController({ ...handler, modes });
 
-    for (const type of ATTACHED) {
-      if (type === "wheel") {
-        continue;
-      }
+    for (const type of ["touchstart", "touchend", "touchcancel"]) {
+      expect(spy).toHaveBeenCalledWith(type, expect.any(Function), { passive: true });
+    }
+    controller.dispose();
+    spy.mockRestore();
+  });
+
+  it("registers the mouse button and motion listeners with no options at all", () => {
+    // The control for the cases above: the flags sit on the listeners that
+    // cancel or touch the scroll path, never on the mouse ones.
+    const { term, handler } = setup();
+    const spy = vi.spyOn(term, "addEventListener");
+
+    const controller = createMouseController({ ...handler, modes });
+
+    for (const type of ["mousedown", "mouseup", "mousemove"]) {
       expect(spy).toHaveBeenCalledWith(type, expect.any(Function));
     }
     controller.dispose();

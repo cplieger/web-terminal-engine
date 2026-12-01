@@ -5,13 +5,12 @@
 // intent on the container's window disengages before any event arrives, and is
 // undone when no movement follows; while a touch or scrollbar press is down the
 // bottom pin holds off.
+import { createTouchPath, TOUCH_SLOP_PX } from "./touch-path.js";
+
 const BOTTOM_TOLERANCE_PX = 24;
 // Absorbs fractional-layout rounding on a clamp or an echo; far below any real
 // one-frame user scroll increment.
 const CLAMP_EPSILON_PX = 1;
-// A finger travelling this far down is pulling the content: the reader is
-// scrolling up. Android's TOUCH_SLOP (8dp), https://cs.android.com/android/platform/superproject/+/main:frameworks/base/core/java/android/view/ViewConfiguration.java
-const TOUCH_PULL_PX = 8;
 // Releases a pin hold where `scrollend` never fires: Safari shipped it in 26.2,
 // https://developer.mozilla.org/docs/Web/API/Element/scrollend_event#browser_compatibility
 const RELEASE_QUIET_MS = 200;
@@ -85,12 +84,8 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
   let intentUnconfirmed = false;
   let touchStartY = 0;
   let quietTimer: number | undefined;
-  // A touch's events target its start node
-  // (https://w3c.github.io/touch-events/#the-touchend-event) and the renderer
-  // rebuilds rows in place; a detached node's events never reach the window
-  // (https://dom.spec.whatwg.org/#concept-event-dispatch), so the container's
-  // descendants on the touch's path listen too. The container itself never does.
-  const touchTargets = new Set<EventTarget>();
+  // The container itself never follows: its events reach the window listeners.
+  const touchPath = createTouchPath(onDetachedTouch, { passive: true });
   let onFollowChange: ((scrolledUp: boolean) => void) | null = opts.onUserScrollChange ?? null;
   let onPosition: (() => void) | null = opts.onScrollPosition ?? null;
 
@@ -276,15 +271,6 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     scrolledSincePress = false;
   }
 
-  function releaseTouchTargets(): void {
-    for (const t of touchTargets) {
-      t.removeEventListener("touchmove", onDetachedTouch);
-      t.removeEventListener("touchend", onDetachedTouch);
-      t.removeEventListener("touchcancel", onDetachedTouch);
-    }
-    touchTargets.clear();
-  }
-
   // Window listeners run in the BUBBLE phase, after every element and document
   // listener, so a gesture the page consumed (mouse tracking cancels the wheel,
   // a mapped key is cancelled and sent) is visible as `defaultPrevented`.
@@ -311,16 +297,8 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     if (e.defaultPrevented || !inside(e.target)) {
       return;
     }
-    for (const node of e.composedPath()) {
-      if (node === scrollEl) {
-        break;
-      }
-      if (!touchTargets.has(node)) {
-        node.addEventListener("touchmove", onDetachedTouch, { passive: true });
-        node.addEventListener("touchend", onDetachedTouch, { passive: true });
-        node.addEventListener("touchcancel", onDetachedTouch, { passive: true });
-        touchTargets.add(node);
-      }
+    if (scrollEl) {
+      touchPath.follow(e, scrollEl);
     }
     if (e.touches.length === 1) {
       touchStartY = e.touches[0]?.clientY ?? 0;
@@ -330,7 +308,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
 
   function notePull(e: TouchEvent): void {
     const y = e.touches[0]?.clientY;
-    if (pressHeld && y !== undefined && y - touchStartY >= TOUCH_PULL_PX) {
+    if (pressHeld && y !== undefined && y - touchStartY >= TOUCH_SLOP_PX) {
       disengageForIntent();
     }
   }
@@ -356,13 +334,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
       }
       return;
     }
-    let last: EventTarget | undefined;
-    for (const node of e.composedPath()) {
-      if (touchTargets.has(node)) {
-        last = node;
-      }
-    }
-    if (e.currentTarget === last && !e.defaultPrevented) {
+    if (e.currentTarget === touchPath.lastOn(e) && !e.defaultPrevented) {
       notePull(e as TouchEvent);
     }
   }
@@ -371,7 +343,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     if (e.touches.length > 0) {
       return;
     }
-    releaseTouchTargets();
+    touchPath.release();
     endPress();
   }
 
@@ -406,7 +378,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
   // page listener that stops the document's event cannot hide it.
   function onVisibilityChange(): void {
     if (scrollEl?.ownerDocument.visibilityState === "hidden" && (pressHeld || momentumPending)) {
-      releaseTouchTargets();
+      touchPath.release();
       pressHeld = false;
       releaseHold();
     }
@@ -583,7 +555,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
       }
     }
     windowAttached = false;
-    releaseTouchTargets();
+    touchPath.release();
     clearQuietTimer();
     pressHeld = false;
     momentumPending = false;

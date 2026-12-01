@@ -7,8 +7,23 @@
 // the server derives and lives in `connection.setClientFocus`.
 
 import type { ModeState } from "./modes.js";
+import { createTouchPath, TOUCH_SLOP_PX } from "./touch-path.js";
 
 const ESC = "\x1b";
+
+// Fling decay: velocity falls as exp(-t / tau), an overdamped flick whose 325 ms
+// time constant mimics iOS's normal deceleration,
+// https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2
+const FLING_TAU_MS = 325;
+// Launch velocity is the travel over this window before the lift.
+const VELOCITY_WINDOW_MS = 100;
+// A finger still this long before lifting has stopped: no fling. Android's
+// ASSUME_POINTER_STOPPED_TIME, https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/input/VelocityTracker.cpp
+const POINTER_STOPPED_MS = 40;
+// Android's MINIMUM_FLING_VELOCITY (50 dp/s) and MAXIMUM_FLING_VELOCITY
+// (8000 dp/s), in px/ms: https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/view/ViewConfiguration.java
+const MIN_FLING_PX_PER_MS = 0.05;
+const MAX_FLING_PX_PER_MS = 8;
 
 /** Encode a mouse button code for SGR protocol. */
 function buttonCode(
@@ -108,17 +123,22 @@ export interface MouseController {
    * last reading says is now up, so a drag is not left pressed across a reconnect.
    */
   resyncGesture(): void;
-  /** Forgets the held gesture without reporting anything, for a consumer pointing this terminal at another session. */
+  /**
+   * Forgets the held gesture and stops a touch swipe or fling without reporting
+   * anything, for a consumer pointing this terminal at another session.
+   */
   disarmGesture(): void;
-  /** Detaches the four listeners, cancels the pending motion frame and forgets the gesture. Idempotent. */
+  /** Detaches every listener, cancels the pending motion frame, stops a fling and forgets the gesture. Idempotent. */
   dispose(): void;
 }
 
 /**
  * Creates a mouse controller over `opts.termElement()`. The listeners gate on
  * the active mouse mode and SGR 1006 encoding, so they are inert until the
- * application enables tracking. Throws, holding nothing, when a listener cannot
- * be attached.
+ * application enables tracking. Under tracking a one-finger vertical swipe and
+ * its fling send one wheel report per rendered row, at the start cell; taps,
+ * multi-finger gestures and horizontal swipes stay the browser's. Throws,
+ * holding nothing, when a listener cannot be attached.
  */
 export function createMouseController(opts: MouseControllerOptions): MouseController {
   // Invariant: `modes` and `handler` are read by member call at each call site, never as captured methods.
@@ -158,6 +178,11 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // that will flush it. Motion coalesces to one report per frame, latest wins.
   let pendingMotion: string | null = null;
   let motionFrame: number | null = null;
+  // The one-finger swipe in flight, from its touchstart until its finger lifts
+  // or the page takes the gesture back.
+  let drag: TouchDrag | null = null;
+  let fling: Fling | null = null;
+  const touchPath = createTouchPath(onPathTouch, { passive: false });
 
   // The one predicate every read and every write of `pressed` is gated on: the
   // application is asking for SGR-encoded reports right now. A record written
@@ -224,6 +249,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     attachedEl.removeEventListener("mouseup", onMouseUp);
     attachedEl.removeEventListener("mousemove", onMouseMove);
     attachedEl.removeEventListener("wheel", onWheel);
+    attachedEl.removeEventListener("touchstart", onTouchStart);
+    attachedEl.removeEventListener("touchmove", onTouchMove);
+    attachedEl.removeEventListener("touchend", onTouchEnd);
+    attachedEl.removeEventListener("touchcancel", onTouchEnd);
     attachedEl = null;
   }
 
@@ -255,6 +284,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   function disarmGesture(): void {
     cancelPendingMotion();
     clearGesture();
+    releaseDrag();
+    stopFling();
   }
 
   // pixelToCell returns the coordinate pair to report for a mouse event. Normally
@@ -262,7 +293,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // the 1-based pixel offset within the terminal element (same SGR grammar, so
   // encodeSGR is reused unchanged). The {col,row} field names carry whichever the
   // active mode reports.
-  function pixelToCell(e: MouseEvent): { col: number; row: number } | null {
+  function pixelToCell(e: {
+    clientX: number;
+    clientY: number;
+  }): { col: number; row: number } | null {
     const h = handler;
     if (!h) {
       return null;
@@ -492,8 +526,168 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     e.preventDefault();
   }
 
+  // Moves the swipe to `travel` pixels of finger-up movement from its start,
+  // sending one report per whole row crossed. A refused report still counts: a
+  // wheel report is best-effort and a retry would scroll a repainted screen.
+  function scrollTo(s: TouchScroll, travel: number): void {
+    s.travel = travel;
+    const rows = Math.trunc(travel / s.rowPx);
+    while (s.reported !== rows) {
+      const down = rows > s.reported;
+      send(encodeSGR(down ? 65 : 64, s.pos.col, s.pos.row, false));
+      s.reported += down ? 1 : -1;
+    }
+  }
+
+  function releaseDrag(): void {
+    drag = null;
+    touchPath.release();
+  }
+
+  function stopFling(): void {
+    if (fling === null) {
+      return;
+    }
+    cancelAnimationFrame(fling.frame);
+    fling.doc.removeEventListener("visibilitychange", onFlingVisibility);
+    fling = null;
+  }
+
+  // A hidden page delivers no frames, and the first frame after it returns
+  // would send the whole remaining distance at once.
+  function onFlingVisibility(): void {
+    if (fling?.doc.visibilityState === "hidden") {
+      stopFling();
+    }
+  }
+
+  function onTouchStart(e: TouchEvent): void {
+    stopFling();
+    releaseDrag();
+    const t = e.touches.length === 1 ? e.touches[0] : undefined;
+    const el = attachedEl;
+    if (t === undefined || el === null || trackingOff() || !handler) {
+      return;
+    }
+    const pos = pixelToCell(t);
+    const { width, height } = handler.cellSize();
+    if (pos === null) {
+      return;
+    }
+    if (height <= 0) {
+      warnUnmeasuredCell(width, height);
+      return;
+    }
+    drag = {
+      id: t.identifier,
+      x0: t.clientX,
+      y0: t.clientY,
+      claimed: false,
+      samples: [{ t: e.timeStamp, travel: 0 }],
+      scroll: { pos, rowPx: height, travel: 0, reported: 0 },
+    };
+    touchPath.follow(e, el);
+  }
+
+  function onTouchMove(e: TouchEvent): void {
+    const d = drag;
+    if (d === null) {
+      return;
+    }
+    const t = e.touches.length === 1 ? e.touches[0] : undefined;
+    if (t?.identifier !== d.id || trackingOff()) {
+      releaseDrag();
+      return;
+    }
+    const dx = t.clientX - d.x0;
+    const travel = d.y0 - t.clientY;
+    if (!d.claimed) {
+      // Uncancelled moves inside the slop keep a jittery tap's click; the
+      // distance is radial, as the platform's own scroll start is.
+      if (Math.hypot(dx, travel) < TOUCH_SLOP_PX) {
+        return;
+      }
+      if (Math.abs(dx) > Math.abs(travel)) {
+        releaseDrag();
+        return;
+      }
+      d.claimed = true;
+    }
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+    d.samples.push({ t: e.timeStamp, travel });
+    while (d.samples.length > 2 && e.timeStamp - (d.samples[0]?.t ?? 0) > VELOCITY_WINDOW_MS) {
+      d.samples.shift();
+    }
+    scrollTo(d.scroll, travel);
+  }
+
+  function onTouchEnd(e: TouchEvent): void {
+    const d = drag;
+    if (d === null || ![...e.changedTouches].some((t) => t.identifier === d.id)) {
+      return;
+    }
+    releaseDrag();
+    if (e.type === "touchend" && d.claimed) {
+      startFling(d, e.timeStamp);
+    }
+  }
+
+  // A touch's later events target its start node, which a repaint can remove
+  // from the element (touch-path.ts). Each event is handled once, at its target,
+  // and only once it no longer reaches this element's own listeners.
+  function onPathTouch(e: Event): void {
+    const el = attachedEl;
+    if (el === null || e.currentTarget !== e.target || el.contains(e.target as Node | null)) {
+      return;
+    }
+    if (e.type === "touchmove") {
+      onTouchMove(e as TouchEvent);
+    } else {
+      onTouchEnd(e as TouchEvent);
+    }
+  }
+
+  function startFling(d: TouchDrag, lift: number): void {
+    const v0 = launchVelocity(d.samples, lift);
+    const doc = attachedEl?.ownerDocument;
+    if (v0 === 0 || doc === undefined) {
+      return;
+    }
+    fling = {
+      scroll: d.scroll,
+      from: d.scroll.travel,
+      distance: v0 * FLING_TAU_MS,
+      lift,
+      doc,
+      frame: requestAnimationFrame(flingFrame),
+    };
+    doc.addEventListener("visibilitychange", onFlingVisibility);
+  }
+
+  function flingFrame(now: number): void {
+    const f = fling;
+    if (f === null) {
+      return;
+    }
+    if (!trackingActive() || !modes.isKnown()) {
+      stopFling();
+      return;
+    }
+    const coast = f.distance * (1 - Math.exp(-Math.max(0, now - f.lift) / FLING_TAU_MS));
+    scrollTo(f.scroll, f.from + coast);
+    if (Math.abs(f.distance - coast) < f.scroll.rowPx / 2) {
+      stopFling();
+      return;
+    }
+    f.frame = requestAnimationFrame(flingFrame);
+  }
+
   function dispose(): void {
     detach();
+    releaseDrag();
+    stopFling();
     handler = null;
     shiftBypass = false;
     lastMotion = "";
@@ -508,10 +702,61 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     el.addEventListener("mouseup", onMouseUp);
     el.addEventListener("mousemove", onMouseMove);
     el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    // Non-passive: a claimed swipe cancels its moves so the page does not pan
+    // under the reports.
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
   } catch (err) {
     dispose();
     throw err;
   }
 
   return { resyncGesture, disarmGesture, dispose };
+}
+
+// One swipe's report state, shared by the drag and the fling that follows it.
+interface TouchScroll {
+  // Every report of the swipe, fling included, carries the cell it started on.
+  readonly pos: { col: number; row: number };
+  readonly rowPx: number;
+  // Finger-up pixels from the start point; positive reveals later content.
+  travel: number;
+  // Wheel-down reports minus wheel-up reports sent.
+  reported: number;
+}
+
+interface TouchDrag {
+  readonly id: number;
+  readonly x0: number;
+  readonly y0: number;
+  // Past the touch slop and vertical: its moves are cancelled and reported.
+  claimed: boolean;
+  readonly samples: { t: number; travel: number }[];
+  readonly scroll: TouchScroll;
+}
+
+interface Fling {
+  readonly scroll: TouchScroll;
+  readonly from: number;
+  readonly distance: number;
+  readonly lift: number;
+  readonly doc: Document;
+  frame: number;
+}
+
+// Signed px/ms of travel over the window before `lift`, or 0 for no fling.
+function launchVelocity(samples: readonly { t: number; travel: number }[], lift: number): number {
+  const last = samples.at(-1);
+  const first = samples.find((s) => lift - s.t <= VELOCITY_WINDOW_MS);
+  if (last === undefined || first === undefined || lift - last.t > POINTER_STOPPED_MS) {
+    return 0;
+  }
+  const dt = last.t - first.t;
+  const v = dt > 0 ? (last.travel - first.travel) / dt : 0;
+  if (Math.abs(v) < MIN_FLING_PX_PER_MS) {
+    return 0;
+  }
+  return Math.sign(v) * Math.min(Math.abs(v), MAX_FLING_PX_PER_MS);
 }

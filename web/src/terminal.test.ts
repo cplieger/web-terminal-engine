@@ -930,6 +930,10 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "touchstart",
+      "touchmove",
+      "touchend",
+      "touchcancel",
     ]);
     // Reverse build order: the mouse controller unwinds before the scroll controller.
     expect(removeWrap.mock.calls.map((c) => c[0])).toEqual([
@@ -937,6 +941,10 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "touchstart",
+      "touchmove",
+      "touchend",
+      "touchcancel",
       "scroll",
     ]);
     expectEverythingReleased();

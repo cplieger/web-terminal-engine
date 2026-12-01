@@ -84,7 +84,27 @@ Mouse input is best-effort, and `sendReport` returns whether a report reached a 
 - After a reconnect, `resyncGesture()` releases a button left pressed. The connection calls it once the server has declared its capabilities. A gesture whose tracking mode has since been turned off is dropped instead, because a release nobody asked for reaches the program as typed input.
 - Motion is coalesced to one report per animation frame, the latest one. Press, release and wheel are never coalesced, because a wheel report is a step count and dropping one loses scroll distance.
 
-`disarmGesture()` forgets a held gesture without reporting anything. Call it when you point one terminal's socket at a different session, so that session is not sent a release for a press it never saw.
+`disarmGesture()` forgets a held gesture and stops a touch swipe or fling without reporting anything. Call it when you point one terminal's socket at a different session, so that session is not sent a release for a press it never saw.
+
+### Touch
+
+While the application has mouse tracking on, on the normal or the alternate screen, a one-finger vertical swipe sends wheel reports instead of scrolling the page. It sends one report per rendered row of finger travel: wheel down (button 65) while the finger moves up, wheel up (button 64) while it moves down. Every report of a swipe carries the cell where the touch started and no modifier. A fast move sends every row it crossed in the same event.
+
+When the finger lifts while still moving, a fling keeps sending reports. Its velocity decays exponentially with a 325 ms time constant, the curve [Ariya Hidayat describes](https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2) for iOS's normal deceleration. Android's limits decide when it starts: no fling after the finger rested 40 ms before lifting or below 50 px/s, and a launch speed of at most 8000 px/s. A new touch, tracking turning off, `disarmGesture()`, `dispose()` and the page being hidden each stop it.
+
+The controller takes a swipe only after it has travelled 8 px, Android's touch slop, more vertically than horizontally. Until then it cancels nothing, so these keep their behaviour:
+
+- A tap reaches the application through the browser's compatibility mouse events, as one press and one release.
+- A long press still selects text or opens the host's menu.
+- A horizontal swipe stays the page's.
+
+With tracking off the controller handles no touch, and a swipe scrolls the history natively.
+
+While tracking is on, a two-finger vertical drag, and its fling, scroll the history. Pass `scrollHistory`, which `createTerminalEngine` wires to the scroll controller's `scrollBy`. Without it the browser keeps the gesture, but Chromium treats any scroll with more than one finger as a pinch for `touch-action` and blocks it wherever pinch zoom is disallowed ([crbug.com/632525](https://crbug.com/632525)), so under `touch-action: pan-x pan-y` it scrolls nothing.
+
+The host's `touch-action` over the terminal must disallow double-tap zoom, as `pan-x pan-y` does. Otherwise the browser waits about 300 ms after each tap before it sends the tap's mouse events.
+
+The view still differs from native scrolling. It moves in whole rows rather than pixels, each step waits for the application to repaint, and a fling cannot overscroll because the application owns the bounds.
 
 ## Focus
 
@@ -96,6 +116,7 @@ Focus is not mouse input. `connection.setClientFocus(focused)` reports whether t
 
 - `scrollToBottom({ smooth })` follows the output again from the moment it is called. With `smooth: true` the browser animates the move, and the output that arrives during the animation is pinned when the animation ends.
 - `scrollByPage(-1)` moves one viewport up and stops following. `scrollByPage(1)` moves one viewport down and follows again if it reaches the bottom.
+- `scrollBy(deltaPx)` moves the view by that many pixels, positive toward the bottom, as the reader's own scroll: leaving the bottom stops following and reaching it follows again. The move is clamped to the content, and a delta that is not a finite number is ignored.
 
 It also has two seams for the renderer:
 

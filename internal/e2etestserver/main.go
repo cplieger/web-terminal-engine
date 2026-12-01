@@ -46,7 +46,7 @@ func main() {
 
 	// Stdin watchdog: the test holds our stdin pipe open; when the test
 	// process exits (even killed), stdin closes and we shut down instead of
-	// leaking a /bin/cat PTY on the machine.
+	// leaking the command's PTY on the machine.
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)

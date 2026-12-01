@@ -1,12 +1,13 @@
 // Touch input on a phone profile across the real stack: Chromium's touch
-// emulation, the engine client, the Go test server and a program on its PTY. The
-// program under mouse tracking turns on the alternate screen, DEC 1002 and SGR
-// 1006, then copies every byte it receives to a log file, so the oracle is what
-// the program actually read. A finger moving up reports wheel down (65), the
-// direction touch terminals use (Termux TerminalView.doScroll, xterm.js
+// emulation, the engine client, the Go test server and internal/e2etestprogram
+// on its PTY. The program sets the requested screen and mouse modes, logs every
+// byte it reads and repaints every row after each read, so the oracle is what
+// the program actually read and the rows under the finger are replaced
+// mid-gesture. A finger moving up reports wheel down (65), the direction touch
+// terminals use (Termux TerminalView.doScroll, xterm.js
 // MouseService._handleTouchScrollAsWheel). Needs a Go toolchain and Chromium.
 import { test, expect, devices, type Page } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,14 +17,23 @@ import { bundleEngine } from "./e2e-harness.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ESC = "\x1b";
+const WHEEL_UP = `${ESC}[<64;`;
+const WHEEL_DOWN = `${ESC}[<65;`;
 
 let bundle = "";
+let program = "";
 const servers: ChildProcess[] = [];
 
 test.use({ ...devices["Pixel 7"] });
 
 test.beforeAll(async () => {
   bundle = await bundleEngine();
+  program = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wte-touch-bin-")), "e2etestprogram");
+  execFileSync("go", ["build", "-o", program, "./internal/e2etestprogram"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+    timeout: 120_000,
+  });
 });
 
 test.afterAll(() => {
@@ -33,8 +43,8 @@ test.afterAll(() => {
   }
 });
 
-async function startServer(script: string): Promise<string> {
-  const server = spawn("go", ["run", "./internal/e2etestserver", "/bin/sh", "-c", script], {
+async function startServer(args: string[]): Promise<string> {
+  const server = spawn("go", ["run", "./internal/e2etestserver", program, ...args], {
     cwd: repoRoot,
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -63,10 +73,64 @@ const readLog = (file: string): string =>
 
 const count = (haystack: string, needle: string): number => haystack.split(needle).length - 1;
 
+/** The distinct `col;row` positions the log's wheel reports carry. */
+function wheelCells(log: string): Set<string> {
+  return new Set(
+    [...log.matchAll(new RegExp(`${ESC}\\[<6[45];(\\d+;\\d+)M`, "g"))].map((m) => m[1]!),
+  );
+}
+
+// The page records each wheel report the client sends and each binary frame it
+// receives, on page time, plus the time of the last touchend.
 async function openTerminal(page: Page, baseURL: string): Promise<void> {
   await page.goto(baseURL);
   await page.addScriptTag({ content: bundle });
   await page.evaluate(() => {
+    const probe = { reports: [] as number[], frames: [] as number[], touchEndAt: 0 };
+    window.__probe = probe;
+    const watched = new WeakSet<WebSocket>();
+    const decode = (data: unknown): string => {
+      if (typeof data === "string") {
+        try {
+          const parsed = JSON.parse(data) as { data?: unknown };
+          return typeof parsed.data === "string" ? parsed.data : "";
+        } catch {
+          return data;
+        }
+      }
+      const bytes =
+        data instanceof ArrayBuffer
+          ? new Uint8Array(data)
+          : ArrayBuffer.isView(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : new Uint8Array();
+      return String.fromCharCode(...bytes);
+    };
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (this: WebSocket, data) {
+      if (!watched.has(this)) {
+        watched.add(this);
+        this.addEventListener("message", (ev: MessageEvent) => {
+          if (ev.data instanceof ArrayBuffer) {
+            probe.frames.push(performance.now());
+          }
+        });
+      }
+      const now = performance.now();
+      const reports = decode(data).split("\x1b[<6").length - 1;
+      for (let k = 0; k < reports; k++) {
+        probe.reports.push(now);
+      }
+      send.call(this, data);
+    };
+    document.addEventListener(
+      "touchend",
+      () => {
+        probe.touchEndAt = performance.now();
+      },
+      { capture: true },
+    );
+
     document.body.innerHTML = `<style>
       html, body { margin: 0; background: #000; color: #ddd; }
       #wrap { position: fixed; inset: 0; overflow-y: auto; touch-action: pan-x pan-y;
@@ -89,20 +153,84 @@ async function openTerminal(page: Page, baseURL: string): Promise<void> {
   });
 }
 
-async function swipe(page: Page, fromY: number, toY: number, steps: number): Promise<void> {
+interface Drag {
+  fromY: number;
+  toY: number;
+  steps: number;
+  stepMs?: number;
+  /** Hold still this long before lifting, so the lift launches no fling. */
+  restMs?: number;
+  /** Horizontal offsets of the touch points: one finger by default. */
+  fingers?: number[];
+}
+
+// The last move and the lift go out back to back: a CDP round trip can take
+// longer than the 40 ms after which a lift counts as a stopped finger.
+async function drag(page: Page, d: Drag): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: 200, y: fromY }],
-  });
-  for (let k = 1; k <= steps; k++) {
+  const points = (y: number) => (d.fingers ?? [0]).map((dx, id) => ({ x: 200 + dx, y, id }));
+  const move = (k: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: points(d.fromY + ((d.toY - d.fromY) * k) / d.steps),
+    });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(d.fromY) });
+  for (let k = 1; k < d.steps; k++) {
+    await move(k);
+    await page.waitForTimeout(d.stepMs ?? 16);
+  }
+  const last = move(d.steps);
+  if (d.restMs !== undefined) {
+    await last;
+    await page.waitForTimeout(d.restMs);
+  }
+  await Promise.all([
+    last,
+    cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }),
+  ]);
+  await cdp.detach();
+}
+
+// Two fingers 80 px apart spread to 280 px about a still midpoint.
+async function pinch(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const points = (half: number) => [
+    { x: 200 - half, y: 400, id: 0 },
+    { x: 200 + half, y: 400, id: 1 },
+  ];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(40) });
+  for (let k = 1; k <= 20; k++) {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [{ x: 200, y: fromY + ((toY - fromY) * k) / steps }],
+      touchPoints: points(40 + 5 * k),
     });
-    await page.waitForTimeout(16);
+    await page.waitForTimeout(20);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+
+const cellHeight = (page: Page): Promise<number> =>
+  page.evaluate(() => window.__engine!.renderer.cellSize().height);
+
+const scrollTop = (page: Page): Promise<number> =>
+  page.evaluate(() => document.getElementById("wrap")!.scrollTop);
+
+/** Waits until the log has stopped growing for `quietMs`, then returns it. */
+async function settledLog(file: string, quietMs = 400): Promise<string> {
+  let last = readLog(file);
+  for (;;) {
+    await new Promise((r) => setTimeout(r, quietMs));
+    const now = readLog(file);
+    if (now === last) {
+      return now;
+    }
+    last = now;
+  }
+}
+
+function percentile(sorted: number[], p: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * p) / 100))]!;
 }
 
 test.describe("a program tracking the mouse on the alternate screen", () => {
@@ -110,11 +238,7 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
   let log = "";
   test.beforeAll(async () => {
     log = logFile();
-    baseURL = await startServer(
-      `stty raw -echo; printf '${"\\033"}[?1049h${"\\033"}[?1002h${"\\033"}[?1006h'; ` +
-        `i=0; while [ $i -lt 30 ]; do printf 'row %d\\r\\n' $i; i=$((i+1)); done; ` +
-        `exec cat > '${log}'`,
-    );
+    baseURL = await startServer(["-alt", "-mouse", "1002", "-log", log]);
   });
 
   test.beforeEach(async ({ page }) => {
@@ -129,28 +253,67 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     );
   });
 
-  test("a one-finger swipe up reaches the program as wheel-down reports", async ({ page }) => {
-    await swipe(page, 600, 200, 12);
-    await expect
-      .poll(() => count(readLog(log), `${ESC}[<65;`), { timeout: 3000 })
-      .toBeGreaterThan(0);
-    expect(count(readLog(log), `${ESC}[<64;`)).toBe(0);
+  test("a slow swipe up sends one wheel-down report per row of travel", async ({ page }) => {
+    const h = await cellHeight(page);
+    await drag(page, { fromY: 600, toY: 200, steps: 25, stepMs: 20, restMs: 150 });
+    const got = await settledLog(log);
+    expect(count(got, WHEEL_UP)).toBe(0);
+    expect(Math.abs(count(got, WHEEL_DOWN) - 400 / h)).toBeLessThanOrEqual(1);
+    expect(wheelCells(got).size).toBe(1);
   });
 
-  test("a one-finger swipe down reaches the program as wheel-up reports", async ({ page }) => {
-    await swipe(page, 200, 600, 12);
+  test("a slow swipe down sends one wheel-up report per row of travel", async ({ page }) => {
+    const h = await cellHeight(page);
+    await drag(page, { fromY: 200, toY: 600, steps: 25, stepMs: 20, restMs: 150 });
+    const got = await settledLog(log);
+    expect(count(got, WHEEL_DOWN)).toBe(0);
+    expect(Math.abs(count(got, WHEEL_UP) - 400 / h)).toBeLessThanOrEqual(1);
+    expect(wheelCells(got).size).toBe(1);
+  });
+
+  test("a fast swipe keeps sending reports after the finger lifts", async ({ page }) => {
+    await drag(page, { fromY: 700, toY: 300, steps: 5, stepMs: 16 });
     await expect
-      .poll(() => count(readLog(log), `${ESC}[<64;`), { timeout: 3000 })
+      .poll(
+        () =>
+          page.evaluate(
+            () => window.__probe!.reports.filter((t) => t > window.__probe!.touchEndAt).length,
+          ),
+        { timeout: 3000 },
+      )
       .toBeGreaterThan(0);
-    expect(count(readLog(log), `${ESC}[<65;`)).toBe(0);
+    const got = await settledLog(log);
+    expect(count(got, WHEEL_UP)).toBe(0);
+    expect(wheelCells(got).size).toBe(1);
   });
 
   test("a tap reaches the program as one press and one release", async ({ page }) => {
     await page.touchscreen.tap(100, 170);
     await expect.poll(() => count(readLog(log), "m"), { timeout: 3000 }).toBeGreaterThan(0);
-    const got = readLog(log);
+    const got = await settledLog(log);
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+M`, "g"))).toHaveLength(1);
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+m`, "g"))).toHaveLength(1);
+    expect(count(got, WHEEL_UP) + count(got, WHEEL_DOWN)).toBe(0);
+  });
+
+  test("measures the round trip from a wheel report to the repaint", async ({ page }) => {
+    const h = await cellHeight(page);
+    await drag(page, { fromY: 700, toY: 700 - 30 * h, steps: 30, stepMs: 60, restMs: 150 });
+    await settledLog(log);
+    const { reports, frames } = await page.evaluate(() => window.__probe!);
+    const rtts = reports
+      .map((t) => {
+        const reply = frames.find((f) => f >= t);
+        return reply === undefined ? undefined : reply - t;
+      })
+      .filter((x): x is number => x !== undefined)
+      .sort((a, b) => a - b);
+    expect(rtts.length).toBeGreaterThanOrEqual(25);
+    const line =
+      `touch round trip on loopback: n=${String(rtts.length)} ` +
+      `median=${percentile(rtts, 50).toFixed(1)}ms p95=${percentile(rtts, 95).toFixed(1)}ms`;
+    console.log(line);
+    test.info().annotations.push({ type: "round-trip", description: line });
   });
 });
 
@@ -159,31 +322,80 @@ test.describe("a program tracking the mouse on the normal screen", () => {
   let log = "";
   test.beforeAll(async () => {
     log = logFile();
-    baseURL = await startServer(
-      `stty raw -echo; i=0; while [ $i -lt 200 ]; do printf 'line %d\\r\\n' $i; i=$((i+1)); done; ` +
-        `printf '${"\\033"}[?1000h${"\\033"}[?1006h'; exec cat > '${log}'`,
-    );
+    baseURL = await startServer(["-lines", "200", "-mouse", "1000", "-log", log]);
   });
 
-  test("a one-finger swipe reaches the program as wheel reports", async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     fs.writeFileSync(log, "");
     await openTerminal(page, baseURL);
-    await page.waitForFunction(
-      () => window.__engine!.modes.isKnown() && window.__engine!.modes.getMouseMode() === 1000,
-    );
-    await swipe(page, 200, 600, 12);
-    await expect
-      .poll(() => count(readLog(log), `${ESC}[<64;`), { timeout: 3000 })
-      .toBeGreaterThan(0);
+    await page.waitForFunction(() => {
+      const wrap = document.getElementById("wrap")!;
+      return (
+        window.__engine!.modes.isKnown() &&
+        window.__engine!.modes.getMouseMode() === 1000 &&
+        wrap.scrollHeight - wrap.clientHeight > 1000
+      );
+    });
+  });
+
+  test("a one-finger swipe sends wheel reports and leaves the history still", async ({ page }) => {
+    const before = await scrollTop(page);
+    await drag(page, { fromY: 200, toY: 600, steps: 25, stepMs: 20, restMs: 150 });
+    const got = await settledLog(log);
+    expect(count(got, WHEEL_UP)).toBeGreaterThan(0);
+    expect(count(got, WHEEL_DOWN)).toBe(0);
+    expect(await scrollTop(page)).toBe(before);
+  });
+
+  test("a two-finger drag scrolls the history by its travel and sends nothing", async ({
+    page,
+  }) => {
+    const before = await scrollTop(page);
+    await drag(page, {
+      fromY: 200,
+      toY: 600,
+      steps: 25,
+      stepMs: 20,
+      restMs: 150,
+      fingers: [-40, 40],
+    });
+    await page.waitForTimeout(300);
+    expect(Math.abs(before - (await scrollTop(page)) - 400)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => window.__engine!.scroll.isUserScrolledUp())).toBe(true);
+    expect(await settledLog(log)).toBe("");
+  });
+
+  test("a two-finger drag back to the bottom follows the output again", async ({ page }) => {
+    const twoFingers = { steps: 20, stepMs: 20, restMs: 150, fingers: [-40, 40] };
+    await drag(page, { fromY: 200, toY: 500, ...twoFingers });
+    expect(await page.evaluate(() => window.__engine!.scroll.isUserScrolledUp())).toBe(true);
+    await drag(page, { fromY: 600, toY: 200, ...twoFingers });
+    await page.waitForTimeout(300);
+    expect(
+      await page.evaluate(() => {
+        const wrap = document.getElementById("wrap")!;
+        return wrap.scrollHeight - wrap.clientHeight - wrap.scrollTop;
+      }),
+    ).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => window.__engine!.scroll.isUserScrolledUp())).toBe(false);
+    expect(await settledLog(log)).toBe("");
+  });
+
+  test("a pinch moves nothing and zooms nothing", async ({ page }) => {
+    const before = await scrollTop(page);
+    const scale = await page.evaluate(() => window.visualViewport!.scale);
+    await pinch(page);
+    await page.waitForTimeout(300);
+    expect(Math.abs((await scrollTop(page)) - before)).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => window.visualViewport!.scale)).toBe(scale);
+    expect(await settledLog(log)).toBe("");
   });
 });
 
-test.describe("a shell-like program on the normal screen without mouse tracking", () => {
+test.describe("a program on the normal screen without mouse tracking", () => {
   let baseURL = "";
   test.beforeAll(async () => {
-    baseURL = await startServer(
-      `stty -echo; i=0; while [ $i -lt 400 ]; do echo "line $i"; i=$((i+1)); done; exec cat > /dev/null`,
-    );
+    baseURL = await startServer(["-lines", "400", "-log", logFile()]);
   });
 
   test("a one-finger swipe down scrolls the history natively", async ({ page }) => {
@@ -192,11 +404,10 @@ test.describe("a shell-like program on the normal screen without mouse tracking"
       const wrap = document.getElementById("wrap")!;
       return wrap.scrollHeight - wrap.clientHeight > 2000 && window.__engine!.modes.isKnown();
     });
-    const before = await page.evaluate(() => document.getElementById("wrap")!.scrollTop);
-    await swipe(page, 200, 600, 12);
+    const before = await scrollTop(page);
+    await drag(page, { fromY: 200, toY: 600, steps: 12 });
     await page.waitForTimeout(500);
-    const after = await page.evaluate(() => document.getElementById("wrap")!.scrollTop);
-    expect(before - after).toBeGreaterThan(200);
+    expect(before - (await scrollTop(page))).toBeGreaterThan(200);
   });
 });
 
@@ -205,5 +416,6 @@ declare const WTE: Pick<typeof import("../src/index.js"), "createTerminalEngine"
 declare global {
   interface Window {
     __engine?: TerminalEngine;
+    __probe?: { reports: number[]; frames: number[]; touchEndAt: number };
   }
 }

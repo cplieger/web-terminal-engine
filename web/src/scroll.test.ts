@@ -1698,4 +1698,56 @@ describe("moves a page asks the controller for", () => {
     live.fire();
     expect(reports).toBe(1);
   });
+
+  it("scrollBy moves up off the bottom by the delta and stops following", () => {
+    const f = heldMidStream();
+    scroll.scrollToBottom();
+
+    scroll.scrollBy(-40);
+    expect(f.el.scrollTop).toBe(5360);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    f.grow(300);
+    scroll.stickToBottom();
+    expect(f.el.scrollTop).toBe(5360);
+  });
+
+  it("scrollBy keeps holding short of the bottom and follows again on reaching it", () => {
+    const f = heldMidStream();
+
+    scroll.scrollBy(3000);
+    expect(f.el.scrollTop).toBe(5000);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    scroll.scrollBy(1000);
+    expect(f.el.scrollTop).toBe(5400);
+    expect(scroll.isUserScrolledUp()).toBe(false);
+    f.grow(300);
+    scroll.stickToBottom();
+    expect(f.el.scrollTop).toBe(5700);
+  });
+
+  it("scrollBy stops at the top and ignores a non-finite delta", () => {
+    const f = heldMidStream();
+
+    scroll.scrollBy(-5000);
+    expect(f.el.scrollTop).toBe(0);
+    scroll.scrollBy(Number.NaN);
+    expect(f.el.scrollTop).toBe(0);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+  });
+
+  it("scrollBy reports the position, so history paging sees it", () => {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    let reports = 0;
+    scroll = registerForDispose(
+      createScrollController({ scrollEl: live.el, onScrollPosition: () => reports++ }),
+    );
+    scroll.scrollToBottom();
+    live.fire();
+    reports = 0;
+
+    scroll.scrollBy(-200);
+    live.fire();
+    expect(reports).toBe(1);
+  });
 });

@@ -40,6 +40,12 @@ export interface ScrollController {
   scrollToBottom(opts?: { smooth?: boolean }): void;
   /** Move one viewport up (-1), which stops following, or down (1), which follows again at the bottom. */
   scrollByPage(direction: -1 | 1): void;
+  /**
+   * Move the view by `deltaPx` (positive toward the bottom) as the user's own
+   * scroll: leaving the bottom stops following and reaching it follows again.
+   * A non-finite delta is ignored.
+   */
+  scrollBy(deltaPx: number): void;
   /** Whether the user has scrolled away from the bottom (auto-follow disengaged). */
   isUserScrolledUp(): boolean;
   /** The viewport's current scroll offset; 0 once disposed. */
@@ -504,6 +510,21 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     }
   }
 
+  function scrollBy(deltaPx: number): void {
+    if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0) {
+      return;
+    }
+    settle();
+    intentUnconfirmed = false;
+    const top = scrollEl.scrollTop;
+    write(Math.min(bottomOffset(), Math.max(0, top + deltaPx)), false);
+    if (deltaPx < 0 && expectedTop < top && distanceFromBottom() > CLAMP_EPSILON_PX) {
+      setFollowing(false);
+    } else if (deltaPx > 0 && atBottom()) {
+      setFollowing(true);
+    }
+  }
+
   function isUserScrolledUp(): boolean {
     return !following;
   }
@@ -587,6 +608,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     stickToBottom,
     scrollToBottom,
     scrollByPage,
+    scrollBy,
     isUserScrolledUp,
     currentScrollTop,
     adjustForContentShift,

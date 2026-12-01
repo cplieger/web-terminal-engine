@@ -1,15 +1,11 @@
-// Touch input while the application tracks the mouse. The oracle is what touch
-// terminals do with one finger under mouse tracking: Termux's TerminalView sends
-// one wheel report per line-height of finger travel at the cell the gesture
-// started on (https://github.com/termux/termux-app/blob/master/terminal-view/src/main/java/com/termux/view/TerminalView.java,
-// onScroll, doScroll), and xterm.js does the same per cell height
-// (src/browser/services/MouseService.ts, _handleTouchScrollAsWheel). A finger
-// moving UP reveals later content, the native direction, so it reports wheel
-// DOWN (65). Byte grammar: xterm ctlseqs "Mouse Tracking", SGR 1006 and 1016.
-// The fling follows the exponential decay model, v(t) = v0 * exp(-t / 325 ms),
-// whose coasting distance tends to v0 * 325 ms
-// (https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2), launched only
-// within Android's 40 ms stopped-pointer time and 50 to 8000 px/s.
+// Oracle: touch terminals under mouse tracking send one wheel report per row of
+// finger travel at the start cell (Termux TerminalView onScroll/doScroll,
+// https://github.com/termux/termux-app; xterm.js MouseService
+// _handleTouchScrollAsWheel); finger up reports wheel down (65). Grammar: xterm
+// ctlseqs "Mouse Tracking". Fling: v(t) = v0 * exp(-t / 325 ms), coasting
+// v0 * 325 ms (https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2),
+// within Android's 40 ms stopped time and 50 to 8000 px/s. Two fingers move the
+// history by their midpoint's travel, with the same fling.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createModeState, POWER_ON_MODES } from "./modes.js";
@@ -67,7 +63,10 @@ function track(mode = 1002, pixels = false): void {
 
 // Detached fixture element: its rect is all-zero, so with an 8x16 cell the
 // touch at (16, 200) is cell (3, 13).
-function setup(term: HTMLElement = document.createElement("div")): {
+function setup(
+  term: HTMLElement = document.createElement("div"),
+  scrollHistory?: (deltaPx: number) => void,
+): {
   term: HTMLElement;
   sent: string[];
   mouse: MouseController;
@@ -81,7 +80,13 @@ function setup(term: HTMLElement = document.createElement("div")): {
     cellSize: () => ({ width: 8, height: CELL_H }),
     termElement: () => term,
   };
-  const mouse = registerForDispose(createMouseController({ ...handler, modes }));
+  const mouse = registerForDispose(
+    createMouseController({
+      ...handler,
+      modes,
+      ...(scrollHistory === undefined ? {} : { scrollHistory }),
+    }),
+  );
   return { term, sent, mouse };
 }
 
@@ -390,6 +395,183 @@ describe("a fling keeps scrolling after the finger lifts", () => {
   }
 });
 
+// Two fingers at (16, y) and (80, y + gap); the midpoint is what moves the history.
+function pair(y: number, gap = 20): Pt[] {
+  return [
+    { x: 16, y },
+    { x: 80, y: y + gap },
+  ];
+}
+
+function historySetup(): {
+  term: HTMLElement;
+  sent: string[];
+  deltas: number[];
+  mouse: MouseController;
+} {
+  const deltas: number[] = [];
+  const ctx = setup(document.createElement("div"), (d) => deltas.push(d));
+  return { ...ctx, deltas };
+}
+
+const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
+
+describe("a two-finger drag under mouse tracking scrolls the history", () => {
+  it("moves the history by the midpoint's travel, cancels every move and reports nothing", () => {
+    track();
+    const { term, sent, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    const first = touchEvent(
+      "touchmove",
+      term,
+      [
+        { x: 16, y: 340 },
+        { x: 80, y: 400 },
+      ],
+      undefined,
+      1016,
+    );
+    const second = touchEvent(
+      "touchmove",
+      term,
+      [
+        { x: 16, y: 300 },
+        { x: 80, y: 380 },
+      ],
+      undefined,
+      1032,
+    );
+    expect(first.defaultPrevented).toBe(true);
+    expect(second.defaultPrevented).toBe(true);
+    // Midpoint 410 -> 370 -> 340: 40 then 30 px up shows later lines.
+    expect(deltas).toEqual([40, 30]);
+    expect(sent).toEqual([]);
+  });
+
+  it("moves toward earlier lines when the fingers move down", () => {
+    track(1000);
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(200), undefined, 1000);
+    touchEvent("touchmove", term, pair(250), undefined, 1016);
+    expect(deltas).toEqual([-50]);
+  });
+
+  it("hands over whole pixels and carries the fraction", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    touchEvent("touchmove", term, pair(399.6), undefined, 1016);
+    touchEvent("touchmove", term, pair(399.2), undefined, 1032);
+    expect(deltas).toEqual([]);
+    touchEvent("touchmove", term, pair(398.8), undefined, 1048);
+    expect(deltas).toEqual([1]);
+  });
+
+  it("a pinch with a still midpoint moves nothing and stays blocked", () => {
+    track();
+    const { term, sent, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400, 20), undefined, 1000);
+    const spread = touchEvent("touchmove", term, pair(380, 60), undefined, 1016);
+    expect(spread.defaultPrevented).toBe(true);
+    expect(deltas).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("leaves the gesture to the browser when its first move cannot be cancelled", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    const mk = (p: Pt, i: number): Touch =>
+      new Touch({ identifier: i + 1, target: term, clientX: p.x, clientY: p.y });
+    const touches = pair(360).map(mk);
+    term.dispatchEvent(
+      new TouchEvent("touchmove", {
+        bubbles: true,
+        cancelable: false,
+        touches,
+        targetTouches: touches,
+        changedTouches: touches,
+      }),
+    );
+    const later = touchEvent("touchmove", term, pair(300), undefined, 1032);
+    expect(later.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([]);
+  });
+
+  it("coasts the decay model's distance after a fast lift, within a pixel", () => {
+    track();
+    const { term, sent, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [], pair(600 - 192), 1100);
+    expect(sum(deltas)).toBe(192);
+    runFrames(1116, 1100 + 20 * TAU_MS);
+    expect(frames.size).toBe(0);
+    // 192 px over 96 ms is 2 px/ms, which coasts 2 * 325 px.
+    expect(Math.abs(sum(deltas) - 192 - 2 * TAU_MS)).toBeLessThanOrEqual(1);
+    expect(deltas.every((d) => d > 0)).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("does not coast after the fingers rested before lifting", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    touchEvent("touchmove", term, pair(500), undefined, 1016);
+    touchEvent("touchend", term, [], pair(500), 1100);
+    expect(frames.size).toBe(0);
+    expect(deltas).toEqual([100]);
+  });
+
+  it("a new touch stops its coast at once", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [], pair(600 - 192), 1100);
+    frame(1116);
+    const atStop = sum(deltas);
+    expect(atStop).toBeGreaterThan(192);
+    start(term, { x: 16, y: 200 }, 1120);
+    runFrames(1132, 1100 + 20 * TAU_MS);
+    expect(sum(deltas)).toBe(atStop);
+  });
+
+  it("ends when one finger lifts: the other finger's moves are the browser's", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    touchEvent("touchmove", term, pair(380), undefined, 1016);
+    touchEvent("touchend", term, [{ x: 16, y: 380 }], [{ x: 80, y: 400 }], 1100);
+    const alone = move(term, { x: 16, y: 300 }, 1116);
+    expect(alone.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([20]);
+  });
+
+  it("tracking off: two fingers move nothing and are not cancelled", () => {
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    const ev = touchEvent("touchmove", term, pair(300), undefined, 1016);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([]);
+  });
+
+  it("stops when tracking turns off mid-drag", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(400), undefined, 1000);
+    touchEvent("touchmove", term, pair(380), undefined, 1016);
+    modes.applySnapshot(POWER_ON_MODES);
+    const ev = touchEvent("touchmove", term, pair(300), undefined, 1032);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([20]);
+  });
+});
+
 // A tap's click is the browser's compatibility mouse events (Touch Events,
 // "Interaction with Mouse Events and click"), which the mouse handlers already
 // report; e2e/touch-mouse.e2e.test.ts proves the real sequence. The touch
@@ -421,7 +603,7 @@ describe("gestures that stay the page's", () => {
     expect(frames.size).toBe(0);
   });
 
-  it("a two-finger drag under tracking sends nothing and keeps native scrolling", () => {
+  it("a two-finger drag under tracking with no history scroller sends nothing and stays native", () => {
     track();
     const { term, sent } = setup();
     touchEvent("touchstart", term, [
@@ -541,6 +723,34 @@ describe("a reported swipe beside the scroll controller", () => {
     move(span, { x: 16, y: 100 + 3 * CELL_H });
     expect(sent).toHaveLength(3);
     expect(scroll.isUserScrolledUp()).toBe(false);
+  });
+
+  it("a two-finger drag moves off the bottom, holds, and follows again on returning", () => {
+    track();
+    const term = scrollable();
+    const scroll = registerForDispose(createScrollController({ scrollEl: term }));
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+        scrollHistory: (d) => {
+          scroll.scrollBy(d);
+        },
+      }),
+    );
+    term.scrollTop = 700;
+    term.dispatchEvent(new Event("scroll"));
+    const span = term.firstElementChild as HTMLElement;
+    touchEvent("touchstart", span, pair(100), undefined, 1000);
+    touchEvent("touchmove", span, pair(200), undefined, 1016);
+    expect(term.scrollTop).toBe(600);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    touchEvent("touchmove", span, pair(100), undefined, 1032);
+    expect(term.scrollTop).toBe(700);
+    expect(scroll.isUserScrolledUp()).toBe(false);
+    touchEvent("touchend", span, [], pair(100), 1200);
   });
 
   it("lets a pull disengage following when tracking is off", () => {

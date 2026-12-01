@@ -113,6 +113,13 @@ const BUTTONS_BIT = [1, 4, 2, 8, 16] as const;
 /** `MouseInputHandler` plus the mode state the listeners gate on. */
 export interface MouseControllerOptions extends MouseInputHandler {
   modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown">;
+  /**
+   * Moves the history by `deltaPx` as the user's own scroll (positive shows
+   * later lines). Supplying it makes a two-finger vertical drag under tracking,
+   * and its fling, scroll the history; omitting it leaves that gesture to the
+   * browser.
+   */
+  scrollHistory?: (deltaPx: number) => void;
 }
 
 /** Pointer and wheel forwarding for one terminal element. */
@@ -133,17 +140,18 @@ export interface MouseController {
 }
 
 /**
- * Creates a mouse controller over `opts.termElement()`. The listeners gate on
- * the active mouse mode and SGR 1006 encoding, so they are inert until the
- * application enables tracking. Under tracking a one-finger vertical swipe and
- * its fling send one wheel report per rendered row, at the start cell; taps,
- * multi-finger gestures and horizontal swipes stay the browser's. Throws,
+ * Creates a mouse controller over `opts.termElement()`, inert until the
+ * application enables tracking with SGR 1006 encoding. Under tracking a
+ * one-finger vertical swipe and its fling send one wheel report per rendered
+ * row at the start cell, and a two-finger drag scrolls the history through
+ * `scrollHistory`; taps and other gestures stay the browser's. Throws,
  * holding nothing, when a listener cannot be attached.
  */
 export function createMouseController(opts: MouseControllerOptions): MouseController {
   // Invariant: `modes` and `handler` are read by member call at each call site, never as captured methods.
   const modes = opts.modes;
   let handler: MouseInputHandler | null = opts;
+  let scrollHistory = opts.scrollHistory ?? null;
   // True while a Shift-initiated press is in flight. Shift+click/drag is the
   // xterm convention for "bypass application mouse tracking": the gesture is
   // reserved for the browser's native text selection instead of being reported
@@ -178,9 +186,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // that will flush it. Motion coalesces to one report per frame, latest wins.
   let pendingMotion: string | null = null;
   let motionFrame: number | null = null;
-  // The one-finger swipe in flight, from its touchstart until its finger lifts
-  // or the page takes the gesture back.
+  // The one-finger swipe or the two-finger history drag in flight, from its
+  // touchstart until a finger lifts or the page takes the gesture back.
   let drag: TouchDrag | null = null;
+  let pan: TouchPan | null = null;
   let fling: Fling | null = null;
   const touchPath = createTouchPath(onPathTouch, { passive: false });
 
@@ -539,8 +548,20 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
   }
 
+  // Hands the history the whole pixels of `travel` not yet applied, so no
+  // sub-pixel step is lost to the offset's rounding.
+  function panTo(p: TouchPan, travel: number): void {
+    p.travel = travel;
+    const whole = Math.trunc(travel - p.applied);
+    if (whole !== 0 && scrollHistory !== null) {
+      p.applied += whole;
+      scrollHistory(whole);
+    }
+  }
+
   function releaseDrag(): void {
     drag = null;
+    pan = null;
     touchPath.release();
   }
 
@@ -564,9 +585,27 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   function onTouchStart(e: TouchEvent): void {
     stopFling();
     releaseDrag();
-    const t = e.touches.length === 1 ? e.touches[0] : undefined;
     const el = attachedEl;
-    if (t === undefined || el === null || trackingOff() || !handler) {
+    if (el === null || trackingOff() || !handler) {
+      return;
+    }
+    const [a, b] = e.touches;
+    if (e.touches.length === 2 && a !== undefined && b !== undefined) {
+      if (scrollHistory !== null) {
+        pan = {
+          ids: [a.identifier, b.identifier],
+          y0: (a.clientY + b.clientY) / 2,
+          claimed: false,
+          samples: [{ t: e.timeStamp, travel: 0 }],
+          travel: 0,
+          applied: 0,
+        };
+        touchPath.follow(e, el);
+      }
+      return;
+    }
+    const t = e.touches.length === 1 ? a : undefined;
+    if (t === undefined) {
       return;
     }
     const pos = pixelToCell(t);
@@ -589,7 +628,40 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     touchPath.follow(e, el);
   }
 
+  // Chromium treats any multi-finger scroll as a pinch for touch-action and
+  // blocks it wherever pinch zoom is disallowed (crbug.com/632525,
+  // components/input/touch_action_filter.cc ShouldSuppressScrolling), so a host
+  // with `touch-action: pan-x pan-y` never scrolls a two-finger drag natively.
+  // An uncancelable first move means the browser already took the gesture, and
+  // driving it too would move the view twice.
+  function onPanMove(p: TouchPan, e: TouchEvent): void {
+    const [a, b] = e.touches;
+    if (
+      e.touches.length !== 2 ||
+      a === undefined ||
+      b === undefined ||
+      !p.ids.includes(a.identifier) ||
+      !p.ids.includes(b.identifier) ||
+      trackingOff() ||
+      (!p.claimed && !e.cancelable)
+    ) {
+      releaseDrag();
+      return;
+    }
+    p.claimed = true;
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+    const travel = p.y0 - (a.clientY + b.clientY) / 2;
+    pushSample(p.samples, e.timeStamp, travel);
+    panTo(p, travel);
+  }
+
   function onTouchMove(e: TouchEvent): void {
+    if (pan !== null) {
+      onPanMove(pan, e);
+      return;
+    }
     const d = drag;
     if (d === null) {
       return;
@@ -616,21 +688,28 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (e.cancelable) {
       e.preventDefault();
     }
-    d.samples.push({ t: e.timeStamp, travel });
-    while (d.samples.length > 2 && e.timeStamp - (d.samples[0]?.t ?? 0) > VELOCITY_WINDOW_MS) {
-      d.samples.shift();
-    }
+    pushSample(d.samples, e.timeStamp, travel);
     scrollTo(d.scroll, travel);
   }
 
   function onTouchEnd(e: TouchEvent): void {
+    const lifted = (id: number): boolean => [...e.changedTouches].some((t) => t.identifier === id);
+    const p = pan;
     const d = drag;
-    if (d === null || ![...e.changedTouches].some((t) => t.identifier === d.id)) {
-      return;
-    }
-    releaseDrag();
-    if (e.type === "touchend" && d.claimed) {
-      startFling(d, e.timeStamp);
+    if (p?.ids.some(lifted) === true) {
+      releaseDrag();
+      if (e.type === "touchend" && p.claimed) {
+        startFling(p.samples, e.timeStamp, p.travel, 0.5, (travel) => {
+          panTo(p, travel);
+        });
+      }
+    } else if (d !== null && lifted(d.id)) {
+      releaseDrag();
+      if (e.type === "touchend" && d.claimed) {
+        startFling(d.samples, e.timeStamp, d.scroll.travel, d.scroll.rowPx / 2, (travel) => {
+          scrollTo(d.scroll, travel);
+        });
+      }
     }
   }
 
@@ -649,16 +728,25 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
   }
 
-  function startFling(d: TouchDrag, lift: number): void {
-    const v0 = launchVelocity(d.samples, lift);
+  // Coasts from `from` along the decay curve, handing `to` each frame's
+  // travel, until less than `endPx` of the distance is left.
+  function startFling(
+    samples: readonly VelocitySample[],
+    lift: number,
+    from: number,
+    endPx: number,
+    to: (travel: number) => void,
+  ): void {
+    const v0 = launchVelocity(samples, lift);
     const doc = attachedEl?.ownerDocument;
     if (v0 === 0 || doc === undefined) {
       return;
     }
     fling = {
-      scroll: d.scroll,
-      from: d.scroll.travel,
+      to,
+      from,
       distance: v0 * FLING_TAU_MS,
+      endPx,
       lift,
       doc,
       frame: requestAnimationFrame(flingFrame),
@@ -676,8 +764,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       return;
     }
     const coast = f.distance * (1 - Math.exp(-Math.max(0, now - f.lift) / FLING_TAU_MS));
-    scrollTo(f.scroll, f.from + coast);
-    if (Math.abs(f.distance - coast) < f.scroll.rowPx / 2) {
+    f.to(f.from + coast);
+    if (Math.abs(f.distance - coast) < f.endPx) {
       stopFling();
       return;
     }
@@ -689,6 +777,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     releaseDrag();
     stopFling();
     handler = null;
+    scrollHistory = null;
     shiftBypass = false;
     lastMotion = "";
     clearGesture();
@@ -733,21 +822,47 @@ interface TouchDrag {
   readonly y0: number;
   // Past the touch slop and vertical: its moves are cancelled and reported.
   claimed: boolean;
-  readonly samples: { t: number; travel: number }[];
+  readonly samples: VelocitySample[];
   readonly scroll: TouchScroll;
 }
 
+interface TouchPan {
+  readonly ids: readonly [number, number];
+  // The fingers' midpoint at the second touchstart.
+  readonly y0: number;
+  // Its first move was cancelable, so the page owns the gesture.
+  claimed: boolean;
+  readonly samples: VelocitySample[];
+  // Midpoint pixels moved up from y0, and the whole pixels handed to the history.
+  travel: number;
+  applied: number;
+}
+
+interface VelocitySample {
+  readonly t: number;
+  readonly travel: number;
+}
+
 interface Fling {
-  readonly scroll: TouchScroll;
+  readonly to: (travel: number) => void;
   readonly from: number;
   readonly distance: number;
+  readonly endPx: number;
   readonly lift: number;
   readonly doc: Document;
   frame: number;
 }
 
+// Keeps the samples the launch velocity can read, plus one older as its base.
+function pushSample(samples: VelocitySample[], t: number, travel: number): void {
+  samples.push({ t, travel });
+  while (samples.length > 2 && t - (samples[0]?.t ?? 0) > VELOCITY_WINDOW_MS) {
+    samples.shift();
+  }
+}
+
 // Signed px/ms of travel over the window before `lift`, or 0 for no fling.
-function launchVelocity(samples: readonly { t: number; travel: number }[], lift: number): number {
+function launchVelocity(samples: readonly VelocitySample[], lift: number): number {
   const last = samples.at(-1);
   const first = samples.find((s) => lift - s.t <= VELOCITY_WINDOW_MS);
   if (last === undefined || first === undefined || lift - last.t > POINTER_STOPPED_MS) {

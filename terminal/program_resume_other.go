@@ -7,3 +7,5 @@ package terminal
 const programResumeSupported = false
 
 func readProcIdentity(int) (procIdentity, int, bool) { return procIdentity{}, 0, false }
+
+func procAlive(procIdentity) bool { return false }

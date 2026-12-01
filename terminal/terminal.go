@@ -214,7 +214,9 @@ type handlerConfig struct {
 	errs  httpserver.ErrorResponder
 	theme *vt.Theme
 	// A nil containment, the default, disables process containment.
-	containment        *Containment
+	containment *Containment
+	// restoredProgram is WithRestoredProgram's record, nil without one.
+	restoredProgram    *ProgramResume
 	containmentID      SessionID
 	workDir            string
 	commandLogValue    string
@@ -651,6 +653,7 @@ func (h *Handler) Close() {
 	// triggers, and therefore ahead of the cmd.Wait() return the monitor
 	// classifies.
 	h.shutdownRequested.Store(true)
+	h.resume.freeze(time.Now())
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
@@ -965,6 +968,7 @@ func (h *Handler) latchEndBeforeStartLocked(cause error, reason string) bool {
 // finishEndBeforeStart announces an end latchEndBeforeStartLocked recorded,
 // without h.mu.
 func (h *Handler) finishEndBeforeStart(cause error) {
+	h.resume.headExited(time.Now())
 	close(h.procExitCh)
 	h.markProgramExited()
 	if h.cfg.onProcessExit != nil {
@@ -1210,6 +1214,9 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// Flush scheduler — sends screen updates to all clients.
 	h.wg.Go(func() { h.flushLoop(ctx) })
 	h.wg.Go(func() { h.replyLoop(ctx) })
+	if h.resume != nil {
+		h.wg.Go(func() { h.resume.watch(ctx) })
+	}
 	// Periodic per-session cost line, when the consumer asked for one. Stopped
 	// explicitly by the monitor before teardown, not just by ctx.
 	stopSampler := h.startCostSampler(ctx)
@@ -1219,6 +1226,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// exit so the scheduler goroutine does not leak after the process dies.
 	h.wg.Go(func() {
 		werr := cmd.Wait() // reap; werr carries the exit status
+		h.resume.headExited(time.Now())
 		awaitReadDrain(readDone)
 		// Retain the outcome BEFORE procExitCh closes, so any reader that sees
 		// Exited() == true also sees the final exit error (the status sweep reads

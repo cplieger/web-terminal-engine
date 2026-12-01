@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -329,5 +330,211 @@ func TestProgramResume_tokenNeverLogged(t *testing.T) {
 	}
 	if !strings.Contains(out, "program resume report not accepted") {
 		t.Errorf("no debug line for the refused reports; log:\n%s", out)
+	}
+}
+
+// shortenResumeGrace sets the exit grace for one test; tests calling it stay
+// serial.
+func shortenResumeGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := programResumeGrace
+	programResumeGrace = d
+	t.Cleanup(func() { programResumeGrace = old })
+}
+
+func killPID(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill %d: %v", pid, err)
+	}
+}
+
+// awaitExitStamped polls until the owner of pid's record was seen gone.
+func awaitExitStamped(t *testing.T, h *Handler, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		h.resume.mu.Lock()
+		o, ok := h.resume.owners[pid]
+		stamped := ok && !o.exitedAt.IsZero()
+		h.resume.mu.Unlock()
+		if stamped {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the exit of %d was never seen within %v", pid, waitPatience)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestProgramResume_ownerExit: a record whose owner exits on its own lasts
+// the grace and then goes, the spec's pid lifetime rule.
+func TestProgramResume_ownerExit(t *testing.T) {
+	h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+	kid := awaitPIDs(t, dir, "kids", 1)[0]
+	h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("prog")))
+	killPID(t, kid)
+	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: kid})
+	awaitResume(t, h, "dropped after its owner exited", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+// TestProgramResume_closeFreezesTheRecords: an owner that exits as the session
+// is closed keeps its record; one that exited more than the grace before the
+// close does not.
+func TestProgramResume_closeFreezesTheRecords(t *testing.T) {
+	t.Run("exit inside the grace", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("prog")))
+		killPID(t, kid)
+		if err := h.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: kid})
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), "clear=1"))
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: kid})
+	})
+	t.Run("exit before the grace", func(t *testing.T) {
+		shortenResumeGrace(t, 50*time.Millisecond)
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`)
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("prog")))
+		killPID(t, kid)
+		awaitExitStamped(t, h, kid)
+		time.Sleep(100 * time.Millisecond) // past the shortened grace
+		if err := h.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		assertNoResume(t, h)
+	})
+}
+
+func TestProgramResume_firstProcessExitEndsEveryRecord(t *testing.T) {
+	h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; while [ ! -e stop ]; do sleep 0.05; done`)
+	kid := awaitPIDs(t, dir, "kids", 1)[0]
+	now := time.Now().Unix()
+	h.handlePTYData(resumeReport(h.resume.token, kid, now, resumeArgv("kid")))
+	h.handlePTYData(resumeReport(h.resume.token, headPID(h), now, resumeArgv("head")))
+	assertResume(t, h, ProgramResume{Argv: []string{"head"}, PID: headPID(h)})
+	if err := os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awaitResume(t, h, "dropped after the first process exited", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+func TestProcAliveTellsARecycledPID(t *testing.T) {
+	line := func(state string, start int) []byte {
+		fields := make([]string, 50)
+		for i := range fields {
+			fields[i] = "0"
+		}
+		fields[0], fields[1], fields[19] = state, "41", strconv.Itoa(start)
+		return []byte("42 (a) (b) c) " + strings.Join(fields, " "))
+	}
+	cases := []struct {
+		name string
+		stat []byte
+		want procIdentity
+		ok   bool
+		ppid int
+	}{
+		{"running", line("S", 900), procIdentity{pid: 42, start: 900}, true, 41},
+		{"recycled", line("R", 901), procIdentity{pid: 42, start: 901}, true, 41},
+		{"zombie", line("Z", 900), procIdentity{}, false, 0},
+		{"dead", line("X", 900), procIdentity{}, false, 0},
+		{"truncated", []byte("42 (a) S 41"), procIdentity{}, false, 0},
+		{"no comm end", []byte("42 (a S 41"), procIdentity{}, false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			id, ppid, ok := parseProcIdentity(42, c.stat)
+			if id != c.want || ok != c.ok || ppid != c.ppid {
+				t.Errorf("parseProcIdentity = %+v, %d, %v; want %+v, %d, %v", id, ppid, ok, c.want, c.ppid, c.ok)
+			}
+		})
+	}
+	self, _, ok := readProcIdentity(os.Getpid())
+	if !ok || !procAlive(self) {
+		t.Fatal("the test process does not read as alive")
+	}
+	if procAlive(procIdentity{pid: self.pid, start: self.start + 1}) {
+		t.Error("a pid with another start time reads as the same process")
+	}
+}
+
+func TestProgramResume_restoredRecord(t *testing.T) {
+	saved := ProgramResume{Argv: []string{"prog", "--resume", "s1"}, Cwd: "/srv"}
+	gate := `while [ ! -e go ]; do sleep 0.05; done; exec sleep 60`
+
+	t.Run("held from creation", func(t *testing.T) {
+		h := NewHandler([]string{"/bin/true"}, WithProgramResume(true), WithRestoredProgram(saved))
+		assertResume(t, h, saved)
+		h.Close()
+		assertResume(t, h, saved)
+	})
+	t.Run("ignored without the option or when invalid", func(t *testing.T) {
+		for _, h := range []*Handler{
+			NewHandler([]string{"/bin/true"}, WithRestoredProgram(saved)),
+			NewHandler([]string{"/bin/true"}, WithProgramResume(true), WithRestoredProgram(ProgramResume{Argv: []string{"./prog"}})),
+			NewHandler([]string{"/bin/true"}, WithProgramResume(true), WithRestoredProgram(ProgramResume{Argv: []string{"prog"}, Cwd: "rel"})),
+			NewHandler([]string{"/bin/true"}, WithProgramResume(true), WithRestoredProgram(ProgramResume{})),
+		} {
+			assertNoResume(t, h)
+		}
+	})
+	t.Run("owned by the first process through its exec", func(t *testing.T) {
+		shortenResumeGrace(t, 50*time.Millisecond)
+		h, dir := startResumeSession(t, gate, WithRestoredProgram(saved))
+		want := saved
+		want.PID = headPID(h)
+		assertResume(t, h, want)
+		if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		awaitCmdline(t, headPID(h), "sleep\x0060")
+		time.Sleep(2 * resumeOwnerPoll) // the poll has seen the exec'd process
+		assertResume(t, h, want)
+		h.handlePTYData(resumeReport("another-token-of-26-chars0", headPID(h), time.Now().Unix(), resumeArgv("x")))
+		assertResume(t, h, want)
+	})
+	t.Run("replaced by a descendant's report", func(t *testing.T) {
+		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; wait`, WithRestoredProgram(saved))
+		kid := awaitPIDs(t, dir, "kids", 1)[0]
+		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("kid")))
+		assertResume(t, h, ProgramResume{Argv: []string{"kid"}, PID: kid})
+	})
+	t.Run("ended by a rejection", func(t *testing.T) {
+		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
+		h.handlePTYData(resumeReport(h.resume.token, os.Getpid(), time.Now().Unix(), resumeArgv("x")))
+		assertNoResume(t, h)
+	})
+	t.Run("ended by a clear", func(t *testing.T) {
+		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
+		h.handlePTYData(resumeReport(h.resume.token, 999999, time.Now().Unix(), "clear=1"))
+		assertNoResume(t, h)
+	})
+	t.Run("ended by the first process's exit", func(t *testing.T) {
+		h, dir := startResumeSession(t, `while [ ! -e go ]; do sleep 0.05; done`, WithRestoredProgram(saved))
+		if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		awaitResume(t, h, "dropped after the first process exited", func(_ ProgramResume, ok bool) bool { return !ok })
+	})
+}
+
+// awaitCmdline polls until pid's command line is want.
+func awaitCmdline(t *testing.T, pid int, want string) {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline") // #nosec G304 -- procfs path from a numeric pid
+		if strings.TrimSuffix(string(b), "\x00") == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d cmdline %q, want %q within %v", pid, b, want, waitPatience)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

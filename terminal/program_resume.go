@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"crypto/rand"
 	"log/slog"
 	"slices"
@@ -28,7 +29,17 @@ const (
 	// resumeTimeWindow matches the parser's time window: a kept time older
 	// than it can order no report the parser still lets through.
 	resumeTimeWindow = 60
+	// resumeOwnerPoll is how often owners are checked for an exit while any
+	// is running; the lag only lengthens the grace below.
+	resumeOwnerPoll = 250 * time.Millisecond
 )
+
+// programResumeGrace is how long a record outlives its owner's exit. The
+// spec counts an owner that exited shortly before the terminal ended as
+// running, so a host-wide shutdown that reaches the program before the server
+// keeps its record, and calls "a second or two" enough; longer brings back a
+// program the user just quit. A var so tests can shorten it.
+var programResumeGrace = time.Second
 
 // ProgramResume is an OSC 7577 record: the command a program in the session
 // asked to be resumed with. The engine never runs it.
@@ -45,6 +56,17 @@ type ProgramResume struct {
 func (r ProgramResume) clone() ProgramResume {
 	r.Argv = slices.Clone(r.Argv)
 	return r
+}
+
+// WithRestoredProgram makes the session start out holding rec, as a session
+// resumed from a saved record does: the record is owned by the session's
+// first process until the first report the session accepts or rejects, or
+// that process's exit. rec.PID is ignored. It has no effect without
+// WithProgramResume(true), or when rec breaks the argv and cwd rules
+// (vt.ValidProgramResumeCommand).
+func WithRestoredProgram(rec ProgramResume) Option {
+	rec = rec.clone()
+	return func(c *handlerConfig) { c.restoredProgram = &rec }
 }
 
 // WithProgramResume makes the session accept Program Resume Protocol (OSC
@@ -68,6 +90,8 @@ type procIdentity struct {
 
 // resumeOwner is one owner's record.
 type resumeOwner struct {
+	// exitedAt is when the owner was first seen gone; zero while it runs.
+	exitedAt time.Time
 	// chain is the owner's ancestors at acceptance, its parent first and the
 	// session's first process last; empty when the owner is that process.
 	chain []procIdentity
@@ -77,11 +101,19 @@ type resumeOwner struct {
 }
 
 // resumeRecords is a session's OSC 7577 state. Reports are applied on the
-// PTY read goroutine, in arrival order; mu guards everything below token.
+// PTY read goroutine, in arrival order. mu guards every field but log, token,
+// session and wake.
 type resumeRecords struct {
-	log     *slog.Logger
-	owners  map[int]*resumeOwner
-	last    map[int]int64 // per pid, the time of its last accepted report
+	// frozenAt is when the session was closed: from then on no report
+	// applies and an exit after it no longer removes a record.
+	frozenAt time.Time
+	log      *slog.Logger
+	owners   map[int]*resumeOwner
+	last     map[int]int64 // per pid, the time of its last accepted report
+	// restored is the record the session was created with, until it ends.
+	restored *resumeOwner
+	// wake tells watch a running owner appeared.
+	wake    chan struct{}
 	token   string
 	session SessionID
 	head    procIdentity
@@ -95,11 +127,16 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 	if !cfg.programResume || !programResumeSupported {
 		return nil
 	}
-	return &resumeRecords{
+	r := &resumeRecords{
 		log:     cfg.logger,
 		token:   rand.Text(),
 		session: cfg.containmentID,
+		wake:    make(chan struct{}, 1),
 	}
+	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
+		r.restored = &resumeOwner{rec: ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}}
+	}
+	return r
 }
 
 // envPair returns the token assignment for the first process's environment,
@@ -120,8 +157,139 @@ func (r *resumeRecords) started(pid int) {
 	id, _, ok := readProcIdentity(pid)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ok {
-		r.head = id
+	if !ok {
+		return
+	}
+	r.head = id
+	if r.restored != nil {
+		r.restored.id, r.restored.rec.PID = id, pid
+		r.poke()
+	}
+}
+
+func (r *resumeRecords) poke() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// headExited records that the session's first process exited or never
+// started, unless the session was closed first: every record then ends after
+// the grace.
+func (r *resumeRecords) headExited(now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.frozenAt.IsZero() {
+		return
+	}
+	for _, o := range r.allLocked() {
+		if o.exitedAt.IsZero() {
+			o.exitedAt = now
+		}
+	}
+}
+
+// freeze records that the session was closed at now; the first call wins.
+func (r *resumeRecords) freeze(now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frozenAt.IsZero() {
+		r.frozenAt = now
+	}
+}
+
+// allLocked returns every record, the restored one included.
+func (r *resumeRecords) allLocked() []*resumeOwner {
+	all := make([]*resumeOwner, 0, len(r.owners)+1)
+	for _, o := range r.owners {
+		all = append(all, o)
+	}
+	if r.restored != nil {
+		all = append(all, r.restored)
+	}
+	return all
+}
+
+// shownLocked reports whether o still counts: its owner runs, or exited no
+// more than the grace before now, or before the session was closed.
+func (r *resumeRecords) shownLocked(o *resumeOwner, now time.Time) bool {
+	if o.exitedAt.IsZero() {
+		return true
+	}
+	if !r.frozenAt.IsZero() {
+		now = r.frozenAt
+	}
+	return now.Sub(o.exitedAt) <= programResumeGrace
+}
+
+// watch checks running owners every resumeOwnerPoll and stamps the exit of
+// each one gone, sleeping while none runs. It returns when ctx ends.
+func (r *resumeRecords) watch(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	tick := time.NewTicker(resumeOwnerPoll)
+	defer tick.Stop()
+	for {
+		if r.running() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.wake:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		r.check(time.Now())
+	}
+}
+
+// running returns the identities of the owners not yet seen gone.
+func (r *resumeRecords) running() []procIdentity {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []procIdentity
+	for _, o := range r.allLocked() {
+		if o.exitedAt.IsZero() && o.id.pid != 0 {
+			ids = append(ids, o.id)
+		}
+	}
+	return ids
+}
+
+// check stamps every owner found gone at now and drops records whose grace
+// has passed.
+func (r *resumeRecords) check(now time.Time) {
+	var gone []procIdentity
+	for _, id := range r.running() {
+		if !procAlive(id) {
+			gone = append(gone, id)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.allLocked() {
+		if o.exitedAt.IsZero() && slices.Contains(gone, o.id) {
+			o.exitedAt = now
+		}
+	}
+	for pid, o := range r.owners {
+		if !r.shownLocked(o, now) {
+			delete(r.owners, pid)
+		}
+	}
+	if r.restored != nil && !r.shownLocked(r.restored, now) {
+		r.restored = nil
 	}
 }
 
@@ -178,7 +346,10 @@ func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 // or "".
 func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 	rep := &v.rep
-	if v.verdict == vt.ProgramResumeIgnored {
+	switch {
+	case !r.frozenAt.IsZero():
+		return "session closed"
+	case v.verdict == vt.ProgramResumeIgnored:
 		return rep.Reason
 	}
 	if last, ok := r.last[rep.PID]; ok && rep.Time < last {
@@ -190,11 +361,13 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 	}
 	if v.verdict == vt.ProgramResumeRejected {
 		delete(r.owners, rep.PID)
+		r.restored = nil
 		return rep.Reason
 	}
 	if !r.noteTimeLocked(rep.PID, rep.Time, now) {
 		return "too many reporting pids"
 	}
+	r.restored = nil
 	if rep.Clear {
 		delete(r.owners, rep.PID)
 		return ""
@@ -209,6 +382,7 @@ func (r *resumeRecords) applyLocked(v *resumeVerdict, now time.Time) string {
 		rec:   ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, PID: rep.PID},
 		seq:   r.seq,
 	}
+	r.poke()
 	return ""
 }
 
@@ -260,17 +434,21 @@ func validateResumeOwner(pid int, head procIdentity) (owner procIdentity, chain 
 	return procIdentity{}, nil, "owner not a descendant of the session process"
 }
 
-// chosen returns the record a resume would use: among records whose owner
-// has no recorded ancestor, the most recently accepted.
-func (r *resumeRecords) chosen() (ProgramResume, bool) {
+// chosen returns the record a resume would use at now: the restored one
+// while it stands, else, among shown records whose owner has no shown
+// ancestor record, the most recently accepted.
+func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	if r == nil {
 		return ProgramResume{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.restored != nil && r.shownLocked(r.restored, now) {
+		return r.restored.rec.clone(), true
+	}
 	var best *resumeOwner
 	for _, o := range r.owners {
-		if r.hasRecordedAncestorLocked(o) {
+		if !r.shownLocked(o, now) || r.hasRecordedAncestorLocked(o, now) {
 			continue
 		}
 		if best == nil || o.seq > best.seq {
@@ -283,9 +461,9 @@ func (r *resumeRecords) chosen() (ProgramResume, bool) {
 	return best.rec.clone(), true
 }
 
-func (r *resumeRecords) hasRecordedAncestorLocked(o *resumeOwner) bool {
+func (r *resumeRecords) hasRecordedAncestorLocked(o *resumeOwner, now time.Time) bool {
 	for _, a := range o.chain {
-		if p, ok := r.owners[a.pid]; ok && p.id == a {
+		if p, ok := r.owners[a.pid]; ok && p.id == a && r.shownLocked(p, now) {
 			return true
 		}
 	}
@@ -297,5 +475,5 @@ func (r *resumeRecords) hasRecordedAncestorLocked(o *resumeOwner) bool {
 // WithProgramResume(true). docs/program-resume.md describes which record is
 // chosen and how long it lasts.
 func (h *Handler) ProgramResume() (ProgramResume, bool) {
-	return h.resume.chosen()
+	return h.resume.chosen(time.Now())
 }

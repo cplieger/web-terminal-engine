@@ -26,6 +26,13 @@ func readProcIdentity(pid int) (id procIdentity, ppid int, ok bool) {
 	return parseProcIdentity(pid, stat)
 }
 
+// procAlive reports whether id still runs: same pid and start time, and not
+// a zombie.
+func procAlive(id procIdentity) bool {
+	got, _, ok := readProcIdentity(id.pid)
+	return ok && got == id
+}
+
 // parseProcIdentity reads a stat line. Fields are counted right of the last
 // ')', since the executable name in field 2 may hold spaces and parentheses:
 // f[0] is field 3 (state), f[1] field 4 (ppid), f[19] field 22 (starttime).

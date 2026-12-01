@@ -14,17 +14,21 @@ import { createMouseController, type MouseInputHandler } from "./mouse.js";
 
 const modes = createModeState();
 
-/** Every listener the constructor attaches, in the order it attaches them. */
+/** Every listener the constructor attaches with tracking off, in the order it attaches them. */
 const ATTACHED = [
   "mousedown",
   "mouseup",
   "mousemove",
   "wheel",
   "touchstart",
-  "touchmove",
-  "touchend",
   "touchcancel",
 ] as const;
+/** The cancelling touch listeners, attached only while the program tracks the mouse. */
+const TRACKING_ONLY = ["touchmove", "touchend"] as const;
+
+function track(): void {
+  modes.applySnapshot({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+}
 
 beforeEach(() => {
   modes.applySnapshot(POWER_ON_MODES);
@@ -49,6 +53,7 @@ function setup(): { term: HTMLDivElement; sent: string[]; handler: MouseInputHan
 
 describe("mouse: the wheel listener's passive flag", () => {
   it("registers the wheel, touchmove and touchend listeners as NON-passive so preventDefault holds", () => {
+    track();
     const { term, handler } = setup();
     const spy = vi.spyOn(term, "addEventListener");
 
@@ -107,6 +112,33 @@ describe("mouse: dispose detaches", () => {
     }
     expect(removed).toHaveBeenCalledTimes(ATTACHED.length);
     removed.mockRestore();
+  });
+
+  it("removes the tracking-only listeners too when tracking is on", () => {
+    track();
+    const { term, handler } = setup();
+    const removed = vi.spyOn(term, "removeEventListener");
+
+    const controller = createMouseController({ ...handler, modes });
+    controller.dispose();
+
+    for (const type of [...ATTACHED, ...TRACKING_ONLY]) {
+      expect(removed).toHaveBeenCalledWith(type, expect.any(Function));
+    }
+    expect(removed).toHaveBeenCalledTimes(ATTACHED.length + TRACKING_ONLY.length);
+    removed.mockRestore();
+  });
+
+  it("stops following the modes once disposed", () => {
+    const { term, handler } = setup();
+    const added = vi.spyOn(term, "addEventListener");
+
+    const controller = createMouseController({ ...handler, modes });
+    controller.dispose();
+    track();
+
+    expect(added).toHaveBeenCalledTimes(ATTACHED.length);
+    added.mockRestore();
   });
 
   it("detaches nothing twice when dispose is called again", () => {

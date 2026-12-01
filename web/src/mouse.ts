@@ -112,7 +112,7 @@ const BUTTONS_BIT = [1, 4, 2, 8, 16] as const;
 
 /** `MouseInputHandler` plus the mode state the listeners gate on. */
 export interface MouseControllerOptions extends MouseInputHandler {
-  modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown">;
+  modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown" | "subscribe">;
   /**
    * Moves the history by `deltaPx` as the user's own scroll (positive shows
    * later lines). Supplying it makes a two-finger vertical drag under tracking,
@@ -166,6 +166,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   let lastMotion = "";
   // The element the listeners are attached to, so dispose detaches the exact set.
   let attachedEl: HTMLElement | null = null;
+  let unsubscribeModes: (() => void) | null = null;
+  // True while the non-passive touchmove and touchend listeners are attached.
+  let touchListening = false;
   // One warning per wiring, not per event: a non-positive cell size makes every
   // report vanish, which is indistinguishable from mouse-tracking being off, and
   // that silence is why a consumer wiring cellSize to a guess went unnoticed.
@@ -265,10 +268,41 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     attachedEl.removeEventListener("mousemove", onMouseMove);
     attachedEl.removeEventListener("wheel", onWheel);
     attachedEl.removeEventListener("touchstart", onTouchStart);
-    attachedEl.removeEventListener("touchmove", onTouchMove);
-    attachedEl.removeEventListener("touchend", onTouchEnd);
     attachedEl.removeEventListener("touchcancel", onTouchEnd);
+    listenToTouch(false);
+    unsubscribeModes?.();
+    unsubscribeModes = null;
     attachedEl = null;
+  }
+
+  // Non-passive so a claimed swipe can cancel its moves and a fling's stopping
+  // touch its touchend, and held only while tracking can claim a gesture: a
+  // non-passive touchmove makes every native touch scroll it covers wait on the
+  // main thread (https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md).
+  // Attached on the mode change, never at a touchstart: the compositor reads
+  // the region it last committed, and WebKit ignores one added mid-gesture.
+  function listenToTouch(on: boolean): void {
+    const el = attachedEl;
+    if (el === null || on === touchListening) {
+      return;
+    }
+    touchListening = on;
+    if (on) {
+      el.addEventListener("touchmove", onTouchMove, { passive: false });
+      el.addEventListener("touchend", onTouchEnd, { passive: false });
+    } else {
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+    }
+  }
+
+  function onModes(): void {
+    const on = trackingActive();
+    if (!on && touchListening) {
+      releaseDrag();
+      flingStopper = null;
+    }
+    listenToTouch(on);
   }
 
   // Reports PRESENT state (what RFB and Guacamole do implicitly with their next
@@ -816,11 +850,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     el.addEventListener("mousemove", onMouseMove);
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("touchstart", onTouchStart, { passive: true });
-    // Non-passive: a claimed swipe cancels its moves so the page does not pan
-    // under the reports, and a fling's stopping touch cancels its touchend.
-    el.addEventListener("touchmove", onTouchMove, { passive: false });
-    el.addEventListener("touchend", onTouchEnd, { passive: false });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    unsubscribeModes = modes.subscribe(onModes);
+    onModes();
   } catch (err) {
     dispose();
     throw err;
@@ -854,7 +886,7 @@ interface TouchPan {
   readonly ids: readonly [number, number];
   // The fingers' midpoint at the second touchstart.
   readonly y0: number;
-  // Its first move was cancelable, so the page owns the gesture.
+  // Its first move was cancelable: its moves are cancelled and drive scrollHistory.
   claimed: boolean;
   readonly samples: VelocitySample[];
   // Midpoint pixels moved up from y0, and the whole pixels handed to the history.

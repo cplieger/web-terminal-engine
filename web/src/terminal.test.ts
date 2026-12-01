@@ -931,8 +931,6 @@ describe("construction rollback", () => {
       "mousemove",
       "wheel",
       "touchstart",
-      "touchmove",
-      "touchend",
       "touchcancel",
     ]);
     // Reverse build order: the mouse controller unwinds before the scroll controller.
@@ -942,8 +940,6 @@ describe("construction rollback", () => {
       "mousemove",
       "wheel",
       "touchstart",
-      "touchmove",
-      "touchend",
       "touchcancel",
       "scroll",
     ]);

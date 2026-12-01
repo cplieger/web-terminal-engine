@@ -675,6 +675,50 @@ describe("a tap under mouse tracking is a click", () => {
   });
 });
 
+describe("the cancelling touch listeners follow mouse tracking", () => {
+  const blocking = (spy: { mock: { calls: unknown[][] } }, type: string): number =>
+    spy.mock.calls.filter(
+      (c) => c[0] === type && (c[2] as AddEventListenerOptions | undefined)?.passive === false,
+    ).length;
+
+  it("tracking off: the element holds no non-passive touchmove or touchend listener", () => {
+    const term = document.createElement("div");
+    const added = vi.spyOn(term, "addEventListener");
+    setup(term);
+    // Mouse mode 1000 without SGR encoding: the program asks for reports this
+    // controller never sends, so tracking stays off.
+    modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000 });
+    expect(blocking(added, "touchmove")).toBe(0);
+    expect(blocking(added, "touchend")).toBe(0);
+  });
+
+  it("tracking turning on adds them before the next touch, and that swipe is claimed", () => {
+    const term = document.createElement("div");
+    const added = vi.spyOn(term, "addEventListener");
+    const { sent } = setup(term);
+    track();
+    expect(blocking(added, "touchmove")).toBe(1);
+    expect(blocking(added, "touchend")).toBe(1);
+    start(term, { x: 16, y: 200 });
+    expect(move(term, { x: 16, y: 200 - 2 * CELL_H }).defaultPrevented).toBe(true);
+    expect(sent).toEqual([wheel(65, 3, 13), wheel(65, 3, 13)]);
+  });
+
+  it("tracking turning off removes them, and a mode change that keeps tracking adds none twice", () => {
+    track();
+    const term = document.createElement("div");
+    const added = vi.spyOn(term, "addEventListener");
+    const removed = vi.spyOn(term, "removeEventListener");
+    setup(term);
+    track(1003);
+    expect(blocking(added, "touchmove")).toBe(1);
+    modes.applySnapshot(POWER_ON_MODES);
+    expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend"]);
+    modes.applySnapshot(POWER_ON_MODES);
+    expect(removed).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("gestures that stay the page's", () => {
   it("tracking off: a swipe sends nothing and keeps native scrolling", () => {
     const { term, sent } = setup();

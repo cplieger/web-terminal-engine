@@ -90,7 +90,7 @@ Mouse input is best-effort, and `sendReport` returns whether a report reached a 
 
 While the application has mouse tracking on, on the normal or the alternate screen, a one-finger vertical swipe sends wheel reports instead of scrolling the page. It sends one report per rendered row of finger travel: wheel down (button 65) while the finger moves up, wheel up (button 64) while it moves down. Every report of a swipe carries the cell where the touch started and no modifier. A fast move sends every row it crossed in the same event.
 
-When the finger lifts while still moving, a fling keeps sending reports. Its velocity decays exponentially with a 325 ms time constant, the curve [Ariya Hidayat describes](https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2) for iOS's normal deceleration. Android's limits decide when it starts: no fling after the finger rested 40 ms before lifting or below 50 px/s, and a launch speed of at most 8000 px/s. A new touch, tracking turning off, `disarmGesture()`, `dispose()` and the page being hidden each stop it. A tap that stops a fling only stops it: the controller cancels that touch's `touchend`, so the browser sends no mouse events or click for it, as a native scroller consumes the touch that stops its fling.
+When the finger lifts while still moving, a fling keeps sending reports. Its velocity decays exponentially with a 325 ms time constant, the curve [Ariya Hidayat describes](https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2) for iOS's normal deceleration. Android's limits decide when it starts: no fling after the finger rested 40 ms before lifting or below 50 px/s, and a launch speed of at most 8000 px/s. A new touch, tracking turning off, `disarmGesture()`, `dispose()` and the page being hidden each stop it. A tap that stops a fling stops it without reaching the application: the controller cancels that touch's `touchend`, so the browser sends no mouse events or click for it, as a native scroller consumes the touch that stops its fling.
 
 The controller takes a swipe only after it has travelled 8 px, Android's touch slop, more vertically than horizontally, and only when the browser still lets it cancel that move; a move it cannot cancel means the browser has started scrolling, and the swipe stays the browser's. Until then it cancels nothing, so these keep their behaviour:
 
@@ -98,7 +98,7 @@ The controller takes a swipe only after it has travelled 8 px, Android's touch s
 - A long press still selects text or opens the host's menu.
 - A horizontal swipe stays the page's.
 
-With tracking off the controller handles no touch, and a swipe scrolls the history natively.
+With tracking off the controller handles no touch, and a swipe scrolls the history natively. It then holds no `touchmove` or `touchend` listener that could cancel, so the browser starts that scroll without waiting for the page: it adds them when the application turns tracking on and removes them when tracking turns off.
 
 While tracking is on, a two-finger vertical drag, and its fling, scroll the history. Pass `scrollHistory`, which `createTerminalEngine` wires to the scroll controller's `scrollBy`. Without it the browser keeps the gesture, but Chromium treats any scroll with more than one finger as a pinch for `touch-action` and blocks it wherever pinch zoom is disallowed ([crbug.com/632525](https://crbug.com/632525)), so under `touch-action: pan-x pan-y` it scrolls nothing.
 

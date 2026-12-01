@@ -1103,6 +1103,9 @@ func (m *SessionManager) muxRefusals(mux *http.ServeMux) http.Handler {
 		}
 		probe := &muxAnswer{header: http.Header{}}
 		h.ServeHTTP(probe, r)
+		// ServeMux clears r.Pattern on a miss; an access log reads it to tell a
+		// routed request from one that matched nothing.
+		r.Pattern = ""
 		switch probe.status {
 		case http.StatusMethodNotAllowed:
 			w.Header().Set("Allow", probe.header.Get("Allow"))

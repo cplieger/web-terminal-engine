@@ -72,8 +72,11 @@ type Screen struct {
 	// replies: DA, DSR, DECRQSS, XTGETTCAP, kitty progressive-enhancement
 	// queries, …); drained atomically via TakeResponse and written back to
 	// the PTY by the consumer.
-	response   []byte
-	titleStack []titleEntry
+	response []byte
+	// resumeReports holds OSC 7577 report bodies queued for the consumer;
+	// drained via TakeProgramResumeReports.
+	resumeReports []string
+	titleStack    []titleEntry
 	// mainKbd/altKbd hold the kitty keyboard-protocol flags and push/pop stack
 	// for the main and alternate screens respectively (see kitty.go). They are
 	// independent per the spec; activeKbd() selects by InAltScreen.
@@ -158,6 +161,7 @@ type Screen struct {
 	moreFix           bool
 	AllowScreenReport bool
 	paletteChanged    bool
+	programResume     bool
 }
 
 // TakeResponse returns the bytes the emulator queued for the application

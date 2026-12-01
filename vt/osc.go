@@ -159,6 +159,8 @@ func (s *Screen) dispatchOsc() {
 		}
 	case 7501:
 		s.handleOsc7501(data)
+	case 7577:
+		s.handleOsc7577(data)
 	case 110, 111, 112, 113, 114, 115, 116, 117, 118, 119:
 		// OSC 11x resets OSC 1x (slot id-100) by dropping its stored override.
 		if s.dynColors != nil {

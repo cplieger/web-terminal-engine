@@ -65,16 +65,14 @@ var (
 	ErrRestoreRunning = errors.New("terminal: a session-set restore is already running")
 )
 
-// CaptureSessionSet snapshots the live set: the sessions, their order and the
-// layout as one manager state, with each session's SessionInfo.ProgramResume.
-// resume is called once per kept session, outside the manager lock (it may
-// call List); a nil resume stores no tokens. A session whose process has
-// exited cleanly is left out, read live; a crashed one is kept. Only the first
-// MaxSessionSetSessions in display order are kept. A token over
-// MaxResumeTokenBytes or not valid UTF-8 is dropped, then tokens, and after
-// them records, are dropped from the last session backwards until the set
-// marshals within MaxSessionSetBytes, so the result always passes
-// ParseSessionSet.
+// CaptureSessionSet snapshots the sessions, their order, the layout and each
+// session's SessionInfo.ProgramResume as one manager state. resume runs once
+// per kept session outside the manager lock (it may call List); nil stores no
+// tokens. A cleanly exited session is left out, read live; a crashed one is
+// kept, up to MaxSessionSetSessions in display order. A token over
+// MaxResumeTokenBytes or not valid UTF-8 is dropped; then tokens, and after
+// them records, go from the last session backwards until the set fits
+// MaxSessionSetBytes, so the result always passes ParseSessionSet.
 func (m *SessionManager) CaptureSessionSet(resume func(SessionInfo) string) SessionSet {
 	var layout PaneLayout
 	var cleanExit []bool

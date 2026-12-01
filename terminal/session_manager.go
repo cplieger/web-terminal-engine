@@ -1132,9 +1132,9 @@ type muxAnswer struct {
 	status int
 }
 
-func (a *muxAnswer) Header() http.Header         { return a.header }
-func (a *muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
-func (a *muxAnswer) WriteHeader(status int)      { a.status = status }
+func (a *muxAnswer) Header() http.Header       { return a.header }
+func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
+func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
 // refuseWhileRestoring answers 503 RestoringMessage with Retry-After: 1 while
 // RestoreSessionSet runs, and reports whether it did. The body's message is

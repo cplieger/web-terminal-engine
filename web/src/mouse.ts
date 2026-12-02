@@ -308,8 +308,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // gesture: a non-passive touchmove makes every native touch scroll it covers
   // wait on the main thread (https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md).
   // touchend is held also while a stopping touch is down, whatever the modes do.
-  // Attached on the mode change, never at a touchstart: the compositor reads
-  // the region it last committed, and WebKit ignores one added mid-gesture.
+  // Attached on the mode change, never at a touchstart: a listener added
+  // mid-gesture may not cancel that gesture.
   function syncTouchListeners(): void {
     const move = followsModes && trackingActive();
     setTouchListeners(move, move || flingStopper !== null);
@@ -904,14 +904,11 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     syncTouchListeners();
   }
 
-  // The lift's position is the gesture's last: travel since the last move still
-  // counts, and momentum starts from where the finger left.
+  // The lift's travel counts and momentum starts where the finger left, but
+  // the lift is no velocity sample: the rest before it is judged against the
+  // last move, as Android's VelocityTracker ignores ACTION_UP's position.
   function liftDrag(d: TouchDrag, t: Touch, at: number): void {
-    const travel = d.y0 - t.clientY;
-    if (travel !== d.scroll.travel) {
-      pushSample(d.samples, at, travel);
-      scrollTo(d.scroll, travel);
-    }
+    scrollTo(d.scroll, d.y0 - t.clientY);
     startFling(d.samples, at, d.scroll.travel, d.scroll.rowPx / 2, (next) => {
       scrollTo(d.scroll, next);
       return true;
@@ -924,11 +921,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const a = at(p.ids[0]);
     const b = at(p.ids[1]);
     if (a !== undefined && b !== undefined) {
-      const travel = panTravel(p, a, b);
-      if (travel !== p.travel) {
-        pushSample(p.samples, e.timeStamp, travel);
-        panTo(p, travel);
-      }
+      panTo(p, panTravel(p, a, b));
     }
     if (!p.stuck) {
       startFling(p.samples, e.timeStamp, p.travel, 0.5, (next) => panTo(p, next));

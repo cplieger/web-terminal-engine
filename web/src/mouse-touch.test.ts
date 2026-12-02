@@ -350,6 +350,18 @@ describe("a fling keeps scrolling after the finger lifts", () => {
     expect(sent).toHaveLength(12);
   });
 
+  it("does not fling when the finger rested, then drifted 1 px as it lifted", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    for (let k = 1; k <= 6; k++) {
+      move(term, { x: 16, y: 600 - k * 2 * CELL_H }, 1000 + 16 * k);
+    }
+    end(term, { x: 16, y: 600 - 12 * CELL_H - 1 }, 1096 + 41);
+    expect(frames.size).toBe(0);
+    expect(sent).toHaveLength(12);
+  });
+
   it("does not fling under 50 px/s", () => {
     track();
     const { term, sent } = setup();
@@ -597,6 +609,16 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
     touchEvent("touchend", term, [], pair(500), 1100);
     expect(frames.size).toBe(0);
     expect(deltas).toEqual([100]);
+  });
+
+  it("does not coast after the fingers rested, then drifted 1 px as they lifted", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    touchEvent("touchmove", term, pair(500), undefined, 1016);
+    touchEvent("touchend", term, [], pair(499), 1100);
+    expect(frames.size).toBe(0);
+    expect(deltas).toEqual([100, 1]);
   });
 
   it("a new touch stops its coast at once", () => {
@@ -1165,8 +1187,10 @@ describe("the row arithmetic follows the finger's signed travel", () => {
     end(term, { x: 16, y: 152 }, 1020);
     expect(sent).toHaveLength(3);
     runFrames(1036, 1020 + 20 * TAU_MS);
-    // 48 px over 20 ms is 2.4 px/ms, which coasts 2.4 * 325 px.
-    expect(Math.abs(sent.length - (48 + 2.4 * TAU_MS) / CELL_H)).toBeLessThanOrEqual(1);
+    // The velocity is the moves' alone, 16 px over 16 ms: 1 px/ms coasts 325 px,
+    // and the coast ends within half a row of that.
+    expect(sent.length).toBeGreaterThanOrEqual(Math.floor((48 + TAU_MS - CELL_H / 2) / CELL_H));
+    expect(sent.length).toBeLessThanOrEqual(Math.floor((48 + TAU_MS) / CELL_H));
   });
 
   it("counts a two-finger lift's own travel", () => {

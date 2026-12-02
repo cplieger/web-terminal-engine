@@ -694,7 +694,7 @@ func (q *subQueue) offer(ev *statusEvent) bool {
 	return true
 }
 
-// close marks the queue closed; take still returns what it holds.
+// close marks the queue closed; next still returns what it holds.
 func (q *subQueue) close() {
 	q.mu.Lock()
 	q.closed = true
@@ -709,14 +709,18 @@ func (q *subQueue) signal() {
 	}
 }
 
-// take returns the queued events in order, emptying the queue, and whether
-// the queue is still open.
-func (q *subQueue) take() ([]statusEvent, bool) {
+// next removes the oldest queued event; ok is false when the queue is empty,
+// and open reports whether the queue is still open. The writer takes one event
+// per write so the rest stay where offer can shed them.
+func (q *subQueue) next() (ev statusEvent, ok, open bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	evs := q.events
-	q.events = nil
-	return evs, !q.closed
+	if len(q.events) == 0 {
+		return statusEvent{}, false, !q.closed
+	}
+	ev = q.events[0]
+	q.events = slices.Delete(q.events, 0, 1)
+	return ev, true, !q.closed
 }
 
 func (m *SessionManager) broadcast(ev *statusEvent) {
@@ -922,16 +926,18 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseC
 	}
 }
 
-// writeQueued writes every event q holds, in order, and reports false once the
-// client is gone or the queue is closed.
+// writeQueued writes q's events in order until it is empty, and reports false
+// once the client is gone or the queue is closed.
 func writeQueued(w http.ResponseWriter, rc *http.ResponseController, q *subQueue) bool {
-	evs, open := q.take()
-	for i := range evs {
-		if !writeSSEFlush(w, rc, &evs[i]) {
+	for {
+		ev, ok, open := q.next()
+		if !ok {
+			return open
+		}
+		if !writeSSEFlush(w, rc, &ev) {
 			return false
 		}
 	}
-	return open
 }
 
 // writeKeepAlive emits an SSE keepalive comment and flushes, returning false if

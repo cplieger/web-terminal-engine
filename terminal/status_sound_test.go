@@ -4,12 +4,14 @@ package terminal
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,6 +19,39 @@ import (
 const chimeDECPS = "\x1b[3;5;13,~\x1b[3;5;17,~\x1b[3;13;20,~"
 
 var chimeNotes = []soundNoteJSON{{3, 5, 13}, {3, 5, 17}, {3, 13, 20}}
+
+// take drains q the way the stream writer does, without a connection.
+func (q *subQueue) take() ([]statusEvent, bool) {
+	var evs []statusEvent
+	for {
+		ev, ok, open := q.next()
+		if !ok {
+			return evs, open
+		}
+		evs = append(evs, ev)
+	}
+}
+
+// gatedFlushWriter is a ResponseWriter whose Flush reports on flushing and
+// waits on release until free is set, so a test controls a slow client.
+type gatedFlushWriter struct {
+	header   http.Header
+	flushing chan struct{}
+	release  chan struct{}
+	body     bytes.Buffer
+	free     atomic.Bool
+}
+
+func (w *gatedFlushWriter) Header() http.Header         { return w.header }
+func (w *gatedFlushWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
+func (w *gatedFlushWriter) WriteHeader(int)             {}
+func (w *gatedFlushWriter) Flush() {
+	if w.free.Load() {
+		return
+	}
+	w.flushing <- struct{}{}
+	<-w.release
+}
 
 // soundServer is a manager with its background sweep stopped, so each test
 // sweeps by hand, and the API mounted on a test server.
@@ -302,6 +337,45 @@ func TestStatusSound_backpressure(t *testing.T) {
 			if evs[i].SoundSeq <= evs[i-1].SoundSeq {
 				t.Fatalf("event %d has soundSeq %d after %d, want the order kept", i, evs[i].SoundSeq, evs[i-1].SoundSeq)
 			}
+		}
+	})
+	t.Run("the stream writer leaves unsent sounds sheddable", func(t *testing.T) {
+		m, _ := soundServer(t)
+		q, _ := m.subscribe()
+		for i := range subscriberBuffer {
+			ev := statusEvent{ID: "s", Status: StatusIdle, Sound: chimeNotes, SoundSeq: uint64(i + 1), soundOnly: true}
+			m.broadcast(&ev)
+		}
+		w := &gatedFlushWriter{header: http.Header{}, flushing: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan bool, 1)
+		go func() { done <- writeQueued(w, http.NewResponseController(w), q) }()
+		<-w.flushing
+		ord := statusEvent{ID: "s", Status: StatusWorking}
+		for range subscriberBuffer {
+			m.broadcast(&ord)
+		}
+		w.release <- struct{}{}
+		<-w.flushing
+		removed := statusEvent{ID: "s", Status: StatusExited, Removed: true, ProgressValue: progressAbsent}
+		m.broadcast(&removed)
+		m.subsMu.Lock()
+		_, present := m.subs[q]
+		m.subsMu.Unlock()
+		w.free.Store(true)
+		w.release <- struct{}{}
+		var open bool
+		select {
+		case open = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the writer never drained the queue")
+		}
+		if !present || !open {
+			t.Fatalf("a removal offered while the writer flushed dropped the subscriber (present %v, open %v)", present, open)
+		}
+		frames := strings.Split(strings.TrimSpace(w.body.String()), "\n\n")
+		var last statusEvent
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[len(frames)-1], "data: ")), &last); err != nil || !last.Removed {
+			t.Fatalf("the connection's last frame = %q (%v), want the removal", frames[len(frames)-1], err)
 		}
 	})
 	t.Run("ordinary events still drop a subscriber that does not drain", func(t *testing.T) {

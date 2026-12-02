@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 )
 
 // withProcessUID makes the process's effective user id read as uid for one test.
@@ -99,5 +101,54 @@ func TestCaptureSessionSet_namesTheUser(t *testing.T) {
 	}
 	if _, err := ParseSessionSet([]byte(`{"version":1,"uid":-1,"sessions":[],"layout":{"selected":"left","handle":0.5}}`)); !errors.Is(err, ErrInvalidSessionSet) {
 		t.Errorf("ParseSessionSet with uid -1 = %v, want ErrInvalidSessionSet", err)
+	}
+}
+
+// A record carries the user it was accepted under: a server that changes its
+// effective user id between acceptance and capture stores no record, while
+// the tab, a record accepted or restored under the capture's user, and the
+// set's uid stay.
+func TestCaptureSessionSet_uidChangedSinceAcceptance(t *testing.T) {
+	withProcessUID(t, 1000)
+	now := time.Now()
+	accepted := newTestRecords(t, nil)
+	accepted.apply([]string{resumeBody(accepted.token, 7, now.Unix(), resumeArgv("prog", "a"))}, now)
+	restored := newTestRecords(t, &ProgramResume{Argv: []string{"prog", "r"}})
+	for _, tt := range []struct {
+		name    string
+		capture int
+		kept    bool
+	}{
+		{name: "the same user", capture: 1000, kept: true},
+		{name: "changed to root", capture: 0},
+		{name: "changed to another user", capture: 1001},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withProcessUID(t, tt.capture)
+			var list []SessionInfo
+			for i, r := range []*resumeRecords{accepted, restored} {
+				rec, ok := r.chosen(now)
+				if !ok {
+					t.Fatalf("record %d not held", i)
+				}
+				list = append(list, SessionInfo{ID: SessionID(fmt.Sprintf("id-%d", i)), Alias: fmt.Sprintf("alias-%d", i), ProgramResume: &rec})
+			}
+			set := captureSessionSet(list, []bool{false, true}, PaneLayout{Left: new(list[0].ID)}, nil)
+			if set.UID == nil || *set.UID != tt.capture {
+				t.Errorf("captured uid = %v, want %d", set.UID, tt.capture)
+			}
+			wantTabs := 2
+			if !tt.kept {
+				wantTabs = 1 // the cleanly exited tab had only its record to keep it
+			}
+			if len(set.Sessions) != wantTabs {
+				t.Fatalf("captured %d tabs, want %d", len(set.Sessions), wantTabs)
+			}
+			for i, e := range set.Sessions {
+				if got := e.ProgramResume != nil; got != tt.kept {
+					t.Errorf("entry %d record stored = %v, want %v", i, got, tt.kept)
+				}
+			}
+		})
 	}
 }

@@ -39,6 +39,9 @@ type ProgramResume struct {
 	// session's first process; 0 for a restored record before its session
 	// starts. The engine does not check that it names a process.
 	PID int `json:"-"`
+	// uid is the effective user id the record was accepted or restored
+	// under; CaptureSessionSet stores the record only under that same user.
+	uid int
 }
 
 func (r ProgramResume) clone() ProgramResume {
@@ -184,7 +187,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		changed: cfg.programResumeChange,
 	}
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
-		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}
+		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd, uid: processUID()}
 	}
 	return r
 }
@@ -312,7 +315,7 @@ func (r *resumeRecords) applyLocked(body string, now time.Time) (reason string, 
 	if !r.liveLocked(now) {
 		return "session process exited", false
 	}
-	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, PID: rep.PID}
+	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, PID: rep.PID, uid: processUID()}
 	return "", true
 }
 

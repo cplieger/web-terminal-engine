@@ -21,9 +21,9 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
-	// UID is the effective user id the records were accepted under, nil
-	// where the platform has none. RestoreSessionSet hands plan no record
-	// unless it is this process's.
+	// UID is the effective user id at capture, nil where the platform has
+	// none; every record in the set was accepted under it. RestoreSessionSet
+	// hands plan no record unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
 	Layout   SessionSetLayout  `json:"layout"`
@@ -44,7 +44,8 @@ func ownUID() *int {
 // SessionSetEntry is one session of a SessionSet, in display order.
 type SessionSetEntry struct {
 	// ProgramResume is the session's OSC 7577 record at capture, PID zero;
-	// nil when it held none. ParseSessionSet checks it against the record
+	// nil when it held none or accepted it under another effective user id
+	// than the capture's. ParseSessionSet checks it against the record
 	// rules; whether to resume it is the host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
 	Alias         string         `json:"alias"`
@@ -97,11 +98,12 @@ func (m *SessionManager) CaptureSessionSet(resume func(SessionInfo) string) Sess
 }
 
 // captureSessionSet builds the set from list; cleanExit[i] drops list[i]
-// unless it holds a record.
+// unless it holds a storable record.
 func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, resume func(SessionInfo) string) SessionSet {
+	own := ownUID()
 	kept := make([]SessionInfo, 0, len(list))
 	for i := range list {
-		if (!cleanExit[i] || list[i].ProgramResume != nil) && len(kept) < MaxSessionSetSessions {
+		if (!cleanExit[i] || storable(list[i].ProgramResume, own)) && len(kept) < MaxSessionSetSessions {
 			kept = append(kept, list[i])
 		}
 	}
@@ -111,10 +113,10 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		info := &kept[i]
 		ids[i] = info.ID
 		var stored *ProgramResume
-		if rec := info.ProgramResume; rec != nil {
-			own := rec.clone()
-			own.PID = 0
-			stored = &own
+		if rec := info.ProgramResume; storable(rec, own) {
+			copied := rec.clone()
+			copied.PID = 0
+			stored = &copied
 		}
 		var token string
 		if resume != nil {
@@ -128,13 +130,20 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored}
 	}
 	set := SessionSet{
-		UID:      ownUID(),
+		UID:      own,
 		Version:  SessionSetVersion,
 		Sessions: entries,
 		Layout:   normalizeSetLayout(indexLayout(layout, ids), len(ids)),
 	}
 	fitSessionSet(&set)
 	return set
+}
+
+// storable reports whether rec was accepted under own, the capture's user:
+// a server that changed its effective user id since must not label another
+// user's record as its own.
+func storable(rec *ProgramResume, own *int) bool {
+	return rec != nil && own != nil && rec.uid == *own
 }
 
 // fitSessionSet drops resume tokens, then records, from the last entry

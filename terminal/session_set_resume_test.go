@@ -162,7 +162,7 @@ func TestParseSessionSet_recordRules(t *testing.T) {
 // whole records from the end until the set fits, and no more.
 func TestCaptureSessionSet_fitsRecords(t *testing.T) {
 	list := make([]SessionInfo, MaxSessionSetSessions)
-	rec := ProgramResume{Argv: []string{"prog", strings.Repeat("<", 4000)}, PID: 9}
+	rec := ProgramResume{Argv: []string{"prog", strings.Repeat("<", 4000)}, PID: 9, uid: processUID()}
 	for i := range list {
 		list[i] = SessionInfo{ID: SessionID(fmt.Sprintf("id-%03d", i)), Alias: fmt.Sprintf("alias-%03d", i), ProgramResume: &rec}
 	}

@@ -8,7 +8,7 @@ Sessions end when the server stops. A host that wants them back after a restart 
 
 ## Capturing the set
 
-`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal. Its `uid` is the effective user id the records were accepted under; on Windows, which has none, it is left out.
+`(*SessionManager).CaptureSessionSet(resume)` returns a `SessionSet`. It holds the display order, each session's alias and pinned title, and the pane layout by position. It also holds each session's [program resume record](program-resume.md), the command a program reported over `OSC 7577`, without its process id. It holds no session id, because a session id lets anyone who has it attach to that terminal. Its `uid` is the process's effective user id at capture; on Windows, which has none, it is left out and the set holds no records. Each record carries the effective user id it was accepted under, and the capture stores it only when that is still the process's, so a server that changed user since cannot label another user's record as its own.
 
 The `resume` callback returns a token per session, for example the conversation id of the program running in it. The engine stores the token and never reads it. The callback gets its own copy of the record, and `plan` below gets its own copy of the entry's record, so either may change it. Pass `nil` to store no tokens. The callback runs outside the manager lock, so it may call `List`.
 

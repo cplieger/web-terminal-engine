@@ -1,12 +1,12 @@
-//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd
+//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd || solaris
 
 // Command e2etestprogram is the program the Playwright touch tests run under
 // e2etestserver: it prints numbered history lines, turns on the requested
 // screen and mouse modes, appends every byte it reads to a log file, and after
-// each read repaints every visible row, full width, with a read counter. The
-// repaint replaces the row span under a finger mid-gesture, as a full-screen
-// program does on each wheel report, and its counter is what the round-trip
-// measurement times.
+// each read repaints every visible row, full width, with the count of complete
+// mouse reports read so far. The repaint replaces the row span under a finger
+// mid-gesture, as a full-screen program does on each wheel report, and its
+// count is what the round-trip measurement times.
 package main
 
 import (
@@ -66,7 +66,8 @@ func run(logPath string, alt bool, mouse, lines int) error {
 	// It paints at start and on each resize too, so the rows are full-width
 	// spans before the first touch whenever the server sizes the PTY.
 	var mu sync.Mutex
-	reads := 0
+	var counter reportCounter
+	reports := 0
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, unix.SIGWINCH)
 	if err := repaint(0); err != nil {
@@ -75,7 +76,7 @@ func run(logPath string, alt bool, mouse, lines int) error {
 	go func() {
 		for range winch {
 			mu.Lock()
-			_ = repaint(reads)
+			_ = repaint(reports)
 			mu.Unlock()
 		}
 	}()
@@ -87,8 +88,8 @@ func run(logPath string, alt bool, mouse, lines int) error {
 				return fmt.Errorf("write log: %w", err)
 			}
 			mu.Lock()
-			reads++
-			err := repaint(reads)
+			reports += counter.feed(buf[:n])
+			err := repaint(reports)
 			mu.Unlock()
 			if err != nil {
 				return err
@@ -117,7 +118,31 @@ func makeRaw(fd int) error {
 	return unix.IoctlSetTermios(fd, ioctlSetTermios, t)
 }
 
-func repaint(reads int) error {
+// reportCounter counts complete SGR mouse reports (ESC [ < digits and
+// semicolons, then M or m) across reads, so a report a read splits in two is
+// counted once, by the read that ends it.
+type reportCounter struct{ matched int }
+
+func (c *reportCounter) feed(b []byte) int {
+	n := 0
+	for _, x := range b {
+		switch {
+		case x == 0x1b:
+			c.matched = 1
+		case c.matched == 1 && x == '[', c.matched == 2 && x == '<':
+			c.matched++
+		case c.matched == 3 && (x == 'M' || x == 'm'):
+			n++
+			c.matched = 0
+		case c.matched == 3 && (x == ';' || x >= '0' && x <= '9'):
+		default:
+			c.matched = 0
+		}
+	}
+	return n
+}
+
+func repaint(reports int) error {
 	ws, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
 	if err != nil || ws.Row == 0 {
 		return nil
@@ -128,7 +153,7 @@ func repaint(reads int) error {
 		if row > 0 {
 			out.WriteString("\r\n")
 		}
-		fmt.Fprintf(&out, "%-*s", int(ws.Col), fmt.Sprintf("row %d read %d", row, reads))
+		fmt.Fprintf(&out, "%-*s", int(ws.Col), fmt.Sprintf("row %d reports %d", row, reports))
 	}
 	if _, err := os.Stdout.WriteString(out.String()); err != nil {
 		return fmt.Errorf("repaint: %w", err)

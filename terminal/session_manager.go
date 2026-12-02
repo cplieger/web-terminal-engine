@@ -388,6 +388,26 @@ func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 // Shutdown that lands while a create forks. A no-op in production.
 var createStartedHook = func() {}
 
+// buildHandler runs build, or the manager's factory when nil, for a new id under m.mu, and
+// returns a nil handler once the manager is closed. The unlock is deferred so a
+// factory that panics does not leave the manager locked for every later call.
+func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID, *Handler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return "", nil
+	}
+	if build == nil {
+		build = m.factory
+	}
+	id := newSessionID()
+	h := build(id)
+	// The manager owns the WebSocket route, so its refusal writer answers a
+	// session handler's origin refusal too. Set before the handler serves.
+	h.cfg.errs = m.errs
+	return id, h
+}
+
 // createWith returns the SessionInfo describing what it stored, so handleCreate
 // echoes the createdAt, Order and Title every later enumeration reports. The
 // first two are sort keys: a re-derived createdAt matched neither List nor the
@@ -396,21 +416,10 @@ var createStartedHook = func() {}
 // at once at 80x24; a REST create (deferred) starts it at its first client's
 // first resize (Handler.deferStart).
 func (m *SessionManager) createWith(spec CreateSpec, deferred bool) (SessionInfo, error) {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
+	id, h := m.buildHandler(spec.Build)
+	if h == nil {
 		return SessionInfo{}, ErrManagerClosed
 	}
-	id := newSessionID()
-	build := spec.Build
-	if build == nil {
-		build = m.factory
-	}
-	h := build(id)
-	// The manager owns the WebSocket route, so its refusal writer answers a
-	// session handler's origin refusal too. Set before the handler serves.
-	h.cfg.errs = m.errs
-	m.mu.Unlock()
 
 	// Start outside the lock: spawning a process should not block other
 	// manager operations. A duplicate id is astronomically unlikely (128-bit

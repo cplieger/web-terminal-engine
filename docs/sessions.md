@@ -153,12 +153,28 @@ For a program that speaks `OSC 7501`, the newer signal wins. A notification the 
 
 Some programs notify when a wait starts and stay silent when it ends. A consumer that sees the end from its own sources reads the latch with `(*SessionManager).StatusLatch(id)`. It returns the latched status, the notification sequence that set it, and whether the session is tracked. `WithdrawStatusLatch(id, want, seq)` clears it as a compare-and-swap. It refuses an unknown session, a `want` other than `input` or `done`, a latch that no longer equals `want`, and a latch a newer notification set after `seq`. A slow poller can therefore never erase a fresh request. The next sweep recomputes the status from the program's own reports alone.
 
+### Sounds (DECPS)
+
+A program asks for sound with DEC's Play Sound sequence, DECPS, `CSI Pvol ; Pdur ; Pnote [; Pnote …] , ~`. It comes from the VT520, and Windows Terminal, mintty and Contour play it too. The engine reads it with the rules of Windows Terminal's implementation:
+
+- `Pvol` is the volume, 0 (silent) to 7. An absent value is 0, and a larger one is 7.
+- `Pdur` is each note's duration in 1/32 s, 0 to 255. An absent value is 0, and a larger one is 255.
+- Each later parameter is a note: 1 to 25 are C5 to C7 in semitones, 0 is a rest of that duration, and a larger value is 25. Several notes play in order, each at the sequence's volume and duration.
+- A sequence with no note queues one rest of its duration, so `CSI 3;5,~` keeps a pause of 5/32 s and `CSI ,~` queues a rest of length 0.
+- Only a parameter's first value counts. A sub-parameter, such as mintty's `vol:tone` style extension, is ignored.
+
+Notes queue on the session's screen until the next status sweep takes them. The queue holds at most 16 notes, the VT525's sound buffer, and a note that arrives while 16 are queued is dropped. A hard reset (RIS) leaves queued notes in place. The sweep sends the notes as `sound` on the session's next live status event, as [Status event fields](#status-event-fields) describes. The engine plays nothing itself and has no option to turn DECPS off, because any program can write it: the client decides whether to play it. Any other `CSI … ,` sequence is read and ignored.
+
+Delivery is best effort. The event goes to every subscriber connected at that sweep, and nothing replays it: a new subscriber's first frame, the session list, a restored session and a `removed` event never carry sound, because a sound heard late is wrong. Each subscriber holds up to 64 undelivered events. When it is full, a sound-only event is discarded for that subscriber, and any other event replaces the oldest sound-only event it holds, so sound never costs a client its stream. A subscriber full of other events is dropped. A `Handler` served without a session manager has no status stream, and its notes are never read.
+
 ### Status event fields
 
 Each status event also carries:
 
 - `progressValue`, the `progress` of the `OSC 7501` report when it carries one, else the `OSC 9;4` percentage, or -1 when the program reported none. -1 is not 0%.
 - `notification` and `notificationSeq` for a fresh OSC 9 message, so a consumer with no classifier still receives it.
+- `sound`, on a live event only, for the DECPS notes the session queued since the last sweep: at most 16 objects in play order, each `{"volume": 0-7, "duration": 0-255, "note": 0-25}` in the sequence's own units. [Sounds (DECPS)](#sounds-decps) covers the parse and the delivery. The values are program output, so a client checks each range before it plays one.
+- `soundSeq` beside `sound`, rising with each event that carries it, so a client can drop a doubled delivery.
 - `endReason` on an `ended` session, the reason its sockets close with: `the process failed to start` or `input before the process started passed 64 KiB`. The list and the status stream carry it too, on every entry and event for that session, so a client learns the end from the list alone, whichever of the list and the 4001 close it reads first. No other status carries it. Both are new in 6.6. An older server starts the process at create, so a failed start fails the `POST` and no such session is listed.
 - `statusSeq` numbers the occurrence of the session's status. A sweep raises it by one when it emits a changed status, a status a classified notification latched since the last sweep, or an input, done or failed status after an OSC 7501 report since then created a record, changed one's state or kind, or cleared one, and so changed which record the status came from, or its state or kind, at that report. A report keeping a record's state and kind raises it only by changing the status. It never falls for one id; 0, absent on the wire, means nothing numbered yet. This text is the Go doc of `SessionInfo.StatusSeq`, and `TestStatusSeqDocIsQuotedWordForWord` fails when a copy drifts from it.
 - `seenSeq`, the highest `statusSeq` any reader acknowledged. A status that calls for attention, such as `done` or `input`, is unread while `statusSeq` is above `seenSeq`.

@@ -17,6 +17,7 @@ Two rows leave out less than their name suggests. For window geometry, only the 
 | National character sets | Every national replacement set except UK. DEC Special Graphics, UK, which maps `#` to `£`, and ASCII work. | An older internationalization method that UTF-8 replaced. Modern programs do not send them. |
 | Rare SGR attributes | Fonts 10 to 20, framed and encircled (51, 52, 54), superscript and subscript (73 to 75), ideogram (60 to 65) | Modern programs do not use them, and standard monospace fonts cannot show them. |
 | X11 Xcms color specifications | CIE Lab, Luv, XYZ, uvY and xyY, rgbi intensity and TekHVC in OSC 4, 5 and 10 to 19 | X11 device colorimetry rather than part of the VT and ANSI standards, and command-line tools do not send them. |
+| Bell volumes and named sounds | DECSWBV and DECSMBV bell volumes, the kitty OSC 99 notification and its sound key, mintty's OSC 440 sound file | A page has no bell volume to set, an OSC 99 sound needs a notification shown beside it, and OSC 440 names a file on the terminal's host. A program plays notes with DECPS, as [Sounds](sessions.md#sounds-decps) describes, and BEL reaches the client as the screen frame's bell flag. |
 | Joined emoji | Zero-width joiner sequences are not combined into one cell | Needs full grapheme segmentation. Single emoji render correctly, and only joined sequences such as family emoji and skin-tone modifiers may misalign. |
 
 ## Device queries the engine answers

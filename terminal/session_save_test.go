@@ -571,3 +571,31 @@ func TestSessionSetSave_pendingRestore(t *testing.T) {
 		return len(s.Sessions) == 3 && holdsArgv(s, "alias-0", "zero") && s.Sessions[2].Alias == "alias-later"
 	})
 }
+
+// TestSessionSetSave_shutdownWithNoBudget: a Shutdown whose budget is already
+// spent starts no save, so its readers, never waited for, cannot cost the
+// saved set its records: the store keeps the set last saved.
+func TestSessionSetSave_shutdownWithNoBudget(t *testing.T) {
+	for i := range 10 {
+		l := newSaveLog()
+		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+		reportedSession(t, m, "alias-r", "a")
+		l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+		for len(l.calls) > 0 {
+			<-l.calls
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		err := m.Shutdown(ctx)
+		cancel()
+		if !errors.Is(err, ErrSaveUnfinished) {
+			t.Fatalf("run %d: Shutdown = %v, want ErrSaveUnfinished", i, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if n := len(l.calls); n != 0 {
+			t.Fatalf("run %d: %d save calls after a Shutdown with no budget, want none", i, n)
+		}
+		if set, _ := l.last(); !holdsArgv(set, "alias-r", "a") {
+			t.Fatalf("run %d: last save %+v, want the record saved before the shutdown", i, set)
+		}
+	}
+}

@@ -24,7 +24,7 @@ While `RestoreSessionSet` runs, and after it stopped early, the saved set keeps 
 
 `DELETE /api/sessions/{id}` answers 204 once a set without the session is saved, waiting at most five seconds for a failing store.
 
-`Shutdown` makes the last save: the set as it stood at the call, with each session's record once every PTY read begun before its close has applied, so a clear the reader had already read is in it. It waits at most one second for the readers. A session whose reader is still busy then keeps its tab and its place in the layout, without its record, since that read may hold a clear. When the last save fails or outlasts `ctx`, `Shutdown`'s error wraps `ErrSaveUnfinished`. A successful `Shutdown` makes no save call after it returns.
+`Shutdown` makes the last save: the set as it stood at the call, with each session's record once every PTY read begun before its close has applied, so a clear the reader had already read is in it. It waits at most one second for the readers. A session whose reader is still busy then keeps its tab and its place in the layout, without its record, since that read may hold a clear. A `ctx` already done when `Shutdown` is called starts no last save, so the set last saved stays as it is: no reader was waited for, and a clear not yet saved was never published. When the last save fails, outlasts `ctx` or never starts, `Shutdown`'s error wraps `ErrSaveUnfinished`. A successful `Shutdown` makes no save call after it returns.
 
 ## Reading it back
 

@@ -125,6 +125,8 @@ func (s *sessionSaver) run(capture func() *saveJob) {
 			return
 		case <-s.wake:
 		case <-retry:
+		case <-s.ctx.Done():
+			return
 		}
 		retry = nil
 		if s.ctx.Err() != nil {
@@ -194,7 +196,9 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) {
 
 // finishWith hands the worker the final set and waits for its save, bounded by
 // ctx; only the first call saves. The manager's context is cancelled on
-// return, which aborts a save still running.
+// return, which aborts a save still running. A ctx already done starts no
+// save: job was built without waiting for any reader, so the set last saved
+// is the better one to keep.
 func (s *sessionSaver) finishWith(ctx context.Context, job *saveJob) error {
 	if s == nil {
 		return nil
@@ -202,6 +206,10 @@ func (s *sessionSaver) finishWith(ctx context.Context, job *saveJob) error {
 	var err error
 	s.finish.Do(func() {
 		defer s.cancel()
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+			return
+		}
 		result := make(chan error, 1)
 		job.result = result
 		s.final <- *job

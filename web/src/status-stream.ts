@@ -129,6 +129,25 @@ export interface SessionStatus extends SessionInfo {
   /** the notification's sequence number (monotonic per session), so a repeated
    *  message is still recognised as a new event. */
   readonly notificationSeq?: number;
+  /** the notes a program asked to play with DEC's Play Sound sequence (DECPS)
+   *  since the last sweep, in play order, at most 16. Like a notification it is
+   *  an EVENT, carried once on a live status event and never on an initial
+   *  sync, the session list or a `removed` event; a subscriber not connected at
+   *  that moment misses it. Untrusted wire values: validate each before use. */
+  readonly sound?: readonly SessionSoundNote[];
+  /** numbers each event carrying `sound` (rising per session), so a consumer
+   *  can drop a doubled delivery. */
+  readonly soundSeq?: number;
+}
+
+/** SessionSoundNote is one DECPS note in the sequence's own units. */
+export interface SessionSoundNote {
+  /** 0 (silent) to 7. */
+  readonly volume: number;
+  /** in 1/32 s, 0 to 255. */
+  readonly duration: number;
+  /** 1 to 25 are C5 to C7 in semitones; 0 is a rest of `duration`. */
+  readonly note: number;
 }
 
 /** StatusStreamCallbacks are the consumer's hooks. Declared as function-typed

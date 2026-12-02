@@ -186,19 +186,20 @@ func TestSeenSeq_broadcastsOnce(t *testing.T) {
 	}
 	m.markSessionSeen(id, 1)
 	sweep()
-	for name, ch := range map[string]chan statusEvent{"a": a, "b": b} {
-		if n := len(ch); n != 1 {
+	for name, ch := range map[string]*subQueue{"a": a, "b": b} {
+		evs, _ := ch.take()
+		if n := len(evs); n != 1 {
 			t.Errorf("subscriber %s received %d events after an ack, want 1", name, n)
 			continue
 		}
-		if ev := <-ch; ev.ID != id || ev.SeenSeq != 1 {
+		if ev := evs[0]; ev.ID != id || ev.SeenSeq != 1 {
 			t.Errorf("subscriber %s event = (%s, seen %d), want (%s, seen 1)", name, ev.ID, ev.SeenSeq, id)
 		}
 	}
 	m.markSessionSeen(id, 1)
 	sweep()
 	sweep()
-	if n := len(a) + len(b); n != 0 {
+	if n := a.pending() + b.pending(); n != 0 {
 		t.Errorf("a duplicate ack and a quiet sweep delivered %d events, want 0", n)
 	}
 }

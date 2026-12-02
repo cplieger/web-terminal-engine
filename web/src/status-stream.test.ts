@@ -232,6 +232,24 @@ describe("connectStatusStream", () => {
       expect(got.status).toBe("idle");
     });
 
+    it("delivers a sound and its sequence unchanged", () => {
+      const onStatus = vi.fn();
+      const { fake } = mountFake({ onStatus });
+      const wire =
+        '{"id":"abc123","status":"idle","title":"agent","createdAt":"2026-07-01T12:00:00Z",' +
+        '"sound":[{"volume":3,"duration":5,"note":13},{"volume":3,"duration":13,"note":20}],"soundSeq":4}';
+
+      fake.emit("message", wire);
+
+      const got = onStatus.mock.calls[0]![0] as SessionStatus;
+      expect(got.sound).toEqual([
+        { volume: 3, duration: 5, note: 13 },
+        { volume: 3, duration: 13, note: 20 },
+      ]);
+      expect(got.soundSeq).toBe(4);
+      expect(got.status).toBe("idle");
+    });
+
     it("forwards an UNKNOWN status from a newer server without throwing", () => {
       const onStatus = vi.fn();
       const { fake } = mountFake({ onStatus });

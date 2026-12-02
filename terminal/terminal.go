@@ -600,6 +600,8 @@ type Handler struct {
 	// focusEnableSeen the screen's FocusEnableSeq it last saw. Guarded by h.mu.
 	focusTold       toldFocus
 	focusEnableSeen uint64
+	// soundSeq numbers each statusSnapshot that took DECPS notes. Guarded by h.mu.
+	soundSeq uint64
 }
 
 // NewHandler returns a terminal handler. command is the argv to spawn
@@ -1017,8 +1019,10 @@ func (h *Handler) ScrollbackBounds() (committed, oldest uint64) {
 // as a struct rather than a result list so the sweep can grow another status
 // input without either growing a longer tuple or taking the lock twice.
 type screenStatus struct {
-	notifMsg string           // the last OSC 9 notification message
-	title    string           // the OSC 0/2 window title
+	notifMsg string // the last OSC 9 notification message
+	title    string // the OSC 0/2 window title
+	// sound is the DECPS notes taken by this read, numbered by soundSeq.
+	sound    []vt.SoundNote
 	program  vt.ProgramStatus // the folded OSC 7501 status
 	notifSeq uint64           // rises per captured notification (a repeat is still new)
 	// programSeq rises per accepted OSC 7501 report, on notifSeq's counter.
@@ -1026,6 +1030,7 @@ type screenStatus struct {
 	progress   int // OSC 9;4 state: -1 none, 0 clear, 1 value, 2 error, 3 indeterminate, 4 warning
 	// progressValue is the OSC 9;4 percentage: -1 absent/unknown, else 0-100.
 	progressValue int
+	soundSeq      uint64
 	// programSeen is whether an OSC 7501 report arrived since the last RIS.
 	programSeen bool
 }
@@ -1035,10 +1040,19 @@ type screenStatus struct {
 // under ONE lock. Reading them through the individual getters can pair a stale
 // active progress with a fresh turn-end notification, or a bar with a state
 // that has moved on, a torn read computeStatus must never see.
+//
+// It also takes the queued DECPS notes, so every call drains them: the sweep
+// (statusRaw.read) must stay its only production caller.
 func (h *Handler) statusSnapshot() screenStatus {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	sound := h.screen.TakeSound()
+	if len(sound) > 0 {
+		h.soundSeq++
+	}
 	return screenStatus{
+		sound:         sound,
+		soundSeq:      h.soundSeq,
 		notifMsg:      h.screen.Notification,
 		title:         h.screen.Title,
 		notifSeq:      h.screen.NotificationSeq,

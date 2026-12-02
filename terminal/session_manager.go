@@ -265,7 +265,7 @@ type SessionManager struct {
 	errs         httpserver.ErrorResponder
 	sessions     map[SessionID]*session
 	trackers     map[SessionID]*statusTracker
-	subs         map[chan statusEvent]struct{}
+	subs         map[*subQueue]struct{}
 	classifier   func(string) (string, bool)
 	// activity is the consumer's source (nil when unset). Set once in
 	// NewSessionManager and never mutated, which is what makes the lock-free read
@@ -336,7 +336,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		errs:         cfg.errs,
 		sessions:     make(map[SessionID]*session),
 		trackers:     make(map[SessionID]*statusTracker),
-		subs:         make(map[chan statusEvent]struct{}),
+		subs:         make(map[*subQueue]struct{}),
 		classifier:   cfg.classifier,
 		activity:     cfg.activity,
 		idleSince:    time.Now(),

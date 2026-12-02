@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,7 +29,8 @@ const (
 	// statusSweepInterval is how often per-session status is recomputed.
 	statusSweepInterval = 250 * time.Millisecond
 	// subscriberBuffer bounds a subscriber's pending events; a subscriber that
-	// falls this far behind is dropped rather than blocking the sweep.
+	// falls this far behind is dropped rather than blocking the sweep, once it
+	// holds no sound-only event to shed (subQueue.offer).
 	subscriberBuffer = 64
 	// sseKeepAlive is the idle interval between SSE keepalive comments, so
 	// proxies do not close a quiet stream.
@@ -84,8 +86,14 @@ type statusEvent struct {
 	// it and never replayed, classifier or not. NotificationSeq tells a repeat of
 	// the same text apart. The text is untrusted program output, sanitized by vt;
 	// escape it for the surface that renders it.
-	Notification    string `json:"notification,omitempty"`
-	NotificationSeq uint64 `json:"notificationSeq,omitempty"`
+	Notification string `json:"notification,omitempty"`
+	// Sound is the DECPS notes the session queued since the last sweep, in play
+	// order, carried once on the sweep that takes them; SoundSeq numbers each
+	// such delivery per session. Never in an initial sync, a list or a Removed
+	// event: a sound heard late is wrong.
+	Sound           []soundNoteJSON `json:"sound,omitempty"`
+	NotificationSeq uint64          `json:"notificationSeq,omitempty"`
+	SoundSeq        uint64          `json:"soundSeq,omitempty"`
 	// StatusSeq numbers the Status beside it (see SessionInfo.StatusSeq) and
 	// SeenSeq is the session's seen floor (see SessionInfo.SeenSeq). Not carried
 	// on a Removed event.
@@ -103,6 +111,27 @@ type statusEvent struct {
 	ActivityCount   int  `json:"activityCount"`
 	Removed         bool `json:"removed,omitempty"`
 	ReportsActivity bool `json:"reportsActivity"`
+	// soundOnly marks an event emitted only to carry Sound: every other field
+	// equals the session's previous event, so a full subscriber may shed it.
+	soundOnly bool
+}
+
+// soundNoteJSON is vt.SoundNote's wire shape on the status stream.
+type soundNoteJSON struct {
+	Volume   uint8 `json:"volume"`
+	Duration uint8 `json:"duration"`
+	Note     uint8 `json:"note"`
+}
+
+func soundJSON(notes []vt.SoundNote) []soundNoteJSON {
+	if len(notes) == 0 {
+		return nil
+	}
+	out := make([]soundNoteJSON, len(notes))
+	for i, n := range notes {
+		out[i] = soundNoteJSON{Volume: n.Volume, Duration: n.Duration, Note: n.Note}
+	}
+	return out
 }
 
 // statusTracker holds the per-session state the status computation needs beyond
@@ -261,6 +290,8 @@ type statusRaw struct {
 	id        SessionID
 	notifMsg  string
 	oscTitle  string
+	// sound is the DECPS notes this sweep took, numbered by soundSeq.
+	sound []vt.SoundNote
 	// endReason is the handler's 4001 close reason, set only for an end before
 	// the start (StatusEnded).
 	endReason string
@@ -282,6 +313,7 @@ type statusRaw struct {
 	programSeq uint64
 	// programOccurrence is vt.ProgramStatus.Seq of the folded status.
 	programOccurrence uint64
+	soundSeq          uint64
 	// order is the session's position in the shared display order. Unlike every
 	// other field here it is filled in PHASE 3, not phase 1: see the comment at
 	// that site. A reorder changes no handler state, so this is the only input that
@@ -326,6 +358,8 @@ func (it *statusRaw) read() {
 	it.programOccurrence = sc.program.Seq
 	it.notifMsg = sc.notifMsg
 	it.notifSeq = sc.notifSeq
+	it.sound = sc.sound
+	it.soundSeq = sc.soundSeq
 	it.oscTitle = sc.title
 	// Skip the probe entirely when the program named itself: the automatic title
 	// is the LAST rung, so an OSC-titled session must never pay for procfs reads.
@@ -450,11 +484,13 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 	// a reorder (its only signal; a close shifts every later position), the
 	// secondary activity, the seen floor, a fresh notification (delivering it is
 	// the point) and a fresh occurrence (a second done between two sweeps).
-	if status == tr.lastStatus && title == tr.lastTitle && clientTitle == tr.lastClientTitle &&
+	// Taken notes emit too, and alone they make the event sound-only.
+	unchanged := status == tr.lastStatus && title == tr.lastTitle && clientTitle == tr.lastClientTitle &&
 		pinnedTitle == tr.lastPinnedTitle && alias == tr.lastAlias && reports == tr.lastReports &&
 		it.progressValue == tr.lastProgressValue && it.order == tr.lastOrder &&
 		it.activity.State == tr.lastActivity && it.activity.Count == tr.lastActivityCount &&
-		tr.seenSeq == tr.lastSeenSeq && !notifNew && !fresh {
+		tr.seenSeq == tr.lastSeenSeq && !notifNew && !fresh
+	if unchanged && len(it.sound) == 0 {
 		return statusEvent{}, false
 	}
 	tr.numberOccurrence(status, fresh)
@@ -480,15 +516,25 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 		Activity: it.activity.State, ActivityCount: it.activity.Count,
 		StatusSeq: tr.statusSeq, SeenSeq: tr.seenSeq,
 	}
-	// A notification rides along on the sweep that first observes it, and only
-	// that sweep: it is an event, so replaying it on a later status-only change
-	// would show the consumer the same notification twice.
+	attachEvents(&ev, it, tr, notifNew, unchanged)
+	return ev, true
+}
+
+// attachEvents adds this sweep's notification and sound to ev. Each rides
+// along on the sweep that first observes it, and only that sweep: it is an
+// event, so replaying it on a later status-only change would deliver it twice.
+// soundOnly says nothing but the sound made the sweep emit.
+func attachEvents(ev *statusEvent, it *statusRaw, tr *statusTracker, notifNew, soundOnly bool) {
 	if notifNew {
 		tr.notifDelivered = it.notifSeq
 		ev.Notification = it.notifMsg
 		ev.NotificationSeq = it.notifSeq
 	}
-	return ev, true
+	if len(it.sound) > 0 {
+		ev.Sound = soundJSON(it.sound)
+		ev.SoundSeq = it.soundSeq
+		ev.soundOnly = soundOnly
+	}
 }
 
 // computeStatus derives a session's status from one sweep's inputs; callers
@@ -613,24 +659,81 @@ func (m *SessionManager) applyNotification(in *statusRaw, tr *statusTracker) boo
 	return false
 }
 
+// subQueue is one status subscriber's pending events, at most
+// subscriberBuffer. A queue rather than a channel, because a full subscriber
+// must be able to give up a sound-only event it already holds.
+type subQueue struct {
+	wake   chan struct{} // one slot: events were queued or the queue closed
+	events []statusEvent
+	mu     sync.Mutex
+	closed bool
+}
+
+func newSubQueue() *subQueue {
+	return &subQueue{wake: make(chan struct{}, 1)}
+}
+
+// offer queues ev and reports false when the subscriber must be dropped. A
+// full queue discards a sound-only ev, and for any other ev sheds its oldest
+// sound-only entry; with none to shed, the subscriber is dropped.
+func (q *subQueue) offer(ev *statusEvent) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.events) >= subscriberBuffer {
+		if ev.soundOnly {
+			return true
+		}
+		i := slices.IndexFunc(q.events, func(e statusEvent) bool { return e.soundOnly })
+		if i < 0 {
+			return false
+		}
+		q.events = slices.Delete(q.events, i, i+1)
+	}
+	q.events = append(q.events, *ev)
+	q.signal()
+	return true
+}
+
+// close marks the queue closed; take still returns what it holds.
+func (q *subQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.signal()
+	q.mu.Unlock()
+}
+
+func (q *subQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// take returns the queued events in order, emptying the queue, and whether
+// the queue is still open.
+func (q *subQueue) take() ([]statusEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	evs := q.events
+	q.events = nil
+	return evs, !q.closed
+}
+
 func (m *SessionManager) broadcast(ev *statusEvent) {
 	m.subsMu.Lock()
-	for ch := range m.subs {
-		select {
-		case ch <- *ev:
-		default:
-			// Subscriber is too far behind; drop it. The hub owns closing the
-			// channel; the handler goroutine sees !ok and unsubscribes (a no-op
-			// once already removed here).
+	for q := range m.subs {
+		if !q.offer(ev) {
+			// The handler goroutine writes what the queue still holds, sees it
+			// closed and unsubscribes (a no-op once removed here).
 			m.logger.Warn("terminal: status subscriber dropped (buffer full)", "buffer", subscriberBuffer)
-			delete(m.subs, ch)
-			close(ch)
+			delete(m.subs, q)
+			q.close()
 		}
 	}
 	m.subsMu.Unlock()
 }
 
-func (m *SessionManager) subscribe() (chan statusEvent, bool) {
+func (m *SessionManager) subscribe() (*subQueue, bool) {
 	// The subscriber cap is a fixed const (maxSubscribers): a small ceiling that
 	// bounds runaway subscriber goroutines/buffers while leaving safe headroom
 	// for several devices per deployment. The count and the compared ceiling are
@@ -641,16 +744,16 @@ func (m *SessionManager) subscribe() (chan statusEvent, bool) {
 	if len(m.subs) >= maxSubscribers {
 		return nil, false
 	}
-	ch := make(chan statusEvent, subscriberBuffer)
-	m.subs[ch] = struct{}{}
-	return ch, true
+	q := newSubQueue()
+	m.subs[q] = struct{}{}
+	return q, true
 }
 
-func (m *SessionManager) unsubscribe(ch chan statusEvent) {
+func (m *SessionManager) unsubscribe(q *subQueue) {
 	m.subsMu.Lock()
-	if _, ok := m.subs[ch]; ok {
-		delete(m.subs, ch)
-		close(ch)
+	if _, ok := m.subs[q]; ok {
+		delete(m.subs, q)
+		q.close()
 	}
 	m.subsMu.Unlock()
 }
@@ -742,13 +845,13 @@ func (m *SessionManager) EventsHandler() http.Handler {
 		rc := http.NewResponseController(w)
 		// Subscribe before the snapshot so a change during the snapshot is
 		// queued (delivered after it) rather than missed.
-		ch, ok := m.subscribe()
+		q, ok := m.subscribe()
 		if !ok {
 			m.logger.Warn("terminal: status subscriber rejected (at cap)", "max_subscribers", maxSubscribers)
 			m.errs(w, r, http.StatusServiceUnavailable, codeSessionEventsFull, "too many subscribers")
 			return
 		}
-		defer m.unsubscribe(ch)
+		defer m.unsubscribe(q)
 		m.clientConnected()
 		defer m.clientDisconnected()
 
@@ -761,7 +864,7 @@ func (m *SessionManager) EventsHandler() http.Handler {
 			}
 		}
 		_ = rc.Flush()
-		streamEvents(r.Context(), w, rc, ch)
+		streamEvents(r.Context(), w, rc, q)
 	})
 }
 
@@ -798,9 +901,9 @@ func writeSSEHeaders(w http.ResponseWriter) {
 }
 
 // streamEvents forwards status events and periodic keepalives to one subscriber
-// until the client disconnects (ctx done) or the subscriber is dropped (channel
+// until the client disconnects (ctx done) or the subscriber is dropped (queue
 // closed by the hub for falling behind).
-func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, ch <-chan statusEvent) {
+func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, q *subQueue) {
 	keep := time.NewTicker(sseKeepAlive)
 	defer keep.Stop()
 	for {
@@ -811,12 +914,24 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseC
 			if !writeKeepAlive(w, rc) {
 				return
 			}
-		case ev, ok := <-ch:
-			if !ok || !writeSSEFlush(w, rc, &ev) {
+		case <-q.wake:
+			if !writeQueued(w, rc, q) {
 				return
 			}
 		}
 	}
+}
+
+// writeQueued writes every event q holds, in order, and reports false once the
+// client is gone or the queue is closed.
+func writeQueued(w http.ResponseWriter, rc *http.ResponseController, q *subQueue) bool {
+	evs, open := q.take()
+	for i := range evs {
+		if !writeSSEFlush(w, rc, &evs[i]) {
+			return false
+		}
+	}
+	return open
 }
 
 // writeKeepAlive emits an SSE keepalive comment and flushes, returning false if

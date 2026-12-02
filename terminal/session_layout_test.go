@@ -401,7 +401,7 @@ func TestLayoutIsNotOnTheStream(t *testing.T) {
 	if got := m.diffStatuses(); len(got) != 0 {
 		t.Errorf("the sweep after a layout write emitted %d events, want 0", len(got))
 	}
-	if n := len(ch); n != 0 {
+	if n := ch.pending(); n != 0 {
 		t.Errorf("a layout write pushed %d frames to a subscriber, want 0", n)
 	}
 

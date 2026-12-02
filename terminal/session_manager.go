@@ -829,11 +829,8 @@ func finishList(items []listItem, cleanExit *[]bool) []SessionInfo {
 	// Read after the unlock, as every handler getter is: an end before the start
 	// shows at once, without waiting for a sweep to commit it.
 	for i := range items {
-		// The exit before the record: a session seen exited has drained its
-		// PTY, so the record read next includes a clear sent before the exit.
 		if cleanExit != nil {
-			exited, crashed := items[i].handler.exitOutcome()
-			items[i].cleanExit = exited && !crashed
+			items[i].cleanExit = items[i].handler.exitedCleanly()
 		}
 		if reason := items[i].handler.exitReason(); reason != "" {
 			items[i].info.Status, items[i].info.EndReason = StatusEnded, reason
@@ -1070,7 +1067,6 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 	var list []SessionInfo
 	var cleanExit []bool
 	if m.saver != nil {
-		// Before the close, whose kill would read as every session's clean exit.
 		list = finishList(items, &cleanExit)
 	}
 	for _, s := range victims {
@@ -1089,14 +1085,14 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 const shutdownDrainBound = time.Second
 
 // awaitReads waits, within shutdownDrainBound, for every victim's reader to
-// apply the reads begun before its close, and returns the handlers whose
-// reader did not.
+// apply the reads begun before its close, and for an exit its close found
+// unlatched to latch; it returns the handlers that did not.
 func (m *SessionManager) awaitReads(ctx context.Context, victims []*session) map[*Handler]bool {
 	ctx, cancel := context.WithTimeout(ctx, shutdownDrainBound)
 	defer cancel()
 	var undrained map[*Handler]bool
 	for _, s := range victims {
-		if s.handler.waitRead(ctx) != nil {
+		if s.handler.waitRead(ctx) != nil || s.handler.awaitUnseenExit(ctx) != nil {
 			if undrained == nil {
 				undrained = make(map[*Handler]bool)
 			}

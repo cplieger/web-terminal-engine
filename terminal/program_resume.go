@@ -30,6 +30,12 @@ var programResumeGrace = time.Second
 // ProgramResume is an OSC 7577 record: the command a program in the session
 // asked to be resumed with. The engine never runs it.
 type ProgramResume struct {
+	// Expires is when the record ends unless the session is closed first:
+	// the first process exited on its own, and the record lasts the grace
+	// from that exit. Zero while the process runs and once a close kept the
+	// record. ParseSessionSet and RestoreSessionSet drop a record past it,
+	// so a set saved inside the grace cannot outlive it.
+	Expires time.Time `json:"expires,omitzero"`
 	// uid is the effective user id the record was accepted or restored
 	// under, nil when none; CaptureSessionSet stores the record only under
 	// that same user.
@@ -46,19 +52,25 @@ func (r ProgramResume) clone() ProgramResume {
 	return r
 }
 
+// expiredAt reports whether r has ended by now.
+func (r *ProgramResume) expiredAt(now time.Time) bool {
+	return !r.Expires.IsZero() && now.After(r.Expires)
+}
+
 // UnmarshalJSON refuses an argv element or cwd that is not a JSON string of
 // Unicode scalar values. encoding/json would read a null as "", and a byte
 // that is not UTF-8 or an unpaired surrogate escape as U+FFFD, a command no
 // writer stored.
 func (r *ProgramResume) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Cwd  json.RawMessage   `json:"cwd"`
-		Argv []json.RawMessage `json:"argv"`
+		Expires time.Time         `json:"expires"`
+		Cwd     json.RawMessage   `json:"cwd"`
+		Argv    []json.RawMessage `json:"argv"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	var out ProgramResume
+	out := ProgramResume{Expires: raw.Expires}
 	if raw.Cwd != nil {
 		if !scalarJSONString(raw.Cwd) {
 			return errResumeText
@@ -118,8 +130,9 @@ func escapedRune(hex string) rune {
 // resumed from a saved record does. The record ends like any other: at the
 // first report the session accepts or rejects with a usable pid, or once the
 // grace after the first process exits on its own has passed. It has no
-// effect without WithProgramResume(true), or when rec breaks the argv and
-// cwd rules (vt.ValidProgramResumeCommand).
+// effect without WithProgramResume(true), when rec breaks the argv and cwd
+// rules (vt.ValidProgramResumeCommand), or when its Expires has passed; the
+// session's own first process then owns the record, with no Expires.
 func WithRestoredProgram(rec ProgramResume) Option {
 	rec = rec.clone()
 	return func(c *handlerConfig) { c.restoredProgram = &rec }
@@ -182,7 +195,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		token:   rand.Text(),
 		session: cfg.containmentID,
 	}
-	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
+	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) && !rec.expiredAt(time.Now()) {
 		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd, uid: ownUID()}
 	}
 	return r
@@ -199,7 +212,7 @@ func (r *resumeRecords) envPair() string {
 
 // headExited records that the session's first process exited or never
 // started, unless the session was closed first: the record then ends after
-// the grace.
+// the grace, and a save stores that end (ProgramResume.Expires).
 func (r *resumeRecords) headExited(now time.Time) {
 	if r == nil {
 		return
@@ -210,6 +223,12 @@ func (r *resumeRecords) headExited(now time.Time) {
 		return
 	}
 	r.exitedAt = now
+	if r.rec != nil {
+		r.seq++
+		if r.wake != nil {
+			r.wake()
+		}
+	}
 	if r.wake != nil {
 		// liveLocked keeps a record at exactly the grace, so fire just past it.
 		r.expiry = time.AfterFunc(time.Until(now.Add(programResumeGrace))+time.Millisecond, r.expired)
@@ -252,11 +271,20 @@ func (r *resumeRecords) applied(now time.Time) (rec *ProgramResume, seq uint64) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.capturedLocked(now), r.seq
+}
+
+// capturedLocked is a copy of the record as it stands at now, with its
+// Expires while an exit before any close bounds it; nil when none.
+func (r *resumeRecords) capturedLocked(now time.Time) *ProgramResume {
 	if r.rec == nil || !r.liveLocked(now) {
-		return nil, r.seq
+		return nil
 	}
-	copied := r.rec.clone()
-	return &copied, r.seq
+	c := r.rec.clone()
+	if !r.exitedAt.IsZero() && r.frozenAt.IsZero() {
+		c.Expires = r.exitedAt.Add(programResumeGrace).Round(0)
+	}
+	return &c
 }
 
 // publish makes rec, captured at seq, the record readers see, unless a later
@@ -285,7 +313,9 @@ func (r *resumeRecords) open() bool {
 	return r.frozenAt.IsZero()
 }
 
-// freeze records that the session was closed at now; the first call wins.
+// freeze records that the session was closed at now; the first call wins. A
+// record whose first process exited inside the grace is kept, without its
+// Expires.
 func (r *resumeRecords) freeze(now time.Time) {
 	if r == nil {
 		return
@@ -294,9 +324,27 @@ func (r *resumeRecords) freeze(now time.Time) {
 	defer r.mu.Unlock()
 	if r.frozenAt.IsZero() {
 		r.frozenAt = now
+		if r.rec != nil && !r.exitedAt.IsZero() {
+			r.seq++
+		}
 	}
 	if r.expiry != nil {
 		r.expiry.Stop()
+	}
+}
+
+// dropUnseenExit removes the record when Close finds the first process
+// already terminated though the monitor has not seen it: that exit preceded
+// the close by a time no one observed, which may exceed the grace.
+func (r *resumeRecords) dropUnseenExit() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frozenAt.IsZero() && r.exitedAt.IsZero() && r.rec != nil {
+		r.rec = nil
+		r.seq++
 	}
 }
 
@@ -388,10 +436,11 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 		}
 		return r.pub.clone(), true
 	}
-	if r.rec == nil || !r.liveLocked(now) {
+	rec := r.capturedLocked(now)
+	if rec == nil {
 		return ProgramResume{}, false
 	}
-	return r.rec.clone(), true
+	return *rec, true
 }
 
 // ProgramResume returns the session's OSC 7577 record, a copy the caller

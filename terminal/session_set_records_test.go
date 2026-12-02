@@ -85,7 +85,7 @@ func TestCaptureSessionSet_cleanQuitInsideTheGrace(t *testing.T) {
 
 	set := m.CaptureSessionSet(nil)
 	want := []SessionSetEntry{
-		{Alias: "alias-kept", ProgramResume: &ProgramResume{Argv: []string{"prog", "--session", "alias-kept"}}},
+		{Alias: "alias-kept", Exited: true, ProgramResume: &ProgramResume{Argv: []string{"prog", "--session", "alias-kept"}}},
 		{Alias: "alias-live"},
 	}
 	if !slices.EqualFunc(set.Sessions, want, sameSetEntry) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cplieger/web-terminal-engine/v6/vt"
@@ -52,6 +53,10 @@ type SessionSetEntry struct {
 	Alias         string         `json:"alias"`
 	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
 	Resume        string         `json:"resume,omitempty"` // host-owned; untrusted on read
+	// Exited is whether the session's first process had exited cleanly at
+	// capture: the entry was kept only for its record, so RestoreSessionSet
+	// skips it once it holds none.
+	Exited bool `json:"exited,omitempty"`
 }
 
 // SessionSetLayout is PaneLayout with each side an index into
@@ -111,9 +116,11 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, resume func(SessionInfo) string) (SessionSet, []SessionID) {
 	own := ownUID()
 	kept := make([]SessionInfo, 0, len(list))
+	exited := make([]bool, 0, len(list))
 	for i := range list {
 		if (!cleanExit[i] || storable(list[i].ProgramResume, own)) && len(kept) < MaxSessionSetSessions {
 			kept = append(kept, list[i])
+			exited = append(exited, cleanExit[i])
 		}
 	}
 	ids := make([]SessionID, len(kept))
@@ -135,7 +142,7 @@ func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, re
 		if len(token) > MaxResumeTokenBytes || !utf8.ValidString(token) {
 			token = ""
 		}
-		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored}
+		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored, Exited: exited[i]}
 	}
 	set := SessionSet{
 		UID:      own,
@@ -190,7 +197,8 @@ func fitSessionSet(set *SessionSet) {
 // ignored, so a later version-1 field does not break a downgrade. Records are
 // read and checked only when the set's UID is this process's effective user
 // id; otherwise RestoreSessionSet would never hand them over, so they are
-// dropped unread and a record no one may resume cannot cost the tabs.
+// dropped unread and a record no one may resume cannot cost the tabs. A
+// record past its Expires is dropped.
 func ParseSessionSet(data []byte) (SessionSet, error) {
 	return parseSessionSet(data, true)
 }
@@ -216,6 +224,7 @@ type storedSessionEntry struct {
 	PinnedTitle   string          `json:"pinnedTitle"`
 	Resume        string          `json:"resume"`
 	ProgramResume json.RawMessage `json:"programResume"`
+	Exited        bool            `json:"exited"`
 }
 
 func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
@@ -260,14 +269,18 @@ func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
 
 // entries decodes the stored entries, each record only when readRecords.
 func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) {
+	now := time.Now()
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
-		out[i] = SessionSetEntry{Alias: e.Alias, PinnedTitle: e.PinnedTitle, Resume: e.Resume}
+		out[i] = SessionSetEntry{Alias: e.Alias, PinnedTitle: e.PinnedTitle, Resume: e.Resume, Exited: e.Exited}
 		if !readRecords || e.ProgramResume == nil {
 			continue
 		}
 		if err := json.Unmarshal(e.ProgramResume, &out[i].ProgramResume); err != nil {
 			return nil, fmt.Errorf("%w: entry %d: %w", ErrInvalidSessionSet, i, err)
+		}
+		if rec := out[i].ProgramResume; rec != nil && rec.expiredAt(now) {
+			out[i].ProgramResume = nil
 		}
 	}
 	return out, nil
@@ -427,12 +440,12 @@ type RestoreResult struct {
 
 // RestoreSessionSet re-creates set through plan, then applies the stored order
 // and layout unless a client set its own while the restore ran. It blocks until
-// done; meanwhile POST /api/sessions and GET /api/sessions/layout answer 503 with
-// Retry-After: 1 and RestoringMessage. It returns ErrRestoreRunning when another
-// call is in flight, and ctx.Err() or ErrManagerClosed with the partial result
-// when the restore stopped early; the arrangement applies to what was restored.
-// set is only read. An entry reaches plan with its record only when set.UID is
-// this process's effective user id: a record runs as the user who accepted it.
+// done, while POST /api/sessions and GET /api/sessions/layout answer 503
+// (RestoringMessage). It returns ErrRestoreRunning while another call runs, and
+// ctx.Err() or ErrManagerClosed with the partial result when it stopped early.
+// set is only read. plan gets an entry's record only when set.UID is this
+// process's effective user id and before its Expires; an Exited entry left
+// without a record never reaches plan.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {
@@ -478,7 +491,13 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, pl
 			res.Skipped += len(set.Sessions) - i
 			return res, stop
 		}
-		spec, ok := plan(ctx, i, entryForPlan(entry, sameUser))
+		planned := entryForPlan(entry, sameUser)
+		if planned.Exited && planned.ProgramResume == nil {
+			m.passRestoreEntry(progress, i)
+			res.Skipped++
+			continue
+		}
+		spec, ok := plan(ctx, i, planned)
 		if !ok && ctx.Err() != nil {
 			// A plan cut short by ctx did not decide the entry: it stays saved.
 			res.Skipped += len(set.Sessions) - i
@@ -509,9 +528,9 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, pl
 }
 
 // entryForPlan is e with its own copy of the record, or none when the record
-// was accepted under another user.
+// was accepted under another user or has expired.
 func entryForPlan(e SessionSetEntry, sameUser bool) SessionSetEntry {
-	if rec := e.ProgramResume; rec != nil && sameUser {
+	if rec := e.ProgramResume; rec != nil && sameUser && !rec.expiredAt(time.Now()) {
 		own := rec.clone()
 		e.ProgramResume = &own
 	} else {

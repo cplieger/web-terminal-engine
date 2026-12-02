@@ -13,23 +13,14 @@ import (
 	"time"
 )
 
-// WithSessionSetSave has the manager keep its session set saved through save.
-// One worker goroutine captures the set, as CaptureSessionSet(resume) would,
-// after each change and calls save with it, one call at a time and never on a
-// session's reader, so a slow or stuck save delays no terminal output. A
-// change is a session created, closed or reaped; a new order, layout, alias
-// or pinned title; a session's process exiting; and an OSC 7577 record stored,
-// removed or ending.
-//
-// A record change is published (Handler.ProgramResume, List,
-// CaptureSessionSet) only once a save holding it returned nil, so the host
-// never shows a record its storage does not hold. A failed save is logged and
-// retried every second. save gets the manager's context, cancelled when
-// Shutdown returns; it may call List but not Shutdown. While RestoreSessionSet
-// runs, and after it stopped early, the saved set keeps every stored entry it
-// has not created at its stored position. A DELETE /api/sessions/{id} answers
-// once the set without the session is saved, waiting at most five seconds.
-// Shutdown makes the last save; see its doc.
+// WithSessionSetSave has the manager keep its session set saved through save,
+// called one capture at a time on a worker of its own, never on a session's
+// reader, after every change. A record change is published (ProgramResume,
+// List, CaptureSessionSet) only once a save holding it returned nil; a failed
+// save is retried every second. save gets a context Shutdown's return
+// cancels, and may call List but not Shutdown. docs/session-restore.md
+// "Saving the set" lists the changes, the restore and DELETE rules; Shutdown
+// makes the last save.
 func WithSessionSetSave(save func(context.Context, SessionSet) error, resume func(SessionInfo) string) ManagerOption {
 	return func(c *managerConfig) { c.save, c.saveResume = save, resume }
 }
@@ -235,10 +226,10 @@ func (m *SessionManager) saveCapture() *saveJob {
 	return m.saveJobOf(list, cleanExit, items, layout, pending, nil)
 }
 
-// saveJobOf builds the job for list, finishList's result over items. Each
-// record is read after the exit finishList read, so a session seen exited
-// contributes the record its drained PTY left. A session in undrained keeps
-// its tab but stores no record: a read it had taken may hold a clear.
+// saveJobOf builds the job for list, finishList's result over items, with
+// each exit read again: an exit latched since finishList counts. A session in
+// undrained keeps its tab but stores no record: a read it had taken may hold
+// a clear.
 func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items []listItem, layout PaneLayout, pending *restoreSnapshot, undrained map[*Handler]bool) *saveJob {
 	now := time.Now()
 	var pubs []publishedRecord
@@ -248,6 +239,7 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 			cleanExit[i] = false
 			continue
 		}
+		cleanExit[i] = items[i].handler.exitedCleanly()
 		r := items[i].handler.resume
 		rec, seq := r.applied(now)
 		list[i].ProgramResume = rec
@@ -372,7 +364,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 func (p *restoreSnapshot) pendingEntry(i int) SessionSetEntry {
 	e := p.entries[i]
 	e.ProgramResume = nil
-	if rec := p.entries[i].ProgramResume; rec != nil && p.records {
+	if rec := p.entries[i].ProgramResume; rec != nil && p.records && !rec.expiredAt(time.Now()) {
 		own := rec.clone()
 		e.ProgramResume = &own
 	}

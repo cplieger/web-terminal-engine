@@ -152,3 +152,46 @@ func TestCaptureSessionSet_uidChangedSinceAcceptance(t *testing.T) {
 		})
 	}
 }
+
+// A record no one may resume is not read: in another user's set, a set with
+// no user, or bytes the host does not trust, a malformed record costs no tab,
+// pin or pane, and a valid one is dropped. The process's own set still refuses
+// a malformed record.
+func TestParseSessionSet_recordsNoOneMayResume(t *testing.T) {
+	withProcessUID(t, 1000)
+	set := func(uid string) []byte {
+		return []byte(`{"version":1` + uid + `,"sessions":[` +
+			`{"alias":"a","pinnedTitle":"pin a","programResume":{"argv":["prog",null]}},` +
+			`{"alias":"b","pinnedTitle":"pin b","programResume":{"argv":["prog","s-1"]}}],` +
+			`"layout":{"left":1,"right":0,"selected":"right","handle":0.3,"open":true}}`)
+	}
+	want := SessionSet{
+		Version:  SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "a", PinnedTitle: "pin a"}, {Alias: "b", PinnedTitle: "pin b"}},
+		Layout:   SessionSetLayout{Left: new(1), Right: new(0), Selected: PaneRight, Handle: 0.3, Open: true},
+	}
+	for _, tt := range []struct {
+		parse func([]byte) (SessionSet, error)
+		name  string
+		uid   string
+	}{
+		{name: "another user's set", uid: `,"uid":0`, parse: ParseSessionSet},
+		{name: "a set with no user", parse: ParseSessionSet},
+		{name: "untrusted bytes of this user", uid: `,"uid":1000`, parse: ParseUntrustedSessionSet},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.parse(set(tt.uid))
+			if err != nil {
+				t.Fatalf("parse = %v, want the tabs and layout kept", err)
+			}
+			if !sameSessionSet(got, want) {
+				t.Errorf("parse = %+v, want %+v", got, want)
+			}
+		})
+	}
+	t.Run("this user's set", func(t *testing.T) {
+		if got, err := ParseSessionSet(set(`,"uid":1000`)); !errors.Is(err, ErrInvalidSessionSet) {
+			t.Errorf("ParseSessionSet = %+v, %v; want the malformed record refused", got, err)
+		}
+	})
+}

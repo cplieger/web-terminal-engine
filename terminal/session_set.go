@@ -46,7 +46,8 @@ type SessionSetEntry struct {
 	// ProgramResume is the session's OSC 7577 record at capture, PID zero;
 	// nil when it held none or accepted it under another effective user id
 	// than the capture's. ParseSessionSet checks it against the record
-	// rules; whether to resume it is the host's call (WithRestoredProgram).
+	// rules, or drops it unread from another user's set; whether to resume
+	// it is the host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
 	Alias         string         `json:"alias"`
 	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
@@ -180,8 +181,38 @@ func fitSessionSet(set *SessionSet) {
 
 // ParseSessionSet decodes and validates bytes a host stored. Every refusal
 // wraps ErrInvalidSessionSet with the first broken rule. Unknown fields are
-// ignored, so a later version-1 field does not break a downgrade.
+// ignored, so a later version-1 field does not break a downgrade. Records are
+// read and checked only when the set's UID is this process's effective user
+// id; otherwise RestoreSessionSet would never hand them over, so they are
+// dropped unread and a record no one may resume cannot cost the tabs.
 func ParseSessionSet(data []byte) (SessionSet, error) {
+	return parseSessionSet(data, true)
+}
+
+// ParseUntrustedSessionSet is ParseSessionSet for bytes whose records the host
+// does not trust, such as a file another account could have written: every
+// record is dropped unread, and the tabs, names and layout are kept.
+func ParseUntrustedSessionSet(data []byte) (SessionSet, error) {
+	return parseSessionSet(data, false)
+}
+
+// storedSessionSet is SessionSet with each record left undecoded until the
+// set's user is known.
+type storedSessionSet struct {
+	UID      *int                 `json:"uid"`
+	Sessions []storedSessionEntry `json:"sessions"`
+	Layout   SessionSetLayout     `json:"layout"`
+	Version  int                  `json:"version"`
+}
+
+type storedSessionEntry struct {
+	Alias         string          `json:"alias"`
+	PinnedTitle   string          `json:"pinnedTitle"`
+	Resume        string          `json:"resume"`
+	ProgramResume json.RawMessage `json:"programResume"`
+}
+
+func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
 	if len(data) > MaxSessionSetBytes {
 		return SessionSet{}, fmt.Errorf("%w: larger than %d bytes", ErrInvalidSessionSet, MaxSessionSetBytes)
 	}
@@ -190,23 +221,28 @@ func ParseSessionSet(data []byte) (SessionSet, error) {
 	if !utf8.Valid(data) {
 		return SessionSet{}, fmt.Errorf("%w: not valid UTF-8", ErrInvalidSessionSet)
 	}
-	var set SessionSet
+	var stored storedSessionSet
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&set); err != nil {
+	if err := dec.Decode(&stored); err != nil {
 		return SessionSet{}, fmt.Errorf("%w: %w", ErrInvalidSessionSet, err)
 	}
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return SessionSet{}, fmt.Errorf("%w: unexpected data after the set", ErrInvalidSessionSet)
 	}
-	if set.Version != SessionSetVersion {
-		return SessionSet{}, fmt.Errorf("%w: version %d, want %d", ErrInvalidSessionSet, set.Version, SessionSetVersion)
+	if stored.Version != SessionSetVersion {
+		return SessionSet{}, fmt.Errorf("%w: version %d, want %d", ErrInvalidSessionSet, stored.Version, SessionSetVersion)
 	}
-	if set.UID != nil && *set.UID < 0 {
+	if stored.UID != nil && *stored.UID < 0 {
 		return SessionSet{}, fmt.Errorf("%w: negative uid", ErrInvalidSessionSet)
 	}
-	if len(set.Sessions) > MaxSessionSetSessions {
+	if len(stored.Sessions) > MaxSessionSetSessions {
 		return SessionSet{}, fmt.Errorf("%w: more than %d sessions", ErrInvalidSessionSet, MaxSessionSetSessions)
 	}
+	entries, err := stored.entries(trustRecords && ownsSet(stored.UID))
+	if err != nil {
+		return SessionSet{}, err
+	}
+	set := SessionSet{UID: stored.UID, Sessions: entries, Layout: stored.Layout, Version: stored.Version}
 	if rule := invalidEntries(set.Sessions); rule != "" {
 		return SessionSet{}, fmt.Errorf("%w: %s", ErrInvalidSessionSet, rule)
 	}
@@ -214,6 +250,27 @@ func ParseSessionSet(data []byte) (SessionSet, error) {
 		return SessionSet{}, fmt.Errorf("%w: layout: %s", ErrInvalidSessionSet, rule)
 	}
 	return set, nil
+}
+
+// entries decodes the stored entries, each record only when readRecords.
+func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) {
+	out := make([]SessionSetEntry, len(s.Sessions))
+	for i, e := range s.Sessions {
+		out[i] = SessionSetEntry{Alias: e.Alias, PinnedTitle: e.PinnedTitle, Resume: e.Resume}
+		if !readRecords || e.ProgramResume == nil {
+			continue
+		}
+		if err := json.Unmarshal(e.ProgramResume, &out[i].ProgramResume); err != nil {
+			return nil, fmt.Errorf("%w: entry %d: %w", ErrInvalidSessionSet, i, err)
+		}
+	}
+	return out, nil
+}
+
+// ownsSet reports whether uid, a set's, is this process's effective user id.
+func ownsSet(uid *int) bool {
+	own := ownUID()
+	return uid != nil && own != nil && *uid == *own
 }
 
 // invalidEntries names the first entry rule broken, or "".
@@ -385,10 +442,9 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.mu.Unlock()
 	}()
 
-	own := ownUID()
-	sameUser := set.UID != nil && own != nil && *set.UID == *own
-	if !sameUser && slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil }) {
-		m.logger.Info("session restore: records saved under another user are not resumed")
+	sameUser := ownsSet(set.UID)
+	if !sameUser && (set.UID != nil || slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil })) {
+		m.logger.Info("session restore: the set was saved under another user; no record is resumed")
 	}
 	var res RestoreResult
 	created := make([]*SessionID, len(set.Sessions))

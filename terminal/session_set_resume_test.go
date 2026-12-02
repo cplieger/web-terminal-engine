@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +124,7 @@ func TestSessionInfo_recordStaysOffTheWire(t *testing.T) {
 
 func TestParseSessionSet_recordRules(t *testing.T) {
 	set := func(rec string) string {
-		return `{"version":1,"sessions":[{"alias":"a","programResume":` + rec + `}],` +
+		return `{"version":1,"uid":` + strconv.Itoa(processUID()) + `,"sessions":[{"alias":"a","programResume":` + rec + `}],` +
 			`"layout":{"left":0,"selected":"left","handle":0.5,"open":false}}`
 	}
 	many := `["prog"` + strings.Repeat(`,"a"`, 256) + `]`

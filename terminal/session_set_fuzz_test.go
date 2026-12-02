@@ -19,6 +19,10 @@ func FuzzParseSessionSet_roundtrip(f *testing.F) {
 		`{"programResume":null}],"layout":{"left":0,"selected":"left","handle":0.5}}`))
 	f.Add([]byte(`{"version":1,"sessions":[{"programResume":{"argv":["./x","\u0007"],"cwd":"w","pid":3}}],` +
 		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"uid":0,"sessions":[{"alias":"a","programResume":{"argv":["prog","s"],"cwd":"/w"}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"uid":1000,"sessions":[{"alias":"a","programResume":{"argv":["prog",null]}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		set, err := ParseSessionSet(data)
 		if err != nil {

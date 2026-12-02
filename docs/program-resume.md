@@ -61,7 +61,7 @@ No other sequence changes a record, because any displayed text can send one. A h
 
 A host that saves the records passes `WithProgramResumeChange(fn)`. The engine calls `fn` after the reports from one read of the terminal store or remove the record, and just after the one-second grace after the first process's exit has passed, so the host can save the change at once instead of on its next poll. `fn` must not block, and it can be called when nothing changed.
 
-`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`, without the pid. A session whose first process exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set whose stored record breaks the `argv` and `cwd` rules above. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
+`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`, without the pid. A session whose first process exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set of this user whose stored record breaks the `argv` and `cwd` rules above, and drops the records of any other set unread. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
 
 ## Resuming a record
 

@@ -155,7 +155,7 @@ func sessionSetRoundTrip(set SessionSet) error {
 // than read as "" or U+FFFD; an empty argument and escaped text still read.
 func TestParseSessionSet_recordTextAsStored(t *testing.T) {
 	set := func(rec string) []byte {
-		return []byte(`{"version":1,"sessions":[{"alias":"a","programResume":` + rec + `}],` +
+		return []byte(`{"version":1,"uid":` + strconv.Itoa(processUID()) + `,"sessions":[{"alias":"a","programResume":` + rec + `}],` +
 			`"layout":{"left":0,"selected":"left","handle":0.5,"open":false}}`)
 	}
 	for _, rec := range []string{

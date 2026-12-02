@@ -457,7 +457,8 @@ export interface ConnectionOptions {
    * close and teardown, and reset to `POWER_ON_MODES` on a session switch.
    */
   modes: Pick<ModeState, "applySnapshot" | "setKnown" | "isKnown">;
-  mouse: Pick<MouseController, "resyncGesture">;
+  /** `disarmGesture`, when given, runs before the socket moves to another session. */
+  mouse: Pick<MouseController, "resyncGesture"> & Partial<Pick<MouseController, "disarmGesture">>;
   callbacks: ConnectionCallbacks;
   /** WebSocket endpoint path (default "/ws"). */
   wsPath?: string;
@@ -1201,6 +1202,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
     ) {
       return; // already serving this session
     }
+    mouse.disarmGesture?.();
     activeId = id;
     // Another session's modes never carry over, and neither does an old
     // snapshot of this one: the server may have changed them since.
@@ -1221,6 +1223,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
     }
     sessions.delete(id);
     if (id === activeId) {
+      mouse.disarmGesture?.();
       activeId = null;
       teardown();
       reportPending();

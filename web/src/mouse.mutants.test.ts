@@ -14,26 +14,28 @@ import { createMouseController, type MouseInputHandler } from "./mouse.js";
 
 const modes = createModeState();
 
-/** Every listener the constructor attaches with tracking off, in the order it attaches them. */
+/** Every listener the constructor attaches with tracking off, as type and capture, in order. */
 const ATTACHED = [
-  "mousedown",
-  "mouseup",
-  "mousemove",
-  "wheel",
-  "pointerdown",
-  "pointermove",
-  "pointerup",
-  "click",
-  "touchstart",
-  "touchend",
-  "touchcancel",
+  ["mousedown", false],
+  ["mouseup", false],
+  ["mousemove", false],
+  ["wheel", false],
+  ["pointerdown", true],
+  ["pointermove", true],
+  ["pointerup", true],
+  ["click", true],
+  ["mousedown", true],
+  ["mouseup", true],
+  ["touchstart", true],
+  ["touchend", true],
+  ["touchcancel", true],
 ] as const;
 /** The cancelling touch listener, attached only while the program tracks the mouse. */
-const TRACKING_ONLY = ["touchmove"] as const;
+const TRACKING_ONLY = [["touchmove", true]] as const;
 
 // The listeners added in the capture phase are removed with it.
-function captured(type: string): [] | [{ capture: true }] {
-  return ["mousedown", "mouseup", "mousemove", "wheel"].includes(type) ? [] : [{ capture: true }];
+function captured(capture: boolean): [] | [{ capture: true }] {
+  return capture ? [{ capture: true }] : [];
 }
 
 function track(): void {
@@ -124,8 +126,8 @@ describe("mouse: dispose detaches", () => {
     const controller = createMouseController({ ...handler, modes });
     controller.dispose();
 
-    for (const type of ATTACHED) {
-      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(type));
+    for (const [type, capture] of ATTACHED) {
+      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(capture));
     }
     expect(removed).toHaveBeenCalledTimes(ATTACHED.length);
     removed.mockRestore();
@@ -139,8 +141,8 @@ describe("mouse: dispose detaches", () => {
     const controller = createMouseController({ ...handler, modes });
     controller.dispose();
 
-    for (const type of [...ATTACHED, ...TRACKING_ONLY]) {
-      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(type));
+    for (const [type, capture] of [...ATTACHED, ...TRACKING_ONLY]) {
+      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(capture));
     }
     expect(removed).toHaveBeenCalledTimes(ATTACHED.length + TRACKING_ONLY.length);
     removed.mockRestore();

@@ -340,9 +340,9 @@ const table: Record<FixtureName, Rows> = {
     end: "idle: unlisten 1",
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
-    "tracking off": "released: unlisten 1, cancelling false",
-    "tracking pixels": "released: unlisten 1",
-    "known false": "released: unlisten 1, cancelling false",
+    "tracking off": "released: cancelling false",
+    "tracking pixels": "released:",
+    "known false": "released: cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 1",
     quiet: [...steady, ...allMouse],
@@ -354,9 +354,9 @@ const table: Record<FixtureName, Rows> = {
     end: "idle: unlisten 1, unlisten 2",
     "end uncancelable": "idle: unlisten 1, unlisten 2",
     cancel: "idle: unlisten 1, unlisten 2",
-    "tracking off": "released: unlisten 1, unlisten 2, cancelling false",
-    "tracking pixels": "released: unlisten 1, unlisten 2",
-    "known false": "released: unlisten 1, unlisten 2, cancelling false",
+    "tracking off": "released: cancelling false",
+    "tracking pixels": "released:",
+    "known false": "released: cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 1, unlisten 2",
     quiet: ["rest", ...steady, ...allMouse],
@@ -369,9 +369,9 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 1, frames true",
     "end uncancelable": "fling: unlisten 1, frames true",
     cancel: "idle: unlisten 1",
-    "tracking off": "released: unlisten 1, cancelling false",
-    "tracking pixels": "released: unlisten 1",
-    "known false": "released: unlisten 1, cancelling false",
+    "tracking off": "released: cancelling false",
+    "tracking pixels": "released:",
+    "known false": "released: cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 1",
     quiet: [...steady, ...allMouse],
@@ -384,9 +384,9 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 1, unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 1, unlisten 2, frames true",
     cancel: "idle: unlisten 1, unlisten 2",
-    "tracking off": "released: unlisten 1, unlisten 2, cancelling false",
-    "tracking pixels": "released: unlisten 1, unlisten 2",
-    "known false": "released: unlisten 1, unlisten 2, cancelling false",
+    "tracking off": "released: cancelling false",
+    "tracking pixels": "released:",
+    "known false": "released: cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 1, unlisten 2",
     quiet: [...steady, ...allMouse],
@@ -399,9 +399,9 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 2, frames true",
     cancel: "idle: unlisten 2",
-    "tracking off": "released: unlisten 2, cancelling false",
-    "tracking pixels": "released: unlisten 2",
-    "known false": "released: unlisten 2, cancelling false",
+    "tracking off": "released: cancelling false",
+    "tracking pixels": "released:",
+    "known false": "released: cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 2",
     quiet: [...steady, ...allMouse],
@@ -468,19 +468,13 @@ const table: Record<FixtureName, Rows> = {
     end: "idle:",
     "end uncancelable": "idle:",
     cancel: "idle:",
-    "tracking off": "released: cancelling false",
-    "known false": "released: cancelling false",
+    // A finger down across a mode change is the terminal's, heard to its lift.
+    "tracking off": "released: listen 1, cancelling false",
+    "tracking pixels": "released: listen 1",
+    "known false": "released: listen 1, cancelling false",
     disarm: "released: listen 1",
     hidden: "idle:",
-    quiet: [
-      "start",
-      "move",
-      "move uncancelable",
-      "rest",
-      "tracking pixels",
-      ...steady,
-      ...allMouse,
-    ],
+    quiet: ["start", "move", "move uncancelable", "rest", ...steady, ...allMouse],
   },
   disarmed: {
     end: "idle: prevent, unlisten 1",
@@ -574,7 +568,7 @@ describe("the compatibility events of a touch that stopped a fling", () => {
     ];
     const s = fixtures.guarded().state;
     expect(effects(s, pair)).toEqual([["suppress"], ["suppress"], ["suppress"]]);
-    expect(run(s, pair).guards).toEqual([]);
+    expect(step(run(s, pair), mouse("down", "touch", 52, 320)).effects).toEqual([]);
   });
 
   it("are suppressed even when the stopping touch's end was never heard", () => {
@@ -586,14 +580,15 @@ describe("the compatibility events of a touch that stopped a fling", () => {
 
   it("leave a physical press at the same point alone and keep the guard", () => {
     const s = fixtures.guarded().state;
-    expect(effects(s, [mouse("down", "physical", 50, 300)])).toEqual([[]]);
-    expect(step(s, mouse("down", "physical", 50, 300)).state.guards).toHaveLength(1);
+    expect(
+      effects(s, [mouse("down", "physical", 50, 300), mouse("down", "touch", 50, 310)]),
+    ).toEqual([[], ["suppress"]]);
   });
 
   it("are not matched by a touch press far away, which keeps the guard", () => {
     const s = fixtures.guarded().state;
     const far = step(s, mouse("down", "touch", 200, 300));
-    expect([far.effects, far.state.guards.length]).toEqual([[], 1]);
+    expect(far.effects).toEqual([]);
     expect(step(far.state, mouse("down", "touch", 50, 310)).effects).toEqual([
       { type: "suppress" },
     ]);
@@ -617,14 +612,19 @@ describe("the compatibility events of a touch that stopped a fling", () => {
       start(200, point(D, 50, 50)),
       end(260, [point(D, 50, 50)], [], false),
     ]);
-    expect(s.guards).toEqual([]);
-    expect(step(s, mouse("down", "touch", 50, 300)).effects).toEqual([]);
+    expect(
+      effects(s, [
+        mouse("down", "touch", 50, 300),
+        mouse("up", "touch", 50, 301),
+        mouse("click", "touch", 50, 302),
+      ]),
+    ).toEqual([[], [], []]);
   });
 
   it("are not awaited after a cancelled end, which the browser follows with none", () => {
     const f = fixtures.stopper();
     const s = step(f.state, events.end(f)).state;
-    expect(s.guards).toEqual([]);
+    expect(step(s, mouse("down", "touch", 50, f.t + 17)).effects).toEqual([]);
   });
 });
 

@@ -294,7 +294,15 @@ function replay(
     const click = mouseEvent("click", f.x, f.y, true);
     const buttons = sent.slice(at).reduce((n, s) => n + (s.bytes.match(BUTTON)?.length ?? 0), 0);
     trios.push({
-      expect: f.suppressed ? "nothing" : expectClick ? "click" : tracking() ? "either" : "free",
+      // A finger down across a session or mode change touched what the terminal showed before.
+      expect:
+        f.suppressed || f.tainted
+          ? "nothing"
+          : expectClick
+            ? "click"
+            : tracking()
+              ? "either"
+              : "free",
       buttons,
       clickPrevented: click.defaultPrevented,
     });

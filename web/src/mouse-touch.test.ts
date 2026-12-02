@@ -888,7 +888,7 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
 });
 
 describe("tracking turning off mid-touch", () => {
-  it("removes the touch path's listeners from a row node still under the finger", () => {
+  it("keeps the touch path's listeners on a row node across a mode change until the finger lifts", () => {
     track();
     const term = document.createElement("div");
     const span = document.createElement("span");
@@ -898,8 +898,10 @@ describe("tracking turning off mid-touch", () => {
     setup(term);
     touchEvent("touchstart", span, [{ x: 16, y: 200 }]);
     expect(added.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend", "touchcancel"]);
-    expect(removed).not.toHaveBeenCalled();
     modes.applySnapshot(POWER_ON_MODES);
+    expect(removed).not.toHaveBeenCalled();
+    term.replaceChildren();
+    touchEvent("touchend", span, [], [{ x: 16, y: 200 }]);
     expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend", "touchcancel"]);
   });
 });
@@ -2726,5 +2728,123 @@ describe("a pen on a browser without sourceCapabilities", () => {
     const click = mouseAt("click", term, 16, 200, lift + 63, "unknown");
     expect(sent.slice(atStop)).toEqual([]);
     expect(click.defaultPrevented).toBe(true);
+  });
+});
+
+describe("a touch's compatibility events belong to the touch, across a session switch", () => {
+  // A host link handler on a wrapper, and a link that keeps its mouseup to itself.
+  function linked(): {
+    term: HTMLElement;
+    link: HTMLElement;
+    sent: string[];
+    mouse: MouseController;
+    opened: () => number;
+  } {
+    const wrap = document.createElement("div");
+    const term = document.createElement("div");
+    const link = document.createElement("a");
+    link.className = "term-link";
+    term.append(link);
+    wrap.append(term);
+    link.addEventListener("mouseup", (e) => {
+      e.stopPropagation();
+    });
+    let opened = 0;
+    wrap.addEventListener("click", (e) => {
+      if (e.target === link && !e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const { sent, mouse } = setup(term);
+    return { term, link, sent, mouse, opened: () => opened };
+  }
+  const trio = (target: HTMLElement, x: number, y: number, t: number): MouseEvent[] =>
+    (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, target, x, y, t + i, "unknown"),
+    );
+
+  it("a tap lifted just before the switch sends neither session its press, release or click", () => {
+    track(1000);
+    const { link, sent, mouse, opened } = linked();
+    start(link, { x: 16, y: 200 }, 1000);
+    end(link, { x: 16, y: 200 }, 1040);
+    mouse.disarmGesture();
+    track(1000);
+    const [, , click] = trio(link, 16, 200, 1045);
+    expect([sent, click?.defaultPrevented, opened()]).toEqual([[], true, 0]);
+  });
+
+  it("a stopping touch's click is stopped even when a child kept its mouseup to itself", () => {
+    track(1000);
+    const { term, link, sent, opened } = linked();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(link, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", link, [], [mkTouch(1, link, 16, 200)], lift + 40, false);
+    const [, , click] = trio(link, 16, 200, lift + 45);
+    expect([sent.length, click?.defaultPrevented, opened()]).toEqual([atStop, true, 0]);
+  });
+
+  it("a fresh tap ending far from a stopping touch leaves the stopper's late press and release unreported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    start(term, { x: 200, y: 40 }, lift + 42);
+    end(term, { x: 200, y: 40 }, lift + 80);
+    mouseAt("mousedown", term, 16, 200, lift + 90);
+    mouseAt("mouseup", term, 16, 200, lift + 91);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("a fresh tap at a stopping touch's point, tracking off, keeps its own click on the link", () => {
+    track(1000);
+    const { term, link, opened } = linked();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(link, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", link, [], [mkTouch(1, link, 16, 200)], lift + 40, false);
+    modes.applySnapshot(POWER_ON_MODES);
+    start(link, { x: 16, y: 200 }, lift + 200);
+    end(link, { x: 16, y: 200 }, lift + 240);
+    mouseAt("mousedown", link, 16, 200, lift + 245);
+    mouseAt("mouseup", term, 16, 200, lift + 246);
+    const click = mouseAt("click", link, 16, 200, lift + 247);
+    expect([click.defaultPrevented, opened()]).toEqual([false, 1]);
+  });
+
+  it("a finger down at the switch is the terminal's at its pointerup and its touchend", () => {
+    track(1000);
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    mouse.disarmGesture();
+    const up = new PointerEvent("pointerup", { pointerType: "touch", clientX: 16, clientY: 200 });
+    expect(mouse.touchOwned(up)).toBe(true);
+    const lift = fire("touchend", term, [], [mkTouch(1, term, 16, 200)], 1040, false);
+    expect(mouse.touchOwned(lift)).toBe(true);
+  });
+
+  it("an ordinary tap is not the terminal's at its pointerup or its touchend", () => {
+    track(1000);
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    const up = new PointerEvent("pointerup", { pointerType: "touch", clientX: 16, clientY: 200 });
+    expect(mouse.touchOwned(up)).toBe(false);
+    const lift = fire("touchend", term, [], [mkTouch(1, term, 16, 200)], 1040, false);
+    expect(mouse.touchOwned(lift)).toBe(false);
+  });
+
+  it("a stopping touch held still past a long press is the terminal's at its uncancelable touchend", () => {
+    track(1000);
+    const { term, mouse } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(term, { x: 16, y: 200 }, lift + 20);
+    const ev = fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 620, false);
+    expect(mouse.touchOwned(ev)).toBe(true);
   });
 });

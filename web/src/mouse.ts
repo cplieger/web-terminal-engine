@@ -9,6 +9,7 @@
 import type { ModeState } from "./modes.js";
 import {
   createGestureState,
+  ownsTouch,
   step,
   type GestureEffect,
   type GestureEvent,
@@ -158,6 +159,15 @@ export interface MouseController {
    * `createMouseController`'s controller always has it.
    */
   touchClaimed?(): boolean;
+  /**
+   * Whether the touch behind `e` is the terminal's, so a host acts on none of
+   * it: it stopped a fling, or was down or awaiting its compatibility mouse
+   * events when the terminal switched session or modes. A touch event answers
+   * for its changed touches; a pointer or mouse event for the newest touch at
+   * its point. Read it at `pointerup`, `touchend` or `click`, before focusing,
+   * clearing a selection or opening a menu.
+   */
+  touchOwned?(e: Event): boolean;
   /** Detaches every listener, cancels every frame, ends a touch gesture and forgets the held one. Idempotent. */
   dispose(): void;
 }
@@ -172,7 +182,7 @@ export interface MouseController {
  */
 export function createMouseController(
   opts: MouseControllerOptions,
-): MouseController & { touchClaimed(): boolean } {
+): MouseController & { touchClaimed(): boolean; touchOwned(e: Event): boolean } {
   // Invariant: `modes` and `handler` are read by member call at each call site, never as captured methods.
   const modes = opts.modes;
   let handler: MouseInputHandler | null = opts;
@@ -230,6 +240,9 @@ export function createMouseController(
   // (https://developer.mozilla.org/docs/Web/API/Touch/touchType); Firefox does not.
   let physicalPointer: { readonly x: number; readonly y: number } | null = null;
   let lastUpFromTouch = false;
+  // A press or release as the capture listener classified it, so a child that
+  // stops it on its way up still leaves the sequence's click told apart.
+  let seenButton: { readonly e: Event; readonly claimed: boolean } | null = null;
   // The last delivered-motion key's modes, so any change of them is a boundary.
   let motionModes = "";
   const termEl = opts.termElement();
@@ -316,6 +329,8 @@ export function createMouseController(
       attachedEl.removeEventListener(type, onPointer, CAPTURE);
     }
     attachedEl.removeEventListener("click", onClick, CAPTURE);
+    attachedEl.removeEventListener("mousedown", onButtonCapture, CAPTURE);
+    attachedEl.removeEventListener("mouseup", onButtonCapture, CAPTURE);
     attachedEl.removeEventListener("touchstart", onTouchStart, CAPTURE);
     attachedEl.removeEventListener("touchend", onTouchEnd, CAPTURE);
     attachedEl.removeEventListener("touchcancel", onTouchEnd, CAPTURE);
@@ -532,6 +547,28 @@ export function createMouseController(
       e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
   }
 
+  function onButtonCapture(e: MouseEvent): void {
+    seenButton = { e, claimed: touchMouse(e, e.type === "mousedown" ? "down" : "up") };
+  }
+
+  function claimedButton(e: MouseEvent): boolean {
+    const seen = seenButton;
+    seenButton = null;
+    return seen?.e === e && seen.claimed;
+  }
+
+  function touchOwned(e: Event): boolean {
+    const t = e.timeStamp + skew;
+    // Read structurally: an event from a child document fails this realm's instanceof.
+    const touches = (e as Partial<TouchEvent>).changedTouches;
+    if (touches !== undefined) {
+      const ids = [...touches].map((p) => p.identifier);
+      return ownsTouch(gesture, { t, x: 0, y: 0, ids });
+    }
+    const m = e as Partial<MouseEvent>;
+    return ownsTouch(gesture, { t, x: m.clientX ?? NaN, y: m.clientY ?? NaN });
+  }
+
   // Capture, so a suppressed touch's click is stopped before a link handler
   // below or beside it on this element runs.
   function onClick(e: MouseEvent): void {
@@ -542,7 +579,7 @@ export function createMouseController(
 
   function onMouseDown(e: MouseEvent): void {
     lastButtons = e.buttons;
-    if (touchMouse(e, "down")) {
+    if (claimedButton(e)) {
       return;
     }
     if (trackingOff() || !handler) {
@@ -571,7 +608,7 @@ export function createMouseController(
 
   function onMouseUp(e: MouseEvent): void {
     lastButtons = e.buttons;
-    if (touchMouse(e, "up")) {
+    if (claimedButton(e)) {
       return;
     }
     if (trackingOff() || !handler) {
@@ -941,6 +978,8 @@ export function createMouseController(
         termEl.addEventListener(type, onPointer, { passive: true, capture: true });
       }
       termEl.addEventListener("click", onClick, CAPTURE);
+      termEl.addEventListener("mousedown", onButtonCapture, CAPTURE);
+      termEl.addEventListener("mouseup", onButtonCapture, CAPTURE);
       termEl.addEventListener("touchstart", onTouchStart, { passive: true, capture: true });
       // Every lift is heard, so no contact outlives its finger: non-passive, so
       // a suppressed touch can cancel its end.
@@ -955,7 +994,13 @@ export function createMouseController(
     throw err;
   }
 
-  return { resyncGesture, disarmGesture, touchClaimed: () => gesture.claimed, dispose };
+  return {
+    resyncGesture,
+    disarmGesture,
+    touchClaimed: () => gesture.claimed,
+    touchOwned,
+    dispose,
+  };
 }
 
 const CAPTURE = { capture: true } as const;

@@ -157,8 +157,6 @@ interface Contact {
   readonly anchor: WheelAnchor | null;
   /** Its end and its compatibility mouse events must not click: it stopped a fling or outlived a session. */
   readonly suppress: boolean;
-  /** Suppressed for being down at a session switch. */
-  readonly outlived: boolean;
 }
 
 interface Sample {
@@ -227,10 +225,16 @@ type Phase =
   // Contacts down that are the browser's, or that a reset left ignored until they lift.
   | { readonly kind: "released" };
 
-// Where a suppressed contact's compatibility mouse events land: open while it is
-// down (`id`), then until `until` after its end; `stage` is how far its press got.
+// A contact's claim on its compatibility mouse events, from its touchstart
+// (`open` while it is down, at its finger) until its click or `until` after its
+// end, at the lift point; `stage` is how far its press got. The events are the
+// terminal's, never reported, when the contact stopped a fling or outlived a
+// reset (`suppress`) or started under an older `generation`.
 interface CompatGuard {
-  readonly id: number | null;
+  readonly id: number;
+  readonly generation: number;
+  readonly suppress: boolean;
+  readonly open: boolean;
   readonly x: number;
   readonly y: number;
   readonly until: number;
@@ -354,34 +358,44 @@ function rekey(d: Draft, update: () => void): void {
   }
 }
 
-// Ends whatever the gesture was doing. A finger still down is ignored until it
-// lifts; after a session switch it is suppressed too, since it was a touch on
-// the old session. A hidden page may never deliver the lifts, so its contacts
-// are forgotten and their guards close at `t`.
+// Ends whatever the gesture was doing, and makes every earlier touch's
+// compatibility events the terminal's (`owned`): they were aimed at what the
+// terminal showed before. A finger still down is ignored until it lifts; after
+// a session switch its end is cancelled too. A hidden page may never deliver
+// the lifts, so its contacts are forgotten and their guards close at `t`.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
   d.generation++;
-  if (kind === "disarm") {
-    for (const c of [...d.contacts.values()]) {
-      suppress(d, c, true);
-    }
-  } else if (kind === "hidden") {
+  if (kind === "hidden") {
     d.contacts = new Map();
     d.guards = d.guards.map((g) =>
-      g.id === null ? g : { ...g, id: null, until: t + COMPAT_MOUSE_MS },
+      g.open ? { ...g, open: false, until: t + COMPAT_MOUSE_MS } : g,
     );
+  } else if (kind === "disarm") {
+    for (const c of [...d.contacts.values()]) {
+      suppress(d, c);
+    }
   }
   d.phase = d.contacts.size === 0 ? IDLE : RELEASED;
 }
 
-function suppress(d: Draft, c: Contact, outlived: boolean): void {
+function suppress(d: Draft, c: Contact): void {
   if (c.suppress) {
     return;
   }
-  d.contacts.set(c.id, { ...c, suppress: true, outlived });
-  d.guards = [...d.guards, { id: c.id, x: c.x, y: c.y, until: Infinity, stage: "none" }];
+  d.contacts.set(c.id, { ...c, suppress: true });
+  d.guards = d.guards.map((g) => (g.open && g.id === c.id ? { ...g, suppress: true } : g));
+}
+
+function owned(d: Pick<GestureState, "generation">, g: CompatGuard): boolean {
+  return g.suppress || g.generation !== d.generation;
+}
+
+function prune(d: Draft, t: number): void {
+  d.guards = d.guards.filter((g) => g.open || t <= g.until);
 }
 
 function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
+  prune(d, e.t);
   // A started touch is new: a contact with its identifier lifted unseen
   // (https://w3c.github.io/touch-events/#dom-touch-identifier).
   for (const p of e.changed) {
@@ -409,8 +423,20 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
       y: p.y,
       anchor: p.anchor,
       suppress: false,
-      outlived: false,
     });
+    d.guards = [
+      ...d.guards.filter((g) => !(g.open && g.id === p.id)),
+      {
+        id: p.id,
+        generation: d.generation,
+        suppress: false,
+        open: true,
+        x: p.x,
+        y: p.y,
+        until: Infinity,
+        stage: "none",
+      },
+    ];
   }
   switch (d.phase.kind) {
     case "idle":
@@ -437,7 +463,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
         for (const p of e.changed) {
           const c = d.contacts.get(p.id);
           if (c !== undefined) {
-            suppress(d, c, false);
+            suppress(d, c);
           }
         }
         admit(d, e.t, e.rowPx);
@@ -448,13 +474,12 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
   }
 }
 
-// A contact missing from a later event lifted unheard. One a session switch
-// suppressed is listened to from the switch on, so it lifted before the switch,
-// on the old session, and the new session owes it no guard.
+// A contact missing from a later event lifted unheard, so its compatibility
+// events may still come: its guard waits the window from now.
 function lostLift(d: Draft, c: Contact, clock: Clock): void {
-  if (c.outlived) {
-    d.guards = d.guards.filter((g) => g.id !== c.id);
-  }
+  d.guards = d.guards.map((g) =>
+    g.open && g.id === c.id ? { ...g, open: false, until: clock.t + COMPAT_MOUSE_MS } : g,
+  );
   onEnd(d, [c], false, false, clock, []);
 }
 
@@ -650,6 +675,7 @@ function onEnd(
   clock: Clock,
   active: readonly TouchPoint[],
 ): void {
+  prune(d, clock.t);
   const gone = new Set<number>();
   for (const p of changed) {
     const c = d.contacts.get(p.id);
@@ -670,12 +696,8 @@ function onEnd(
   const phase = d.phase;
   for (const id of gone) {
     const c = d.contacts.get(id);
-    if (c?.suppress === true) {
-      settleGuard(d, c, ended && cancelable, clock.t);
-    } else if (ended && phase.kind === "pending") {
-      // A tap left as a click brings its own compatibility events, after any
-      // earlier touch's: a guard waiting past it would take this tap's.
-      d.guards = d.guards.filter((g) => g.id !== null);
+    if (c !== undefined) {
+      settleGuard(d, c, ended, cancelable, clock.t);
     }
   }
   switch (phase.kind) {
@@ -707,19 +729,22 @@ function onEnd(
   }
 }
 
-// A cancelled touchend fires no compatibility events (Touch Events,
-// https://w3c.github.io/touch-events/#mouse-events), so its guard goes; any
-// other end leaves the guard at the lift point for the compatibility window.
-function settleGuard(d: Draft, c: Contact, prevented: boolean, t: number): void {
+// A suppressed contact's cancelable end is cancelled. A cancelled touchend,
+// and a touchcancel, fire no compatibility events (Touch Events,
+// https://w3c.github.io/touch-events/#mouse-events), so the guard closes at the
+// lift and answers only for this end; any other end leaves it at the lift
+// point for the compatibility window.
+function settleGuard(d: Draft, c: Contact, ended: boolean, cancelable: boolean, t: number): void {
+  const prevented = c.suppress && ended && cancelable;
   if (prevented && !d.fx.some((f) => f.type === "prevent")) {
     d.fx.push({ type: "prevent" });
   }
-  d.guards = d.guards.flatMap((g) => {
-    if (g.id !== c.id) {
-      return [g];
-    }
-    return prevented ? [] : [{ ...g, id: null, x: c.x, y: c.y, until: t + COMPAT_MOUSE_MS }];
-  });
+  const none = prevented || (!ended && !c.suppress);
+  d.guards = d.guards.map((g) =>
+    g.open && g.id === c.id
+      ? { ...g, open: false, x: c.x, y: c.y, until: none ? t : t + COMPAT_MOUSE_MS }
+      : g,
+  );
 }
 
 // The lift's travel counts and momentum starts where the finger left, but the
@@ -838,24 +863,55 @@ function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
     }
     return;
   }
-  const guards = d.guards.filter((g) => e.t <= g.until);
-  const i = guards.findIndex(
-    (g) =>
-      Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
-      (e.kind !== "up" || g.stage === "down"),
-  );
-  const g = guards[i];
-  if (g === undefined || e.kind === "wheel") {
-    d.guards = guards;
+  prune(d, e.t);
+  if (e.kind === "wheel") {
     return;
   }
-  d.fx.push({ type: "suppress" });
+  // The newest touch at the point owns the event: compatibility events follow
+  // their own touch's end, so an older guard there is one whose events never came.
+  const guards = [...d.guards];
+  const i = guards.findLastIndex(
+    (g) =>
+      (!g.open || owned(d, g)) &&
+      e.t <= g.until &&
+      Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
+      (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down"),
+  );
+  const g = guards[i];
+  if (g === undefined) {
+    return;
+  }
+  if (owned(d, g)) {
+    d.fx.push({ type: "suppress" });
+  }
   if (e.kind === "click") {
     guards.splice(i, 1);
   } else if (e.kind !== "move") {
     guards[i] = { ...g, stage: e.kind };
   }
   d.guards = guards;
+}
+
+/**
+ * Whether a touch is the terminal's, so its host acts on none of it: it
+ * stopped a fling or outlived a reset. `ids` names the contacts of a touch
+ * event; otherwise the newest touch at `x`, `y` answers, as for a pointer event.
+ */
+export function ownsTouch(
+  s: GestureState,
+  q: {
+    readonly t: number;
+    readonly x: number;
+    readonly y: number;
+    readonly ids?: readonly number[];
+  },
+): boolean {
+  const live = s.guards.filter((g) => g.open || q.t <= g.until);
+  const g =
+    q.ids === undefined
+      ? live.findLast((g) => Math.hypot(q.x - g.x, q.y - g.y) <= COMPAT_MOUSE_PX)
+      : live.findLast((g) => q.ids?.includes(g.id) === true);
+  return g !== undefined && owned(s, g);
 }
 
 function onHistory(d: Draft, room: number): void {
@@ -873,15 +929,13 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   const fx = d.fx;
   // An open guard is wherever its finger is, since its lift may go unheard.
   d.guards = d.guards.map((g) => {
-    const c = g.id === null ? undefined : d.contacts.get(g.id);
+    const c = g.open ? d.contacts.get(g.id) : undefined;
     return c === undefined ? g : { ...g, x: c.x, y: c.y };
   });
-  const want = new Set(
-    [
-      ...listenedBy(d.phase),
-      ...[...d.contacts.values()].filter((c) => c.suppress).map((c) => c.id),
-    ].filter((id) => d.contacts.has(id)),
-  );
+  // A contact the terminal owns is heard to its end, wherever its node went,
+  // so its guard moves to the lift point.
+  const ownedIds = d.guards.filter((g) => g.open && owned(d, g)).map((g) => g.id);
+  const want = new Set([...listenedBy(d.phase), ...ownedIds].filter((id) => d.contacts.has(id)));
   // An identifier restarted on another node needs that node's path.
   const moved = (id: number) => prev.contacts.get(id)?.target !== d.contacts.get(id)?.target;
   const kept = new Set([...prev.listened].filter((id) => want.has(id) && !moved(id)));
@@ -1022,11 +1076,9 @@ export function classifyTwoFinger(
   const by = b.y - b0.y;
   const mid = Math.abs((ay + by) / 2);
   const arc = (turn * span0) / 2;
-  // A twist whose arc the midpoint's travel cannot explain is a rotation,
-  // judged before either finger passes the slop so a pivot about a still finger
-  // is never reclaimed as a pan once the pivoting finger moves (finding: the
-  // unclaimed classifier returned "undecided" and a later move claimed a pan).
-  // A claimed pan is judged on the angle alone, since both fingers already moved.
+  // Judged before the slop wait, so a pivot about a still finger is never
+  // reclaimed as a pan once that finger moves. A claimed pan is judged on the
+  // angle alone, since both fingers already moved.
   if (turn > ROTATE_SLOP_RAD && (claimed || arc >= mid)) {
     return "rotation";
   }

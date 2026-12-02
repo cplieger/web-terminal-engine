@@ -934,6 +934,8 @@ describe("construction rollback", () => {
       "pointermove",
       "pointerup",
       "click",
+      "mousedown",
+      "mouseup",
       "touchstart",
       "touchend",
       "touchcancel",
@@ -948,6 +950,8 @@ describe("construction rollback", () => {
       "pointermove",
       "pointerup",
       "click",
+      "mousedown",
+      "mouseup",
       "touchstart",
       "touchend",
       "touchcancel",
@@ -1187,5 +1191,66 @@ describe("a Blob frame resolving after dispose", () => {
 
     expect(onMessage).not.toHaveBeenCalled();
     expect(painted).not.toHaveBeenCalled();
+  });
+});
+
+describe("a touch on the outgoing session, through connection.setSession and forgetSession", () => {
+  function tracked(): { fx: EngineFixture; sends: MockInstance } {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+    return { fx, sends: vi.spyOn(fx.engine.connection, "sendEphemeral") };
+  }
+  function touch(type: "touchstart" | "touchend", el: HTMLElement, cancelable: boolean): void {
+    const r = el.getBoundingClientRect();
+    const t = new Touch({ identifier: 1, target: el, clientX: r.left + 4, clientY: r.bottom - 4 });
+    const down = type === "touchstart" ? [t] : [];
+    el.dispatchEvent(
+      new TouchEvent(type, { bubbles: true, cancelable, touches: down, changedTouches: [t] }),
+    );
+  }
+  // The incoming session's modes, as its modes frame would set them.
+  function incoming(fx: EngineFixture): void {
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+  }
+  function compat(el: HTMLElement): void {
+    for (const type of ["mousedown", "mouseup", "click"]) {
+      el.dispatchEvent(mouseEvent(type, el, { buttons: type === "mousedown" ? 1 : 0 }));
+    }
+  }
+
+  it("a finger down at setSession sends its press and release to neither session", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    fx.engine.connection.setSession("b");
+    incoming(fx);
+    touch("touchend", fx.termWrap, false);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("a tap lifted just before setSession sends its press and release to neither session", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    touch("touchend", fx.termWrap, true);
+    fx.engine.connection.setSession("b");
+    incoming(fx);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("a finger down when the active session is forgotten sends its press and release nowhere", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    fx.engine.connection.forgetSession("a");
+    incoming(fx);
+    touch("touchend", fx.termWrap, false);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
   });
 });

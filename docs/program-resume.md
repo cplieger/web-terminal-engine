@@ -45,7 +45,7 @@ The session keeps one record: the command of the last report it accepted, from a
 
 This depends on what the protocol asks of a program: to remove `OSC7577_TOKEN` from its children's environment and to send `clear` when the user ends it. A child that never got the token cannot report.
 
-`(*Handler).ProgramResume()` returns the record with the `pid` its report named. The second result is `false` when the session holds none.
+`(*Handler).ProgramResume()` returns the record. The second result is `false` when the session holds none.
 
 ## How long a record lasts
 
@@ -57,15 +57,15 @@ No other sequence changes a record, because any displayed text can send one. A h
 
 ## Reading and saving records
 
-`SessionInfo.ProgramResume` carries the session's record in `List` and in the result of `CreateWith`, with the pid its report named. It is never sent to a client. The REST list and the status stream leave it out, because a record is a command line that can hold a secret.
+`SessionInfo.ProgramResume` carries the session's record in `List` and in the result of `CreateWith`. It is never sent to a client. The REST list and the status stream leave it out, because a record is a command line that can hold a secret.
 
 A host that saves the records passes `WithProgramResumeChange(fn)`. The engine calls `fn` after the reports from one read of the terminal store or remove the record, and just after the one-second grace after the first process's exit has passed, so the host can save the change at once instead of on its next poll. `fn` must not block, and it can be called when nothing changed.
 
-`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`, without the pid. A session whose first process exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set of this user whose stored record breaks the `argv` and `cwd` rules above, and drops the records of any other set unread. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
+`CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`. A session whose first process exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set of this user whose stored record breaks the `argv` and `cwd` rules above, and drops the records of any other set unread. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
 
 ## Resuming a record
 
-`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`, when the set was saved under this process's effective user id; otherwise the entries arrive without records. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, with the first process's pid, so a set saved before the program reports again still holds it. The restored record ends like any other: at the first report the session accepts or rejects with a usable `pid`, or one second after the first process exits on its own. A record that breaks the `argv` and `cwd` rules is ignored.
+`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`, when the set was saved under this process's effective user id; otherwise the entries arrive without records. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, so a set saved before the program reports again still holds it. The restored record ends like any other: at the first report the session accepts or rejects with a usable `pid`, or one second after the first process exits on its own. A record that breaks the `argv` and `cwd` rules is ignored.
 
 A host that runs a record owes the protocol these rules:
 

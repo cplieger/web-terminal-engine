@@ -1218,7 +1218,6 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// Captured once: the monitor below needs it after cmd.Wait, where reading
 	// cmd.Process would race the exec package's own bookkeeping.
 	pid := cmd.Process.Pid
-	h.resume.started(pid)
 	h.cfg.logger.Info("terminal: process started",
 		"pid", pid, "command", loggedCommand, "cols", cols, "rows", rows)
 

@@ -71,7 +71,7 @@ func sameSetEntry(a, b SessionSetEntry) bool {
 	ra, rb := a.ProgramResume, b.ProgramResume
 	a.ProgramResume, b.ProgramResume = nil, nil
 	return a == b && (ra == nil) == (rb == nil) &&
-		(ra == nil || slices.Equal(ra.Argv, rb.Argv) && ra.Cwd == rb.Cwd && ra.PID == rb.PID)
+		(ra == nil || slices.Equal(ra.Argv, rb.Argv) && ra.Cwd == rb.Cwd)
 }
 
 func TestCaptureSessionSet(t *testing.T) {

@@ -39,10 +39,6 @@ type ProgramResume struct {
 	Cwd string `json:"cwd,omitempty"`
 	// Argv is the command, one element per argument, the first the program.
 	Argv []string `json:"argv"`
-	// PID is the pid the report named, or for a restored record the
-	// session's first process; 0 for a restored record before its session
-	// starts. The engine does not check that it names a process.
-	PID int `json:"-"`
 }
 
 func (r ProgramResume) clone() ProgramResume {
@@ -121,9 +117,9 @@ func escapedRune(hex string) rune {
 // WithRestoredProgram makes the session start out holding rec, as a session
 // resumed from a saved record does. The record ends like any other: at the
 // first report the session accepts or rejects with a usable pid, or once the
-// grace after the first process exits on its own has passed. rec.PID is
-// ignored. It has no effect without WithProgramResume(true), or when rec
-// breaks the argv and cwd rules (vt.ValidProgramResumeCommand).
+// grace after the first process exits on its own has passed. It has no
+// effect without WithProgramResume(true), or when rec breaks the argv and
+// cwd rules (vt.ValidProgramResumeCommand).
 func WithRestoredProgram(rec ProgramResume) Option {
 	rec = rec.clone()
 	return func(c *handlerConfig) { c.restoredProgram = &rec }
@@ -202,18 +198,6 @@ func (r *resumeRecords) envPair() string {
 		return ""
 	}
 	return programResumeTokenEnv + "=" + r.token
-}
-
-// started gives a restored record the first process's pid.
-func (r *resumeRecords) started(pid int) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.rec != nil && r.rec.PID == 0 {
-		r.rec.PID = pid
-	}
 }
 
 // headExited records that the session's first process exited or never
@@ -330,7 +314,7 @@ func (r *resumeRecords) applyLocked(body string, now time.Time) (reason string, 
 	if !r.liveLocked(now) {
 		return "session process exited", false
 	}
-	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, PID: rep.PID, uid: ownUID()}
+	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, uid: ownUID()}
 	return "", true
 }
 

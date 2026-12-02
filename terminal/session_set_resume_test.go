@@ -50,11 +50,10 @@ func TestCaptureSessionSet_carriesTheRecord(t *testing.T) {
 	if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
 		t.Fatalf("CreateWith: %v", err)
 	}
-	h := handlerOf(t, m, id)
 
 	info := listedInfo(t, m, id)
-	if r := info.ProgramResume; r == nil || !slices.Equal(r.Argv, []string{"prog", "--session", "s-1"}) || r.Cwd != "/srv" || r.PID != headPID(h) {
-		t.Fatalf("SessionInfo.ProgramResume = %+v, want the reported record owned by the first process", r)
+	if r := info.ProgramResume; r == nil || !slices.Equal(r.Argv, []string{"prog", "--session", "s-1"}) || r.Cwd != "/srv" {
+		t.Fatalf("SessionInfo.ProgramResume = %+v, want the reported record", r)
 	}
 	info.ProgramResume.Argv[0] = "changed"
 	if again := listedInfo(t, m, id).ProgramResume; again.Argv[0] != "prog" {
@@ -67,7 +66,7 @@ func TestCaptureSessionSet_carriesTheRecord(t *testing.T) {
 		{Alias: "alias-plain"},
 	}
 	if !slices.EqualFunc(set.Sessions, want, sameSetEntry) {
-		t.Fatalf("Sessions = %+v, want %+v (the record with its PID dropped, no tokens)", set.Sessions, want)
+		t.Fatalf("Sessions = %+v, want %+v (the record, no tokens)", set.Sessions, want)
 	}
 	data, err := json.Marshal(set)
 	if err != nil {
@@ -130,13 +129,8 @@ func TestParseSessionSet_recordRules(t *testing.T) {
 	many := `["prog"` + strings.Repeat(`,"a"`, 256) + `]`
 	t.Run("accepts", func(t *testing.T) {
 		for _, rec := range []string{`{"argv":["prog","-x",""],"cwd":"/w"}`, `{"argv":["/bin/prog"]}`, `null`, `{"argv":["prog"],"pid":7}`} {
-			got, err := ParseSessionSet([]byte(set(rec)))
-			if err != nil {
+			if _, err := ParseSessionSet([]byte(set(rec))); err != nil {
 				t.Errorf("ParseSessionSet(%s) = %v, want nil", rec, err)
-				continue
-			}
-			if r := got.Sessions[0].ProgramResume; r != nil && r.PID != 0 {
-				t.Errorf("a stored pid was read: %+v", r)
 			}
 		}
 	})
@@ -163,7 +157,7 @@ func TestParseSessionSet_recordRules(t *testing.T) {
 // whole records from the end until the set fits, and no more.
 func TestCaptureSessionSet_fitsRecords(t *testing.T) {
 	list := make([]SessionInfo, MaxSessionSetSessions)
-	rec := ProgramResume{Argv: []string{"prog", strings.Repeat("<", 4000)}, PID: 9, uid: ownUID()}
+	rec := ProgramResume{Argv: []string{"prog", strings.Repeat("<", 4000)}, uid: ownUID()}
 	for i := range list {
 		list[i] = SessionInfo{ID: SessionID(fmt.Sprintf("id-%03d", i)), Alias: fmt.Sprintf("alias-%03d", i), ProgramResume: &rec}
 	}
@@ -191,16 +185,11 @@ func TestCaptureSessionSet_fitsRecords(t *testing.T) {
 		if i >= kept && e.ProgramResume != nil {
 			t.Fatalf("entry %d kept a record after entry %d lost one, want records dropped from the end", i, kept)
 		}
-		if e.ProgramResume != nil && e.ProgramResume.PID != 0 {
-			t.Fatalf("entry %d stores pid %d", i, e.ProgramResume.PID)
-		}
 	}
 	if kept == 0 || kept == len(set.Sessions) {
 		t.Fatalf("kept %d of %d records, want some kept and some dropped", kept, len(set.Sessions))
 	}
-	stored := rec
-	stored.PID = 0
-	set.Sessions[kept].ProgramResume = &stored
+	set.Sessions[kept].ProgramResume = &rec
 	if more, _ := json.Marshal(set); len(more) <= MaxSessionSetBytes {
 		t.Errorf("keeping record %d still fits (%d bytes), want only as many dropped as needed", kept, len(more))
 	}
@@ -235,8 +224,8 @@ func TestRestoreSessionSet_resumesTheRecord(t *testing.T) {
 	}
 	for _, info := range []SessionInfo{res.Restored[0].Info, listedInfo(t, m, res.Restored[0].Info.ID)} {
 		r := info.ProgramResume
-		if r == nil || !slices.Equal(r.Argv, stored.Argv) || r.Cwd != stored.Cwd || r.PID != headPID(handlerOf(t, m, info.ID)) {
-			t.Errorf("restored session's record = %+v, want the stored one owned by its first process", r)
+		if r == nil || !slices.Equal(r.Argv, stored.Argv) || r.Cwd != stored.Cwd {
+			t.Errorf("restored session's record = %+v, want the stored one", r)
 		}
 	}
 	if r := listedInfo(t, m, res.Restored[1].Info.ID).ProgramResume; r != nil {

@@ -43,11 +43,11 @@ func ownUID() *int {
 
 // SessionSetEntry is one session of a SessionSet, in display order.
 type SessionSetEntry struct {
-	// ProgramResume is the session's OSC 7577 record at capture, PID zero;
-	// nil when it held none or accepted it under another effective user id
-	// than the capture's. ParseSessionSet checks it against the record
-	// rules, or drops it unread from another user's set; whether to resume
-	// it is the host's call (WithRestoredProgram).
+	// ProgramResume is the session's OSC 7577 record at capture; nil when
+	// it held none or accepted it under another effective user id than the
+	// capture's. ParseSessionSet checks it against the record rules, or
+	// drops it unread from another user's set; whether to resume it is the
+	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
 	Alias         string         `json:"alias"`
 	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
@@ -116,7 +116,6 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		var stored *ProgramResume
 		if rec := info.ProgramResume; storable(rec, own) {
 			copied := rec.clone()
-			copied.PID = 0
 			stored = &copied
 		}
 		var token string

@@ -86,7 +86,7 @@ func headPID(h *Handler) int { return h.cmd.Process.Pid }
 func assertResume(t *testing.T, h *Handler, want ProgramResume) {
 	t.Helper()
 	got, ok := h.ProgramResume()
-	if !ok || !slices.Equal(got.Argv, want.Argv) || got.Cwd != want.Cwd || got.PID != want.PID {
+	if !ok || !slices.Equal(got.Argv, want.Argv) || got.Cwd != want.Cwd {
 		t.Fatalf("ProgramResume() = %+v, %v; want %+v, true", got, ok, want)
 	}
 }
@@ -109,14 +109,14 @@ printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"
 exec sleep 60`
 	h, _ := startResumeSession(t, script)
 	awaitResume(t, h, "accepted", func(r ProgramResume, ok bool) bool { return ok })
-	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
+	assertResume(t, h, ProgramResume{Argv: []string{"prog"}})
 }
 
 func TestProgramResume_records(t *testing.T) {
 	h, _ := startResumeSession(t, "exec sleep 60")
 	tok, pid, now := h.resume.token, headPID(h), time.Now().Unix()
 	h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("/usr/bin/prog", "-s", "a b")+":"+resumeCwd("/srv/w")))
-	want := ProgramResume{Argv: []string{"/usr/bin/prog", "-s", "a b"}, Cwd: "/srv/w", PID: pid}
+	want := ProgramResume{Argv: []string{"/usr/bin/prog", "-s", "a b"}, Cwd: "/srv/w"}
 	assertResume(t, h, want)
 
 	t.Run("a copy", func(t *testing.T) {
@@ -138,11 +138,11 @@ func TestProgramResume_records(t *testing.T) {
 	})
 	t.Run("any pid's command replaces it", func(t *testing.T) {
 		h.handlePTYData(resumeReport(tok, 1, now, resumeArgv("other")))
-		assertResume(t, h, ProgramResume{Argv: []string{"other"}, PID: 1})
+		assertResume(t, h, ProgramResume{Argv: []string{"other"}})
 	})
 	t.Run("a replacement", func(t *testing.T) {
 		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog", "2")))
-		want = ProgramResume{Argv: []string{"prog", "2"}, PID: pid}
+		want = ProgramResume{Argv: []string{"prog", "2"}}
 		assertResume(t, h, want)
 	})
 	t.Run("any pid's rejection removes it", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestProgramResume_records(t *testing.T) {
 	})
 	t.Run("a clear removes it", func(t *testing.T) {
 		h.handlePTYData(resumeReport(tok, pid, now, resumeArgv("prog")))
-		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: pid})
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}})
 		h.handlePTYData(resumeReport(tok, pid, now, "clear=1"))
 		assertNoResume(t, h)
 	})
@@ -313,7 +313,7 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 	t.Run("replaced by any pid's command", func(t *testing.T) {
 		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
 		h.handlePTYData(resumeReport(h.resume.token, 999999, time.Now().Unix(), resumeArgv("other")))
-		assertResume(t, h, ProgramResume{Argv: []string{"other"}, PID: 999999})
+		assertResume(t, h, ProgramResume{Argv: []string{"other"}})
 	})
 	t.Run("ended by any pid's rejection", func(t *testing.T) {
 		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
@@ -327,16 +327,15 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 	})
 	t.Run("kept through reports with no usable owner", func(t *testing.T) {
 		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
-		want := saved
-		want.PID = headPID(h)
+		want, pid := saved, headPID(h)
 		tok, now := h.resume.token, time.Now().Unix()
 		cases := []struct{ name, body string }{
-			{"another token", resumeBody("another-token-of-26-chars0", want.PID, now, "clear=1")},
+			{"another token", resumeBody("another-token-of-26-chars0", pid, now, "clear=1")},
 			{"no pid", signResumeBody(tok, fmt.Sprintf("time=%d:clear=1", now))},
 			{"pid past int32", signResumeBody(tok, fmt.Sprintf("pid=2147483648:time=%d:clear=1", now))},
-			{"repeated pid", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=%d:time=%d:clear=1", want.PID, want.PID, now))},
-			{"malformed pid after the valid one", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=bad!:time=%d:clear=1", want.PID, now))},
-			{"malformed pid before the valid one", signResumeBody(tok, fmt.Sprintf("pid=bad!:pid=%d:time=%d:clear=1", want.PID, now))},
+			{"repeated pid", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=%d:time=%d:clear=1", pid, pid, now))},
+			{"malformed pid after the valid one", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=bad!:time=%d:clear=1", pid, now))},
+			{"malformed pid before the valid one", signResumeBody(tok, fmt.Sprintf("pid=bad!:pid=%d:time=%d:clear=1", pid, now))},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -365,7 +364,7 @@ mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum | cut -c1-64)
 printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"`
 	h, _ := startResumeSession(t, script)
 	awaitExited(t, h)
-	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
+	assertResume(t, h, ProgramResume{Argv: []string{"prog"}})
 	awaitResume(t, h, "dropped after the grace", func(_ ProgramResume, ok bool) bool { return !ok })
 }
 
@@ -415,9 +414,9 @@ func TestProgramResume_closeKeepsTheRecord(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 		time.Sleep(100 * time.Millisecond) // past the shortened grace
-		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}})
 		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), "clear=1"))
-		assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
+		assertResume(t, h, ProgramResume{Argv: []string{"prog"}})
 	})
 	t.Run("first process exited past the grace before the close", func(t *testing.T) {
 		setResumeGrace(t, 50*time.Millisecond)

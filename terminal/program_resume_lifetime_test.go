@@ -121,7 +121,6 @@ func TestProgramResume_lifetime(t *testing.T) {
 			for _, k := range kinds {
 				t.Run(st.name+", "+s.name+", "+k.name, func(t *testing.T) {
 					r := s.build(t)
-					r.started(head)
 					now := st.enter(r)
 					before := recordArgv0(r, now)
 					changed := r.apply([]string{k.body(r.token)}, now, r.open())
@@ -150,18 +149,5 @@ func TestProgramResume_lifetime(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// TestProgramResume_restoredRecordTakesTheFirstPID: a restored record names
-// the session's first process once it starts.
-func TestProgramResume_restoredRecordTakesTheFirstPID(t *testing.T) {
-	r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}, PID: 77})
-	if rec, _ := r.chosen(time.Now()); rec.PID != 0 {
-		t.Errorf("PID before the start = %d, want 0", rec.PID)
-	}
-	r.started(4242)
-	if rec, _ := r.chosen(time.Now()); rec.PID != 4242 {
-		t.Errorf("PID = %d, want the first process's 4242", rec.PID)
 	}
 }

@@ -1254,3 +1254,36 @@ describe("a touch on the outgoing session, through connection.setSession and for
     expect(sends).not.toHaveBeenCalled();
   });
 });
+
+describe("native touch paths on output rows in the composed engine", () => {
+  it("two contacts started in one event on output rows leave no listener on the rows once the page hides", async () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    await nextFrames();
+    const [r0, r1] = [...fx.output.querySelectorAll<HTMLElement>(".term-row")];
+    if (r0 === undefined || r1 === undefined) {
+      throw new Error("the screen rendered fewer than two rows");
+    }
+    const spies = [r0, r1].map((r) => ({
+      on: vi.spyOn(r, "addEventListener"),
+      off: vi.spyOn(r, "removeEventListener"),
+    }));
+    const t0 = new Touch({ identifier: 1, target: r0, clientX: 4, clientY: 4 });
+    const t1 = new Touch({ identifier: 2, target: r1, clientX: 40, clientY: 20 });
+    r0.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [t0, t1], changedTouches: [t0, t1] }),
+    );
+    const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    vis.mockRestore();
+    const touchTypes = (calls: unknown[][]): string[] =>
+      calls.map((c) => String(c[0])).filter((t) => t.startsWith("touch"));
+    for (const { on, off } of spies) {
+      expect(touchTypes(on.mock.calls)).not.toEqual([]);
+      expect(touchTypes(off.mock.calls).toSorted()).toEqual(touchTypes(on.mock.calls).toSorted());
+    }
+  });
+});

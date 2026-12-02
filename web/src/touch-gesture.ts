@@ -99,12 +99,22 @@ export type GestureEvent =
       /** The terminal's contacts still down (TouchEvent.touches), at their current positions. */
       readonly active: readonly TouchPoint[];
     })
-  | { readonly type: "tracking"; readonly mode: TrackingMode }
-  | { readonly type: "known"; readonly known: boolean }
+  /**
+   * What the reports are built for. `mode` is "off" while the modes are
+   * unknown. A new `modes` (tracking mode number, encoding, knownness) ends the
+   * gesture and makes every earlier touch's compatibility events the
+   * terminal's; a new `geometry` (grid and cell size) only ends the gesture.
+   */
+  | {
+      readonly type: "context";
+      readonly mode: TrackingMode;
+      readonly modes: string;
+      readonly geometry: string;
+    }
   /** The terminal now shows another session. */
   | { readonly type: "disarm" }
   | (Clock & { readonly type: "frame" })
-  /** The page was hidden: it delivers no frames and may deliver no lift. */
+  /** The page was hidden or lost input focus: it may deliver no frames and no lift. */
   | { readonly type: "hidden"; readonly t: number }
   | {
       readonly type: "mouse";
@@ -254,13 +264,13 @@ export interface GestureState {
   readonly contacts: ReadonlyMap<number, Contact>;
   readonly listened: ReadonlySet<number>;
   readonly mode: TrackingMode;
-  readonly known: boolean;
+  readonly modes: string;
+  readonly geometry: string;
   readonly guards: readonly CompatGuard[];
   readonly bucket: Bucket;
   /**
-   * Bumped by every reset (session switch, modes change, hidden page). The
-   * adapter applies a step's reports only while the generation is still the
-   * step's, so a callback that reset the machine voids the rest of the step.
+   * Bumped by every reset (session switch, modes change, hidden page): a
+   * touch that started under an older generation is the terminal's.
    */
   readonly generation: number;
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
@@ -274,7 +284,7 @@ export interface GestureStep {
   readonly effects: readonly GestureEffect[];
 }
 
-/** The idle machine: tracking off, modes unknown. */
+/** The idle machine: tracking off, no context yet. */
 export function createGestureState(opts: { readonly history: boolean }): GestureState {
   return {
     history: opts.history,
@@ -282,7 +292,8 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     contacts: new Map(),
     listened: new Set(),
     mode: "off",
-    known: false,
+    modes: "",
+    geometry: "",
     guards: [],
     bucket: { tokens: TOUCH_PAYLOAD_BURST, at: null },
     generation: 0,
@@ -316,15 +327,8 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
     case "cancel":
       onEnd(d, event.changed, event.type === "end", event.cancelable, event, event.active);
       break;
-    case "tracking":
-      rekey(d, () => {
-        d.mode = event.mode;
-      });
-      break;
-    case "known":
-      rekey(d, () => {
-        d.known = event.known;
-      });
+    case "context":
+      onContext(d, event);
       break;
     case "disarm":
       reset(d, "disarm", 0);
@@ -345,16 +349,18 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
   return finish(state, d, event.type === "frame");
 }
 
-// The modes the gesture's reports are built for; any change resets the machine.
-function key(d: Pick<GestureState, "mode" | "known">): TrackingMode {
-  return d.known ? d.mode : "off";
-}
-
-function rekey(d: Draft, update: () => void): void {
-  const before = key(d);
-  update();
-  if (key(d) !== before) {
+// A new grid moves every cell a report names, but a tap's compatibility events
+// are still the tap's: they are reported at the cell they land on.
+function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): void {
+  const modes = e.modes !== d.modes;
+  const geometry = e.geometry !== d.geometry;
+  d.mode = e.mode;
+  d.modes = e.modes;
+  d.geometry = e.geometry;
+  if (modes) {
     reset(d, "rekey", 0);
+  } else if (geometry) {
+    d.phase = d.contacts.size === 0 ? IDLE : RELEASED;
   }
 }
 
@@ -362,11 +368,11 @@ function rekey(d: Draft, update: () => void): void {
 // compatibility events the terminal's (`owned`): they were aimed at what the
 // terminal showed before. A finger still down is ignored until it lifts; after
 // a session switch its end is cancelled too. A hidden page may never deliver
-// the lifts, so its contacts are forgotten and their guards close at `t`.
+// the lifts, so its guards close at `t` and its paths are let go; its contacts
+// stay, ignored, until they lift or a later touch list shows them gone.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
   d.generation++;
   if (kind === "hidden") {
-    d.contacts = new Map();
     d.guards = d.guards.map((g) =>
       g.open ? { ...g, open: false, until: t + COMPAT_MOUSE_MS } : g,
     );
@@ -485,7 +491,7 @@ function lostLift(d: Draft, c: Contact, clock: Clock): void {
 
 function admit(d: Draft, t: number, rowPx: number | null): void {
   const ids = [...d.contacts.keys()];
-  if (key(d) === "off" || ids.length === 0 || ids.length > 2 || (ids.length === 2 && !d.history)) {
+  if (d.mode === "off" || ids.length === 0 || ids.length > 2 || (ids.length === 2 && !d.history)) {
     d.phase = ids.length === 0 ? IDLE : RELEASED;
     return;
   }
@@ -949,7 +955,7 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
       fx.push({ type: "listen", id, target: d.contacts.get(id)?.target ?? null });
     }
   }
-  const cancelling = key(d) !== "off" || [...d.contacts.values()].some((c) => c.suppress);
+  const cancelling = d.mode !== "off" || [...d.contacts.values()].some((c) => c.suppress);
   if (cancelling !== prev.cancelling) {
     fx.push({ type: "cancelling", on: cancelling });
   }

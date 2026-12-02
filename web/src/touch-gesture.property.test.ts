@@ -206,10 +206,15 @@ function expand(cmd: Command): Command[] {
 // the machine only through the next start's touch list, and a compatibility
 // event lands where its finger lifted.
 function* deliver(history: boolean, commands: readonly Command[]): Generator<Applied> {
-  let state = step(createGestureState({ history }), { type: "known", known: true }).state;
-  state = step(state, { type: "tracking", mode: "cells" }).state;
   let mode: TrackingMode = "cells";
   let known = true;
+  const context = (): GestureEvent => ({
+    type: "context",
+    mode: known ? mode : "off",
+    modes: `${mode}:${String(known)}`,
+    geometry: "",
+  });
+  let state = step(createGestureState({ history }), context()).state;
   const fingers = new Map<number, Finger>();
   const lifts = new Map<number, Lift>();
   // Frames requested and no lift unheard since: a fling is running.
@@ -244,9 +249,9 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
     }
   };
   const rekey = (update: () => void) => {
-    const before = key();
+    const before = `${mode}:${String(known)}`;
     update();
-    if (key() !== before) {
+    if (`${mode}:${String(known)}` !== before) {
       for (const f of fingers.values()) {
         f.tainted = true;
       }
@@ -332,13 +337,13 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         rekey(() => {
           mode = cmd.mode;
         });
-        yield* apply({ type: "tracking", mode: cmd.mode });
+        yield* apply(context());
         break;
       case "known":
         rekey(() => {
           known = cmd.known;
         });
-        yield* apply({ type: "known", known: cmd.known });
+        yield* apply(context());
         break;
       case "disarm":
         for (const f of fingers.values()) {

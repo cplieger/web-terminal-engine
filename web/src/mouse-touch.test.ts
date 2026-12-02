@@ -2848,3 +2848,229 @@ describe("a touch's compatibility events belong to the touch, across a session s
     expect(mouse.touchOwned(ev)).toBe(true);
   });
 });
+
+describe("a swipe outlives no change to what its reports describe", () => {
+  // The renderer's grid and cell, which a rotation, zoom or font change moves.
+  function geometrySetup(): {
+    term: HTMLElement;
+    sent: string[];
+    cell: { width: number; height: number };
+    grid: { cols: number; rows: number };
+  } {
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    const cell = { width: 8, height: CELL_H };
+    const grid = { cols: 80, rows: 40 };
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => {
+          sent.push(d);
+          return true;
+        },
+        cellSize: () => ({ ...cell }),
+        gridSize: () => ({ ...grid }),
+        termElement: () => term,
+      }),
+    );
+    return { term, sent, cell, grid };
+  }
+
+  // A fast six-step flick at column 75 (x 596 over 8 px cells), lifted at 1100.
+  function flickAtColumn75(term: HTMLElement): void {
+    start(term, { x: 596, y: 600 }, 1000);
+    for (let k = 1; k <= 6; k++) {
+      move(term, { x: 596, y: 600 - 32 * k }, 1000 + 16 * k);
+    }
+    end(term, { x: 596, y: 600 - 192 }, 1100);
+  }
+
+  it("a change from mode 1002 to 1003 inside the first report of a 20-row move sends no more", () => {
+    track(1002);
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => {
+          sent.push(d);
+          if (sent.length === 1) {
+            track(1003);
+          }
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 600 });
+    move(term, { x: 16, y: 600 - 20 * CELL_H });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a change from mode 1002 to 1003 before the next frame ends the fling", () => {
+    track(1002);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    const atLift = sent.length;
+    track(1003);
+    runFrames(lift + 16, lift + 20 * TAU_MS);
+    expect(sent).toHaveLength(atLift);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a grid that narrows from 80 to 40 columns ends a fling launched at column 75", () => {
+    track();
+    const g = geometrySetup();
+    flickAtColumn75(g.term);
+    frame(1116);
+    const before = g.sent.length;
+    expect(before).toBeGreaterThan(12);
+    expect(new Set(g.sent)).toEqual(new Set([wheel(65, 75, 40)]));
+    g.grid.cols = 40;
+    runFrames(1132, 1100 + 20 * TAU_MS);
+    expect(g.sent).toHaveLength(before);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a row height that doubles mid-drag sends nothing more for that finger", () => {
+    track();
+    const g = geometrySetup();
+    start(g.term, { x: 16, y: 600 }, 1000);
+    move(g.term, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+    expect(g.sent).toHaveLength(2);
+    g.cell.height = 2 * CELL_H;
+    move(g.term, { x: 16, y: 600 - 6 * CELL_H }, 1032);
+    end(g.term, { x: 16, y: 600 - 6 * CELL_H }, 1036);
+    runFrames(1052, 1036 + 20 * TAU_MS);
+    expect(g.sent).toHaveLength(2);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a grid and cell read again unchanged keep the fling going", () => {
+    track();
+    const g = geometrySetup();
+    flickAtColumn75(g.term);
+    frame(1116);
+    const before = g.sent.length;
+    g.grid.cols = 80;
+    g.cell.height = CELL_H;
+    runFrames(1132, 1100 + 20 * TAU_MS);
+    expect(g.sent.length).toBeGreaterThan(before);
+  });
+});
+
+describe("the page hiding or its window losing focus", () => {
+  const hover = `${ESC}[<35;11;3M`;
+  const hoverAt = (term: HTMLElement): void => {
+    term.dispatchEvent(new MouseEvent("mousemove", { clientX: 80, clientY: 40, bubbles: true }));
+  };
+  // Returns the visibility spy, so a test shows the page again without
+  // restoring the clock spy.
+  const hide = (): { mockRestore(): void } => {
+    const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    return vis;
+  };
+
+  it("a hover queued before the page hides is not sent at its frame", () => {
+    track(1003);
+    const { term, sent } = setup();
+    hoverAt(term);
+    hide();
+    frame(5000);
+    expect(sent).toEqual([]);
+  });
+
+  it("a hover delivered before the page hides is sent again in the same cell once it shows", () => {
+    track(1003);
+    const { term, sent } = setup();
+    hoverAt(term);
+    frame(5000);
+    hide().mockRestore();
+    hoverAt(term);
+    frame(5016);
+    expect(sent).toEqual([hover, hover]);
+  });
+
+  it("a fling stops when its window loses focus", () => {
+    track();
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atBlur = sent.length;
+    window.dispatchEvent(new FocusEvent("blur"));
+    runFrames(lift + 32, lift + 20 * TAU_MS);
+    expect(sent).toHaveLength(atBlur);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a fling stops at pagehide", () => {
+    track();
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atHide = sent.length;
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    runFrames(lift + 32, lift + 20 * TAU_MS);
+    expect(sent).toHaveLength(atHide);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a fresh finger beside one held down across a hide is no swipe", () => {
+    track();
+    const { term, sent } = setup();
+    touchEvent("touchstart", term, [{ x: 16, y: 600, id: 1 }], undefined, 1000);
+    hide().mockRestore();
+    const both = (y: number): Pt[] => [
+      { x: 16, y: 600, id: 1 },
+      { x: 200, y, id: 2 },
+    ];
+    touchEvent("touchstart", term, both(600), [{ x: 200, y: 600, id: 2 }], 3000);
+    touchEvent("touchmove", term, both(600 - 3 * CELL_H), undefined, 3016);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("a host callback that switches session inside a report", () => {
+  function reentrant(): { term: HTMLElement; sent: string[] } {
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    let mouse: MouseController | null = null;
+    mouse = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => {
+          sent.push(d);
+          if (sent.length === 1) {
+            mouse?.disarmGesture();
+          }
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+      }),
+    );
+    return { term, sent };
+  }
+
+  it("inside a hover's report, leaves the next session's first hover in that cell reported", () => {
+    track(1003);
+    const { term, sent } = reentrant();
+    const hoverAt = (): void => {
+      term.dispatchEvent(new MouseEvent("mousemove", { clientX: 80, clientY: 40, bubbles: true }));
+    };
+    hoverAt();
+    frame(5000);
+    hoverAt();
+    frame(5016);
+    expect(sent).toEqual([`${ESC}[<35;11;3M`, `${ESC}[<35;11;3M`]);
+  });
+
+  it("inside a press's report, sends the next session no release", () => {
+    track(1000);
+    const { term, sent } = reentrant();
+    physicalClick(term, 16, 200, 1000);
+    expect(sent).toEqual([press(3, 13)]);
+  });
+});

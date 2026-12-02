@@ -338,9 +338,9 @@ function replay(
     }
   };
   const rekey = (update: () => void): void => {
-    const before = tracking() ? mode : "off";
+    const before = `${mode}:${String(known)}`;
     update();
-    if ((tracking() ? mode : "off") !== before) {
+    if (`${mode}:${String(known)}` !== before) {
       for (const f of fingers.values()) {
         f.tainted = true;
       }

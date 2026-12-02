@@ -164,13 +164,15 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
 
   // Classifies a movement the page can see before its event: the order "user
   // moves, the library writes, the event dispatches" must not erase the move.
-  function settle(): void {
+  // False once the follow callback it may run disposed the controller.
+  function settle(): boolean {
     if (scrollEl && classify(scrollEl.scrollTop)) {
       positionOwed = true;
       if (pressHeld) {
         scrolledSincePress = true;
       }
     }
+    return scrollEl !== null;
   }
 
   // Every library write ends here, so the baseline is the post-clamp offset.
@@ -304,6 +306,16 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
     }
   }
 
+  // Ends the press and its quiet window without pinning: a view boundary, or a
+  // page that will not deliver the press's end.
+  function dropHold(): void {
+    touchPath.release();
+    clearQuietTimer();
+    pressHeld = false;
+    momentumPending = false;
+    scrolledSincePress = false;
+  }
+
   function onTouchStart(e: TouchEvent): void {
     if (e.defaultPrevented || !inside(e.target)) {
       return;
@@ -355,6 +367,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   }
 
   function onTouchEnd(e: TouchEvent): void {
+    for (const t of e.changedTouches) {
+      touchPath.unlisten(t.identifier);
+    }
     if (e.touches.length > 0) {
       return;
     }
@@ -392,9 +407,12 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   // arrives must not keep holding the pin until the next touch. Captured, so a
   // page listener that stops the document's event cannot hide it.
   function onVisibilityChange(): void {
-    if (scrollEl?.ownerDocument.visibilityState === "hidden" && (pressHeld || momentumPending)) {
-      touchPath.release();
-      pressHeld = false;
+    if (scrollEl?.ownerDocument.visibilityState !== "hidden") {
+      return;
+    }
+    const held = pressHeld || momentumPending;
+    dropHold();
+    if (held) {
       releaseHold();
     }
   }
@@ -504,10 +522,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   }
 
   function scrollByPage(direction: -1 | 1): void {
-    if (!scrollEl) {
+    if (!scrollEl || !settle()) {
       return;
     }
-    settle();
     intentUnconfirmed = false;
     const top = scrollEl.scrollTop;
     const page = scrollEl.clientHeight;
@@ -520,10 +537,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   }
 
   function scrollBy(deltaPx: number): number {
-    if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0) {
+    if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0 || !settle()) {
       return 0;
     }
-    settle();
     intentUnconfirmed = false;
     const top = scrollEl.scrollTop;
     write(Math.min(bottomOffset(), Math.max(0, top + deltaPx)), false);
@@ -551,10 +567,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
    * correction that lands at the bottom silently re-engage auto-follow.
    */
   function adjustForContentShift(deltaPx: number): void {
-    if (!scrollEl || following || deltaPx === 0) {
+    if (!scrollEl || following || deltaPx === 0 || !settle()) {
       return;
     }
-    settle();
     write(scrollEl.scrollTop + deltaPx, true);
   }
 
@@ -563,12 +578,15 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
    * position cannot express a view holding AT the bottom, which a shrink under
    * a scrolled-up reader produces. A non-finite offset is ignored (the DOM
    * would coerce NaN to 0 and jump to the top); the follow state still applies.
+   * A press held from the previous view holds no pin of this one.
    */
   function restoreView(view: { top: number; following: boolean }): void {
     if (!scrollEl) {
       return;
     }
     settle();
+    dropHold();
+    pinOwed = false;
     if (Number.isFinite(view.top)) {
       write(view.top, true);
     }

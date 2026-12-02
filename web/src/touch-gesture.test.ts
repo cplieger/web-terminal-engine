@@ -43,10 +43,13 @@ function run(state: GestureState, events: readonly GestureEvent[]): GestureState
   return s;
 }
 
+// The modes and geometry every fixture's reports are built for.
+const MODES = "1002 sgr known";
+const GEOMETRY = "8x16:80x40";
+
 function tracking(): GestureState {
   return run(createGestureState({ history: true }), [
-    { type: "known", known: true },
-    { type: "tracking", mode: "cells" },
+    { type: "context", mode: "cells", modes: MODES, geometry: GEOMETRY },
   ]);
 }
 
@@ -86,8 +89,7 @@ const eventTypes: Record<EventType, true> = {
   move: true,
   end: true,
   cancel: true,
-  tracking: true,
-  known: true,
+  context: true,
   disarm: true,
   frame: true,
   hidden: true,
@@ -205,10 +207,11 @@ type Variant =
   | "end uncancelable"
   | "cancel"
   | "tracking off"
-  | "tracking cells"
+  | "context unchanged"
   | "tracking pixels"
-  | "known true"
-  | "known false"
+  | "tracking 1003"
+  | "unknown"
+  | "geometry"
   | "disarm"
   | "frame"
   | "hidden"
@@ -256,11 +259,22 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
     changed: contactsOf(f.state),
     active: [],
   }),
-  "tracking off": () => ({ type: "tracking", mode: "off" }),
-  "tracking cells": () => ({ type: "tracking", mode: "cells" }),
-  "tracking pixels": () => ({ type: "tracking", mode: "pixels" }),
-  "known true": () => ({ type: "known", known: true }),
-  "known false": () => ({ type: "known", known: false }),
+  "tracking off": () => ({ type: "context", mode: "off", modes: "0", geometry: GEOMETRY }),
+  "context unchanged": () => ({ type: "context", mode: "cells", modes: MODES, geometry: GEOMETRY }),
+  "tracking pixels": () => ({
+    type: "context",
+    mode: "pixels",
+    modes: "1002 pixels known",
+    geometry: GEOMETRY,
+  }),
+  "tracking 1003": () => ({
+    type: "context",
+    mode: "cells",
+    modes: "1003 sgr known",
+    geometry: GEOMETRY,
+  }),
+  unknown: () => ({ type: "context", mode: "off", modes: "1002 sgr unknown", geometry: GEOMETRY }),
+  geometry: () => ({ type: "context", mode: "cells", modes: MODES, geometry: "8x32:40x40" }),
   disarm: () => ({ type: "disarm" }),
   frame: (f) => ({ type: "frame", ...at(f.t + 16) }),
   hidden: (f) => ({ type: "hidden", t: f.t + 16 }),
@@ -300,29 +314,34 @@ const noTouches: Variant[] = [
   "end uncancelable",
   "cancel",
 ];
-const steady: Variant[] = [
-  "tracking cells",
-  "known true",
-  "frame",
-  "history room 0",
-  "history room 40",
-];
+const steady: Variant[] = ["context unchanged", "frame", "history room 0", "history room 40"];
 
 const table: Record<FixtureName, Rows> = {
   idle: {
     start: "pending: listen 4",
     "tracking off": "idle: cancelling false",
-    "known false": "idle: cancelling false",
-    quiet: [...noTouches, ...steady, "tracking pixels", "disarm", "hidden", ...allMouse],
+    unknown: "idle: cancelling false",
+    quiet: [
+      "tracking 1003",
+      "geometry",
+      ...noTouches,
+      ...steady,
+      "tracking pixels",
+      "disarm",
+      "hidden",
+      ...allMouse,
+    ],
   },
   guarded: {
     start: "pending: listen 4",
     "tracking off": "idle: cancelling false",
-    "known false": "idle: cancelling false",
+    unknown: "idle: cancelling false",
     "mouse down touch": "idle: suppress",
     "mouse move touch": "idle: suppress",
     "mouse click touch": "idle: suppress",
     quiet: [
+      "tracking 1003",
+      "geometry",
       ...noTouches,
       ...steady,
       "tracking pixels",
@@ -342,9 +361,11 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 1",
     "tracking off": "released: cancelling false",
     "tracking pixels": "released:",
-    "known false": "released: cancelling false",
+    unknown: "released: cancelling false",
     disarm: "released:",
-    hidden: "idle: unlisten 1",
+    hidden: "released: unlisten 1",
+    "tracking 1003": "released:",
+    geometry: "released: unlisten 1",
     quiet: [...steady, ...allMouse],
   },
   "pending two": {
@@ -356,9 +377,11 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 1, unlisten 2",
     "tracking off": "released: cancelling false",
     "tracking pixels": "released:",
-    "known false": "released: cancelling false",
+    unknown: "released: cancelling false",
     disarm: "released:",
-    hidden: "idle: unlisten 1, unlisten 2",
+    hidden: "released: unlisten 1, unlisten 2",
+    "tracking 1003": "released:",
+    geometry: "released: unlisten 1, unlisten 2",
     quiet: ["rest", ...steady, ...allMouse],
   },
   "wheel-drag": {
@@ -371,9 +394,11 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 1",
     "tracking off": "released: cancelling false",
     "tracking pixels": "released:",
-    "known false": "released: cancelling false",
+    unknown: "released: cancelling false",
     disarm: "released:",
-    hidden: "idle: unlisten 1",
+    hidden: "released: unlisten 1",
+    "tracking 1003": "released:",
+    geometry: "released: unlisten 1",
     quiet: [...steady, ...allMouse],
   },
   "history-pan": {
@@ -386,9 +411,11 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 1, unlisten 2",
     "tracking off": "released: cancelling false",
     "tracking pixels": "released:",
-    "known false": "released: cancelling false",
+    unknown: "released: cancelling false",
     disarm: "released:",
-    hidden: "idle: unlisten 1, unlisten 2",
+    hidden: "released: unlisten 1, unlisten 2",
+    "tracking 1003": "released:",
+    geometry: "released: unlisten 1, unlisten 2",
     quiet: [...steady, ...allMouse],
   },
   "history-pan after the first lift": {
@@ -401,26 +428,29 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 2",
     "tracking off": "released: cancelling false",
     "tracking pixels": "released:",
-    "known false": "released: cancelling false",
+    unknown: "released: cancelling false",
     disarm: "released:",
-    hidden: "idle: unlisten 2",
+    hidden: "released: unlisten 2",
+    "tracking 1003": "released:",
+    geometry: "released: unlisten 2",
     quiet: [...steady, ...allMouse],
   },
   "wheel fling": {
     start: "pending: listen 4, frames false",
     "tracking off": "idle: cancelling false, frames false",
     "tracking pixels": "idle: frames false",
-    "known false": "idle: cancelling false, frames false",
+    unknown: "idle: cancelling false, frames false",
     disarm: "idle: frames false",
     // 812.5 px to coast; 16 ms in, 39.0 px of it: two rows.
     frame: "fling: wheel 65x2, frames true",
     hidden: "idle: frames false",
     "mouse down physical": "idle: frames false",
     "mouse wheel physical": "idle: frames false",
+    "tracking 1003": "idle: frames false",
+    geometry: "idle: frames false",
     quiet: [
       ...noTouches,
-      "tracking cells",
-      "known true",
+      "context unchanged",
       "history room 0",
       "history room 40",
       ...allMouse.filter((m) => m !== "mouse down physical" && m !== "mouse wheel physical"),
@@ -430,17 +460,18 @@ const table: Record<FixtureName, Rows> = {
     start: "pending: listen 4, frames false",
     "tracking off": "idle: cancelling false, frames false",
     "tracking pixels": "idle: frames false",
-    "known false": "idle: cancelling false, frames false",
+    unknown: "idle: cancelling false, frames false",
     disarm: "idle: frames false",
     frame: "fling: history 39, frames true",
     hidden: "idle: frames false",
     "mouse down physical": "idle: frames false",
     "mouse wheel physical": "idle: frames false",
     "history room 0": "idle: frames false",
+    "tracking 1003": "idle: frames false",
+    geometry: "idle: frames false",
     quiet: [
       ...noTouches,
-      "tracking cells",
-      "known true",
+      "context unchanged",
       "history room 40",
       ...allMouse.filter((m) => m !== "mouse down physical" && m !== "mouse wheel physical"),
     ],
@@ -456,12 +487,14 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 3",
     "tracking off": "released:",
     "tracking pixels": "released:",
-    "known false": "released:",
+    unknown: "released:",
     disarm: "released:",
-    hidden: "idle: unlisten 3",
+    hidden: "released: unlisten 3",
     "mouse down touch": "pending: suppress",
     "mouse move touch": "pending: suppress",
     "mouse click touch": "pending: suppress",
+    "tracking 1003": "released:",
+    geometry: "released:",
     quiet: [...steady, ...allMouse.filter((m) => !/(down|move|click) touch/.test(m))],
   },
   released: {
@@ -471,24 +504,27 @@ const table: Record<FixtureName, Rows> = {
     // A finger down across a mode change is the terminal's, heard to its lift.
     "tracking off": "released: listen 1, cancelling false",
     "tracking pixels": "released: listen 1",
-    "known false": "released: listen 1, cancelling false",
+    unknown: "released: listen 1, cancelling false",
     disarm: "released: listen 1",
-    hidden: "idle:",
-    quiet: ["start", "move", "move uncancelable", "rest", ...steady, ...allMouse],
+    hidden: "released:",
+    "tracking 1003": "released: listen 1",
+    quiet: ["geometry", "start", "move", "move uncancelable", "rest", ...steady, ...allMouse],
   },
   disarmed: {
     end: "idle: prevent, unlisten 1",
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
-    hidden: "idle: unlisten 1",
+    hidden: "released: unlisten 1",
     quiet: [
+      "tracking 1003",
+      "geometry",
       "start",
       "move",
       "move uncancelable",
       "rest",
       "tracking off",
       "tracking pixels",
-      "known false",
+      "unknown",
       "disarm",
       ...steady,
       ...allMouse,
@@ -737,5 +773,49 @@ describe("a one-finger swipe at exactly 45 degrees stays the browser's", () => {
     const r = step(s, move(16, [point(A, 116, 183)]));
     expect(r.state.phase.kind).toBe("wheel-drag");
     expect(r.effects.some((e) => e.type === "wheel")).toBe(true);
+  });
+});
+
+describe("a change to what the gesture's reports describe", () => {
+  const context = (modes: string, geometry: string): GestureEvent => ({
+    type: "context",
+    mode: "cells",
+    modes,
+    geometry,
+  });
+  const tapped = (): GestureState =>
+    run(tracking(), [start(0, point(C, 50, 50)), end(10, [point(C, 50, 50)])]);
+  const down: GestureEvent = { type: "mouse", t: 20, kind: "down", source: "touch", x: 50, y: 50 };
+
+  it("a new tracking mode number ends a wheel fling", () => {
+    const r = step(fixtures["wheel fling"]().state, context("1003 sgr known", GEOMETRY));
+    expect(r.state.phase.kind).toBe("idle");
+    expect(r.effects).toContainEqual({ type: "frames", on: false });
+  });
+
+  it("a new tracking mode number makes a lifted tap's compatibility events the terminal's", () => {
+    const s = run(tapped(), [context("1003 sgr known", GEOMETRY)]);
+    expect(step(s, down).effects).toEqual([{ type: "suppress" }]);
+  });
+
+  it("a new grid ends a drag, and the finger still down sends nothing until it lifts", () => {
+    const s = run(fixtures["wheel-drag"]().state, [context(MODES, "8x16:40x24")]);
+    expect(s.phase.kind).toBe("released");
+    const r = step(s, move(32, [point(A, 100, 100)]));
+    expect(r.effects.filter((e) => e.type === "wheel")).toEqual([]);
+  });
+
+  it("a new grid leaves a lifted tap's compatibility events to be reported", () => {
+    const s = run(tapped(), [context(MODES, "8x16:40x24")]);
+    expect(step(s, down).effects).toEqual([]);
+  });
+
+  it("a hidden page keeps a finger still down as no gesture beside a fresh one", () => {
+    const s = run(fixtures["pending one"]().state, [{ type: "hidden", t: 16 }]);
+    const r = step(s, {
+      ...start(3000, point(D, 60, 300)),
+      active: [{ id: A, x: 100, y: 200, target: null }, point(D, 60, 300)],
+    });
+    expect(r.state.phase.kind).toBe("released");
   });
 });

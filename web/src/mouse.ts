@@ -243,10 +243,16 @@ export function createMouseController(
   // A press or release as the capture listener classified it, so a child that
   // stops it on its way up still leaves the sequence's click told apart.
   let seenButton: { readonly e: Event; readonly claimed: boolean } | null = null;
-  // The last delivered-motion key's modes, so any change of them is a boundary.
-  let motionModes = "";
+  // What every report is built for: the modes and the grid, read again before
+  // each event and each payload. `epoch` is bumped by every change of them and
+  // every reset (session switch, hidden page, lost focus); a write made after a
+  // host callback returns holds only under the epoch it started in.
+  let contextModes = "";
+  let contextGeometry = "";
+  let epoch = 0;
   const termEl = opts.termElement();
   const doc = termEl.ownerDocument;
+  const win = doc.defaultView;
   // An event's timeStamp counts from its own document's time origin, and a
   // frame's from this realm's (https://dom.spec.whatwg.org/#dom-event-timestamp):
   // a terminal in an iframe needs its events moved onto the frames' clock.
@@ -310,10 +316,46 @@ export function createMouseController(
 
   function flushMotion(): void {
     motionFrame = null;
+    syncContext();
     const p = pendingMotion;
     pendingMotion = null;
-    if (p !== null && p.key === motionKey() && send(p.seq)) {
+    const at = epoch;
+    if (p !== null && p.key === motionKey() && send(p.seq) && epoch === at) {
       lastMotion = p.key + p.seq;
+    }
+  }
+
+  // Forgets every report queued or remembered for the context it was built in.
+  function invalidate(): void {
+    epoch++;
+    cancelPendingMotion();
+    lastMotion = "";
+  }
+
+  function geometryKey(): string {
+    const h = handler;
+    if (h === null) {
+      return "";
+    }
+    const cell = h.cellSize();
+    const grid = h.gridSize?.();
+    const g = grid === undefined ? "" : `${String(grid.cols)}x${String(grid.rows)}`;
+    return `${String(cell.width)}x${String(cell.height)}:${g}`;
+  }
+
+  // Compares the context with the one the last report was built for, and on
+  // any change invalidates and tells the gesture before anything else runs.
+  function syncContext(): void {
+    const now = `${motionKey()}${String(modes.isKnown())}`;
+    const geometry = geometryKey();
+    if (now === contextModes && geometry === contextGeometry) {
+      return;
+    }
+    contextModes = now;
+    contextGeometry = geometry;
+    invalidate();
+    if (touch) {
+      dispatch({ type: "context", mode: trackingMode(), modes: now, geometry });
     }
   }
 
@@ -335,6 +377,8 @@ export function createMouseController(
     attachedEl.removeEventListener("touchend", onTouchEnd, CAPTURE);
     attachedEl.removeEventListener("touchcancel", onTouchEnd, CAPTURE);
     doc.removeEventListener("visibilitychange", onVisibility);
+    win?.removeEventListener("pagehide", onLeave);
+    win?.removeEventListener("blur", onLeave);
     if (gesture.cancelling) {
       setCancelling(false);
     }
@@ -343,22 +387,12 @@ export function createMouseController(
     attachedEl = null;
   }
 
-  // A mode change reaches the gesture at once, so a frame left pending never
-  // reports a swipe to modes it was not built for. A hover queued or delivered
-  // under other modes is forgotten: its bytes, or its dedup, describe them.
   function onModes(): void {
-    const now = `${motionKey()}${String(modes.isKnown())}`;
-    if (now !== motionModes) {
-      motionModes = now;
-      cancelPendingMotion();
-      lastMotion = "";
-    }
-    dispatch({ type: "tracking", mode: trackingMode() });
-    dispatch({ type: "known", known: modes.isKnown() });
+    syncContext();
   }
 
   function trackingMode(): TrackingMode {
-    if (!trackingActive()) {
+    if (!trackingActive() || !modes.isKnown()) {
       return "off";
     }
     return modes.isMousePixels() ? "pixels" : "cells";
@@ -390,8 +424,7 @@ export function createMouseController(
   // and sessions multiplex over one controller, so a release surviving the
   // switch would reach a session that never saw the press.
   function disarmGesture(): void {
-    cancelPendingMotion();
-    lastMotion = "";
+    invalidate();
     clearGesture();
     dispatch({ type: "disarm" });
   }
@@ -598,7 +631,8 @@ export function createMouseController(
     }
     cancelPendingMotion();
     const code = buttonCode(domButtonToXterm(e.button), false, e.shiftKey, e.altKey, e.ctrlKey);
-    if (send(encodeSGR(code, pos.col, pos.row, false))) {
+    const at = epoch;
+    if (send(encodeSGR(code, pos.col, pos.row, false)) && epoch === at) {
       // Only a DELIVERED press starts a gesture, so onMouseUp cannot report a
       // release for a press the application never saw.
       pressed.set(e.button, pos);
@@ -655,6 +689,7 @@ export function createMouseController(
 
   function onMouseMove(e: MouseEvent): void {
     lastButtons = e.buttons;
+    syncContext();
     if (touchMouse(e, "move") || trackingOff() || !handler || !modes.isKnown()) {
       return;
     }
@@ -722,15 +757,19 @@ export function createMouseController(
   // handled, which the prevent and suppress effects act on. True when a
   // suppress effect claimed `e`. Listener and frame effects go first, so a
   // report callback that re-enters (a disarm, a mode change, dispose) finds
-  // them applied; each report then runs only while the step's generation holds.
+  // them applied; each report then runs only while the step's epoch holds.
   function dispatch(event: GestureEvent, e?: Event): boolean {
     if (disposed) {
       return false;
     }
+    syncContext();
     const r = step(gesture, event);
     gesture = r.state;
-    const generation = r.state.generation;
-    const live = () => !disposed && gesture.generation === generation;
+    const at = epoch;
+    const live = (): boolean => {
+      syncContext();
+      return !disposed && epoch === at;
+    };
     let suppressed = false;
     for (const fx of r.effects) {
       switch (fx.type) {
@@ -866,10 +905,19 @@ export function createMouseController(
 
   // A hidden page delivers no frames and may deliver no lift: the first frame
   // after it returns would send a whole fling at once, or one launched unseen.
+  // A window that lost focus to another window or a frame takes the input with it.
   function onVisibility(e: Event): void {
     if (doc.visibilityState === "hidden") {
-      dispatch({ type: "hidden", t: e.timeStamp + skew });
+      onLeave(e);
     }
+  }
+
+  function onLeave(e: Event): void {
+    if (e.type === "blur" && e.target !== win) {
+      return;
+    }
+    invalidate();
+    dispatch({ type: "hidden", t: e.timeStamp + skew });
   }
 
   function touchPoint(t: Touch): TouchPoint {
@@ -986,6 +1034,8 @@ export function createMouseController(
       termEl.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
       termEl.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
       doc.addEventListener("visibilitychange", onVisibility);
+      win?.addEventListener("pagehide", onLeave);
+      win?.addEventListener("blur", onLeave);
       unsubscribeModes = modes.subscribe(onModes);
       onModes();
     }

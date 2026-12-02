@@ -1788,3 +1788,119 @@ describe("moves a page asks the controller for", () => {
     expect(reports).toBe(1);
   });
 });
+
+describe("a host that disposes the controller from its follow callback", () => {
+  let s: LiveScroller | undefined;
+  afterEach(() => {
+    s?.el.remove();
+    s = undefined;
+  });
+
+  // Following at the bottom, then moved by the user to `top` with no scroll
+  // event yet, so the call's own settle reports the follow change.
+  function armed(top: number, holdFirst: boolean): HistoryScrollController {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    let armed = false;
+    const ctl: HistoryScrollController = registerForDispose(
+      createScrollController({
+        scrollEl: live.el,
+        onUserScrollChange: () => {
+          if (armed) {
+            ctl.dispose();
+          }
+        },
+      }),
+    );
+    live.userScrollTo(5400);
+    live.fire();
+    if (holdFirst) {
+      live.userScrollTo(2000);
+      live.fire();
+    }
+    live.userScrollTo(top);
+    armed = true;
+    return ctl;
+  }
+
+  it("in scrollBy's settle, gets no error and no room", () => {
+    const ctl = armed(5000, false);
+    expect(ctl.scrollBy(-100)).toBe(0);
+  });
+
+  it("in scrollByPage's settle, gets no error", () => {
+    const ctl = armed(5000, false);
+    expect(() => {
+      ctl.scrollByPage(-1);
+    }).not.toThrow();
+  });
+
+  it("in adjustForContentShift's settle, gets no error", () => {
+    const ctl = armed(5400, true);
+    expect(() => {
+      ctl.adjustForContentShift(10);
+    }).not.toThrow();
+  });
+});
+
+describe("each native touch path lasts until its own contact ends", () => {
+  let s: LiveScroller | undefined;
+  afterEach(() => {
+    s?.el.remove();
+    s = undefined;
+    vi.restoreAllMocks();
+  });
+
+  function twoRows(): { live: LiveScroller; a: HTMLElement; b: HTMLElement; ta: Touch; tb: Touch } {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    scroll = registerForDispose(createScrollController({ scrollEl: live.el }));
+    live.userScrollTo(5400);
+    live.fire();
+    const a = document.createElement("span");
+    const b = document.createElement("span");
+    live.child.append(a, b);
+    const ta = new Touch({ identifier: 1, target: a, clientX: 10, clientY: 100 });
+    const tb = new Touch({ identifier: 2, target: b, clientX: 60, clientY: 100 });
+    return { live, a, b, ta, tb };
+  }
+  const touchTypes = (spy: { mock: { calls: unknown[][] } }): unknown[] =>
+    spy.mock.calls.map((c) => c[0]).filter((t) => String(t).startsWith("touch"));
+
+  it("two contacts started in one event on rows the renderer removed are let go when the page hides", () => {
+    const { live, a, b, ta, tb } = twoRows();
+    const offA = vi.spyOn(a, "removeEventListener");
+    const offB = vi.spyOn(b, "removeEventListener");
+    a.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [ta, tb], changedTouches: [ta, tb] }),
+    );
+    live.child.replaceChildren();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    visibilitychange();
+    expect(touchTypes(offA)).toEqual(["touchmove", "touchend", "touchcancel"]);
+    expect(touchTypes(offB)).toEqual(["touchmove", "touchend", "touchcancel"]);
+  });
+
+  it("a lifted contact lets go of its row while the other finger stays down", () => {
+    const { a, b, ta, tb } = twoRows();
+    const offA = vi.spyOn(a, "removeEventListener");
+    const offB = vi.spyOn(b, "removeEventListener");
+    a.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [ta, tb], changedTouches: [ta, tb] }),
+    );
+    a.dispatchEvent(
+      new TouchEvent("touchend", { bubbles: true, touches: [tb], changedTouches: [ta] }),
+    );
+    expect(touchTypes(offA)).toEqual(["touchmove", "touchend", "touchcancel"]);
+    expect(touchTypes(offB)).toEqual([]);
+  });
+
+  it("a press held across a view restore defers no pin of the restored view", () => {
+    const { live } = twoRows();
+    touch("touchstart", live.child, 100);
+    scroll.restoreView({ top: 5400, following: true });
+    live.grow(17);
+    scroll.stickToBottom();
+    expect(live.el.scrollTop).toBe(5417);
+  });
+});

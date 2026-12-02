@@ -269,6 +269,66 @@ describe("connection: ephemeral input is best-effort and uncounted", () => {
   });
 });
 
+describe("connection: a send that must never become typed input", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("is refused, queueing and counting nothing, where the server declared no best-effort input", () => {
+    const sock = openSession(0);
+    const release = conn.holdInput();
+
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(false);
+
+    release();
+    expect(inputSent(sock)).toEqual([]);
+    expect(conn.pendingInputBytes()).toBe(0);
+    const next = reconnectAcking(0, 0);
+    expect(resumeSentBytes(next)).toBe(0);
+    expect(inputSent(next)).toEqual([]);
+  });
+
+  it("goes out as the best-effort control where the server declared it, even while input is held", () => {
+    const sock = openSession(ACK_FLAG_EPHEMERAL_INPUT);
+    const release = conn.holdInput();
+
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(true);
+
+    expect(controlsOfType(sock, "ephemeralInput")).toEqual([
+      { type: "ephemeralInput", data: REPORT },
+    ]);
+    release();
+    expect(inputSent(sock)).toEqual([]);
+  });
+
+  it("is refused while the socket is down", () => {
+    openSession(ACK_FLAG_EPHEMERAL_INPUT);
+    conn.disconnect();
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(false);
+  });
+});
+
 describe("connection: who reports focus", () => {
   beforeEach(() => {
     sockets.length = 0;

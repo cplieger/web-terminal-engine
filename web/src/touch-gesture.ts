@@ -32,11 +32,18 @@ const SPAN_SLOP_PX = 2 * TOUCH_SLOP_PX;
 // https://github.com/mapbox/mapbox-gestures-android/blob/master/library/src/main/java/com/mapbox/android/gestures/Constants.java
 const ROTATE_SLOP_RAD = (15.3 * Math.PI) / 180;
 // Wheel payloads a touch scroll may send: half the server's ephemeral input
-// bucket (terminal/ephemeral_input.go: 500 payloads a second, burst 240), so
-// presses, releases and per-frame motion keep the other half. Steps over it
-// stay owed and drain on later frames.
+// bucket (terminal/ephemeral_input.go: 500 payloads a second, burst 240),
+// leaving the other half to the rest of the mouse input; the server reserves
+// none of it for a release. Steps over it stay owed and drain on later frames.
 const TOUCH_PAYLOADS_PER_MS = 0.25;
 const TOUCH_PAYLOAD_BURST = 120;
+// The most a swipe may owe. 4096 rows hold a fling at the launch cap over 1 px
+// rows (8 px/ms * 325 ms = 2600) beside the drag before it, and drain within
+// 17 s at one report a payload; 64 runs are a reversal every frame for a
+// second. Past either, the finger's further travel is the browser's and the
+// fling stops coasting, while the rows already owed still go out in order.
+const MAX_OWED_ROWS = 4096;
+const MAX_OWED_RUNS = 64;
 
 /** What the program's mouse tracking asks for: nothing, cell reports, or pixel reports. */
 export type TrackingMode = "off" | "cells" | "pixels";
@@ -72,6 +79,12 @@ interface Clock {
   readonly t: number;
   readonly now: number;
   readonly batch: boolean;
+}
+
+/** Wheel steps of one direction: button 64 scrolls up, 65 down. */
+export interface WheelRun {
+  readonly button: 64 | 65;
+  readonly count: number;
 }
 
 /** A machine input. */
@@ -126,7 +139,18 @@ export type GestureEvent =
       readonly y: number;
     }
   /** The answer to the last `history` effect: the pixels the history can still move that way. */
-  | { readonly type: "history"; readonly room: number };
+  | { readonly type: "history"; readonly room: number }
+  /**
+   * Wheel steps a `wheel` effect charged for but did not send, because the
+   * batch sender changed while they went out, and the payloads charged for
+   * them. They are owed again, ahead of the rows owed after them.
+   */
+  | {
+      readonly type: "unsent";
+      readonly anchor: WheelAnchor;
+      readonly runs: readonly WheelRun[];
+      readonly payloads: number;
+    };
 
 /** A machine output, applied in order. */
 export type GestureEffect =
@@ -174,10 +198,19 @@ interface Sample {
   readonly travel: number;
 }
 
-interface Run {
-  readonly button: 64 | 65;
-  readonly count: number;
+type Run = WheelRun;
+
+// Rows counted but not yet sent, oldest first from `runs[head]`, of which
+// `sent` rows already went; `rows` is what is left in all. A reversal appends
+// a run and never nets.
+interface Owed {
+  readonly runs: readonly Run[];
+  readonly head: number;
+  readonly sent: number;
+  readonly rows: number;
 }
+
+const NOTHING_OWED: Owed = { runs: [], head: 0, sent: 0, rows: 0 };
 
 // One swipe's report state, shared by the drag and the fling that follows it.
 interface WheelScroll {
@@ -187,8 +220,7 @@ interface WheelScroll {
   readonly travel: number;
   // Signed travel not yet counted as a whole row.
   readonly remainder: number;
-  // Rows counted but not yet sent, in order; a reversal appends and never nets.
-  readonly owed: readonly Run[];
+  readonly owed: Owed;
 }
 
 type Phase =
@@ -206,6 +238,8 @@ type Phase =
       readonly id: number;
       readonly scroll: WheelScroll;
       readonly samples: readonly Sample[];
+      // Past the owed-row bound: its moves are the browser's, its owed rows still go.
+      readonly full: boolean;
     }
   | {
       readonly kind: "history-pan";
@@ -344,6 +378,9 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       break;
     case "history":
       onHistory(d, event.room);
+      break;
+    case "unsent":
+      onUnsent(d, event);
       break;
   }
   return finish(state, d, event.type === "frame");
@@ -527,11 +564,16 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
       }
       break;
     case "wheel-drag":
+      if (phase.full) {
+        break;
+      }
       if (!e.cancelable) {
         d.phase = RELEASED;
       } else {
-        d.fx.push({ type: "prevent" });
-        dragTo(d, phase, e);
+        const mark = d.fx.length;
+        if (dragTo(d, phase, e)) {
+          d.fx.splice(mark, 0, { type: "prevent" });
+        }
       }
       break;
     case "history-pan":
@@ -580,28 +622,41 @@ function movePendingOne(d: Draft, p: PendingPhase, clock: Clock): void {
     d.phase = RELEASED;
     return;
   }
-  d.claimed = true;
-  d.fx.push({ type: "prevent" });
   const drag: DragPhase = {
     kind: "wheel-drag",
     id: c.id,
-    scroll: { anchor: c.anchor, rowPx: p.rowPx, travel: 0, remainder: 0, owed: [] },
+    scroll: { anchor: c.anchor, rowPx: p.rowPx, travel: 0, remainder: 0, owed: NOTHING_OWED },
     samples: [{ t: p.t0, travel: 0 }],
+    full: false,
   };
-  dragTo(d, drag, clock);
-}
-
-function dragTo(d: Draft, drag: DragPhase, clock: Clock): void {
-  const c = contact(d, drag.id);
-  if (c === undefined) {
+  const mark = d.fx.length;
+  if (!dragTo(d, drag, clock)) {
+    d.phase = RELEASED;
     return;
   }
+  d.claimed = true;
+  d.fx.splice(mark, 0, { type: "prevent" });
+}
+
+// False, with the drag `full` and nothing counted, when the move would owe
+// past the bound.
+function dragTo(d: Draft, drag: DragPhase, clock: Clock): boolean {
+  const c = contact(d, drag.id);
+  if (c === undefined) {
+    return true;
+  }
   const travel = c.y0 - c.y;
+  const next = scrollTo(drag.scroll, travel, false);
+  if (next.full) {
+    d.phase = { ...drag, full: true, scroll: drain(d, drag.scroll, clock) };
+    return false;
+  }
   d.phase = {
     ...drag,
     samples: sampled(drag.samples, clock.t, travel),
-    scroll: drain(d, scrollTo(drag.scroll, travel), clock),
+    scroll: drain(d, next.scroll, clock),
   };
+  return true;
 }
 
 function movePendingTwo(d: Draft, p: PendingPhase, clock: Clock): void {
@@ -714,7 +769,11 @@ function onEnd(
       break;
     case "wheel-drag":
       if (gone.has(phase.id)) {
-        d.phase = ended ? liftDrag(d, phase, clock) : IDLE;
+        if (phase.full) {
+          d.phase = draining(phase.scroll);
+        } else {
+          d.phase = ended ? liftDrag(d, phase, clock) : IDLE;
+        }
       }
       break;
     case "history-pan":
@@ -758,9 +817,13 @@ function settleGuard(d: Draft, c: Contact, ended: boolean, cancelable: boolean, 
 function liftDrag(d: Draft, drag: DragPhase, clock: Clock): Phase {
   const c = contact(d, drag.id);
   const travel = c === undefined ? drag.scroll.travel : c.y0 - c.y;
-  const scroll = drain(d, scrollTo(drag.scroll, travel), clock);
+  const next = scrollTo(drag.scroll, travel, false);
+  if (next.full) {
+    return draining(drain(d, drag.scroll, clock));
+  }
+  const scroll = drain(d, next.scroll, clock);
   const v = launchVelocity(drag.samples, clock.t, travel);
-  if (v === 0 && scroll.owed.length === 0) {
+  if (v === 0 && scroll.owed.rows === 0) {
     return IDLE;
   }
   return {
@@ -850,9 +913,14 @@ function onFrame(d: Draft, clock: Clock): void {
   const coast = phase.distance * (1 - Math.exp(-Math.max(0, clock.t - phase.lift) / FLING_TAU_MS));
   const left = Math.abs(phase.distance - coast);
   if (phase.scroll !== null) {
-    const scroll = drain(d, scrollTo(phase.scroll, phase.from + coast), clock);
-    d.phase =
-      left < phase.scroll.rowPx / 2 && scroll.owed.length === 0 ? IDLE : { ...phase, scroll };
+    const next = scrollTo(phase.scroll, phase.from + coast, true);
+    const scroll = drain(d, next.scroll, clock);
+    if (next.full) {
+      d.phase = draining(scroll);
+    } else {
+      d.phase =
+        left < phase.scroll.rowPx / 2 && scroll.owed.rows === 0 ? IDLE : { ...phase, scroll };
+    }
     return;
   }
   const whole = Math.trunc(phase.from + coast - phase.applied);
@@ -920,6 +988,31 @@ export function ownsTouch(
   return g !== undefined && owned(s, g);
 }
 
+// The refund is exact: the reducer charged these payloads and none went out.
+// Rows of a swipe that has since ended stay unsent.
+function onUnsent(d: Draft, e: Extract<GestureEvent, { type: "unsent" }>): void {
+  d.bucket = { ...d.bucket, tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads) };
+  const phase = d.phase;
+  if (phase.kind === "wheel-drag") {
+    d.phase = { ...phase, scroll: { ...phase.scroll, owed: oweFirst(phase.scroll.owed, e.runs) } };
+  } else if (phase.kind === "fling" && phase.scroll !== null) {
+    d.phase = { ...phase, scroll: { ...phase.scroll, owed: oweFirst(phase.scroll.owed, e.runs) } };
+  } else if (phase.kind === "idle") {
+    const owed = oweFirst(NOTHING_OWED, e.runs);
+    if (owed.rows > 0) {
+      d.phase = draining({ anchor: e.anchor, rowPx: 1, travel: 0, remainder: 0, owed });
+    }
+  }
+}
+
+// A fling that only sends the rows still owed, coasting nowhere.
+function draining(scroll: WheelScroll): Phase {
+  if (scroll.owed.rows === 0) {
+    return IDLE;
+  }
+  return { kind: "fling", scroll, from: scroll.travel, applied: 0, distance: 0, lift: 0 };
+}
+
 function onHistory(d: Draft, room: number): void {
   const stuck = !(room >= 1);
   if (d.phase.kind === "history-pan") {
@@ -955,12 +1048,17 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
       fx.push({ type: "listen", id, target: d.contacts.get(id)?.target ?? null });
     }
   }
-  const cancelling = d.mode !== "off" || [...d.contacts.values()].some((c) => c.suppress);
+  // An owned contact's moves are heard too, so its guard follows it to a lift
+  // the controller may never hear.
+  const cancelling =
+    d.mode !== "off" ||
+    [...d.contacts.values()].some((c) => c.suppress) ||
+    ownedIds.some((id) => d.contacts.has(id));
   if (cancelling !== prev.cancelling) {
     fx.push({ type: "cancelling", on: cancelling });
   }
   const frames =
-    d.phase.kind === "fling" || (d.phase.kind === "wheel-drag" && d.phase.scroll.owed.length > 0);
+    d.phase.kind === "fling" || (d.phase.kind === "wheel-drag" && d.phase.scroll.owed.rows > 0);
   if (frames ? !prev.frames || frameTick : prev.frames) {
     fx.push({ type: "frames", on: frames });
   }
@@ -986,26 +1084,71 @@ function contact(d: Draft, id: number | undefined): Contact | undefined {
   return id === undefined ? undefined : d.contacts.get(id);
 }
 
+// The runs still owed, oldest first.
+function liveRuns(o: Owed): Run[] {
+  const runs = o.runs.slice(o.head);
+  const first = runs[0];
+  if (first !== undefined && o.sent > 0) {
+    runs[0] = { ...first, count: first.count - o.sent };
+  }
+  return runs;
+}
+
+function owedOf(runs: readonly Run[]): Owed {
+  const merged: Run[] = [];
+  for (const r of runs) {
+    const last = merged.at(-1);
+    if (r.count <= 0) {
+      continue;
+    }
+    if (last?.button === r.button) {
+      merged[merged.length - 1] = { button: r.button, count: last.count + r.count };
+    } else {
+      merged.push(r);
+    }
+  }
+  const rows = merged.reduce((n, r) => n + r.count, 0);
+  return rows === 0 ? NOTHING_OWED : { runs: merged, head: 0, sent: 0, rows };
+}
+
+function oweFirst(o: Owed, runs: readonly Run[]): Owed {
+  return owedOf([...runs, ...liveRuns(o)]);
+}
+
 // Moves the swipe to `travel` and queues each whole row of the signed
-// remainder, so a jitter across a row boundary owes nothing.
-function scrollTo(s: WheelScroll, travel: number): WheelScroll {
+// remainder, so a jitter across a row boundary owes nothing. `full` when that
+// would owe past the bound: with `clamp` the rows up to the bound are queued
+// and the travel past it is dropped, otherwise the swipe is left as it was.
+function scrollTo(
+  s: WheelScroll,
+  travel: number,
+  clamp: boolean,
+): { readonly scroll: WheelScroll; readonly full: boolean } {
   const remainder = s.remainder + travel - s.travel;
   const steps = Math.trunc(remainder / s.rowPx);
   if (steps === 0 || !Number.isSafeInteger(steps)) {
-    return { ...s, travel, remainder };
+    return { scroll: { ...s, travel, remainder }, full: false };
   }
   const button: Run["button"] = steps > 0 ? 65 : 64;
-  const last = s.owed.at(-1);
-  const owed =
-    last?.button === button
-      ? [...s.owed.slice(0, -1), { button, count: last.count + Math.abs(steps) }]
-      : [...s.owed, { button, count: Math.abs(steps) }];
-  return { ...s, travel, remainder: remainder - steps * s.rowPx, owed };
+  const runs = liveRuns(s.owed);
+  const opens = runs.at(-1)?.button !== button;
+  const room = MAX_OWED_ROWS - s.owed.rows;
+  const count = Math.abs(steps);
+  if ((opens && runs.length >= MAX_OWED_RUNS) || (count > room && (!clamp || room === 0))) {
+    return { scroll: s, full: true };
+  }
+  const taken = Math.min(count, room);
+  const owed = owedOf([...runs, { button, count: taken }]);
+  return {
+    scroll: { ...s, travel, remainder: remainder - steps * s.rowPx, owed },
+    full: taken < count,
+  };
 }
 
 // Sends the owed runs, in order, as far as the payload allowance admits at `now`.
 function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
-  if (s.owed.length === 0) {
+  const o = s.owed;
+  if (o.rows === 0) {
     return s;
   }
   const b = d.bucket;
@@ -1015,13 +1158,15 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
       ? TOUCH_PAYLOAD_BURST
       : Math.min(TOUCH_PAYLOAD_BURST, b.tokens + (now - b.at) * TOUCH_PAYLOADS_PER_MS);
   const per = clock.batch ? Math.max(1, s.anchor.perPayload) : 1;
-  const owed = [...s.owed];
-  for (let run = owed[0]; run !== undefined; run = owed[0]) {
-    const count = Math.min(run.count, Math.floor(tokens) * per);
+  let { head, sent, rows } = o;
+  for (let run = o.runs[head]; run !== undefined; run = o.runs[head]) {
+    const due = run.count - sent;
+    const count = Math.min(due, Math.floor(tokens) * per);
     if (count === 0) {
       break;
     }
     tokens -= Math.ceil(count / per);
+    rows -= count;
     d.fx.push({
       type: "wheel",
       button: run.button,
@@ -1030,14 +1175,15 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
       count,
       batch: clock.batch,
     });
-    if (count < run.count) {
-      owed[0] = { ...run, count: run.count - count };
+    if (count < due) {
+      sent += count;
       break;
     }
-    owed.shift();
+    head++;
+    sent = 0;
   }
   d.bucket = { tokens, at: now };
-  return { ...s, owed };
+  return { ...s, owed: rows === 0 ? NOTHING_OWED : { runs: o.runs, head, sent, rows } };
 }
 
 // Hands the history the whole pixels of `travel` not yet applied.

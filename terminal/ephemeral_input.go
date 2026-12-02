@@ -11,10 +11,11 @@ const (
 	// ephemeralBurst/ephemeralRefill bound this UNCOUNTED write path, which the
 	// reliable path's outbox and ack ledger do not reach, at 500 payloads a
 	// second (32 KB/s at maxEphemeralInputBytes). The web client holds a touch
-	// scroll's wheel runs to half of it, 250 a second after a burst of 120, and
-	// sends steps past that on later frames, so a press, release or motion
-	// report beside the fastest swipe always finds a token. Lowering these
-	// lowers that client cap too (web/src/touch-gesture.ts).
+	// scroll's wheel runs to half of it (web/src/touch-gesture.ts, which a change
+	// here changes too). No token is reserved for any payload: a client sending
+	// more than the other half beside a swipe, such as a fast physical wheel during
+	// a held drag, can find the bucket empty, and a refused release then leaves
+	// its button down in the program.
 	ephemeralBurst  = 240.0
 	ephemeralRefill = 2 * time.Millisecond
 )

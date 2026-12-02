@@ -136,6 +136,8 @@ function resumeAckFrame(
     committed?: number;
     oldestIndex?: number;
     paging?: boolean;
+    /** The server's capability bits beside paging (ackFlags bit3 is `ephemeralInput`). */
+    flags?: number;
   } = {},
 ): ArrayBuffer {
   const buf = new ArrayBuffer(35);
@@ -146,7 +148,7 @@ function resumeAckFrame(
   v.setBigUint64(17, BigInt(opts.committed ?? 0), true);
   v.setBigUint64(25, BigInt(opts.oldestIndex ?? 0), true);
   v.setUint8(33, WIRE_PROTOCOL_VERSION);
-  v.setUint8(34, opts.paging === true ? 2 : 0);
+  v.setUint8(34, (opts.paging === true ? 2 : 0) | (opts.flags ?? 0));
   return buf;
 }
 
@@ -1252,6 +1254,88 @@ describe("a touch on the outgoing session, through connection.setSession and for
     touch("touchend", fx.termWrap, false);
     compat(fx.termWrap);
     expect(sends).not.toHaveBeenCalled();
+  });
+});
+
+const ACK_FLAG_EPHEMERAL_INPUT = 8;
+
+describe("a touch swipe's wheel reports in the composed engine", () => {
+  const decoder = new TextDecoder();
+  const wheelReport = new RegExp(`${"\x1b"}\\[<6[45];`);
+  function tracked(ack: Parameters<typeof resumeAckFrame>[0]): {
+    fx: EngineFixture;
+    sock: MockWS;
+  } {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "200px";
+    const sock = openSession(fx, "a", ack);
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1002, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+    return { fx, sock };
+  }
+  // Four rows of upward travel in four cancelable moves, then the lift.
+  function swipe(fx: EngineFixture): void {
+    const el = fx.termWrap;
+    const r = el.getBoundingClientRect();
+    const row = fx.engine.renderer.cellSize().height;
+    const at = (y: number): Touch =>
+      new Touch({ identifier: 1, target: el, clientX: r.left + 4, clientY: y });
+    const y0 = r.bottom - 4;
+    const fire = (type: string, t: Touch, down: boolean): void => {
+      el.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: down ? [t] : [],
+          changedTouches: [t],
+        }),
+      );
+    };
+    fire("touchstart", at(y0), true);
+    for (let k = 1; k <= 4; k++) {
+      fire("touchmove", at(y0 - k * row), true);
+    }
+    fire("touchend", at(y0 - 4 * row), false);
+  }
+  const typedWheel = (sock: MockWS): string[] =>
+    inputFrames(sock)
+      .map((b) => decoder.decode(b))
+      .filter((d) => wheelReport.test(d));
+  const controlWheel = (sock: MockWS): unknown[] =>
+    controlsOfType(sock, "ephemeralInput").filter((c) => wheelReport.test(String(c["data"])));
+
+  it("go out as best-effort controls where the server takes them", () => {
+    const { fx, sock } = tracked({ flags: ACK_FLAG_EPHEMERAL_INPUT });
+    swipe(fx);
+    expect(controlWheel(sock)).not.toEqual([]);
+    expect(typedWheel(sock)).toEqual([]);
+  });
+
+  it("are never typed input where the server takes no best-effort input", () => {
+    const { fx, sock } = tracked({});
+    swipe(fx);
+    expect(typedWheel(sock)).toEqual([]);
+  });
+
+  it("are not replayed to the session after a reconnect", () => {
+    const { fx } = tracked({});
+    swipe(fx);
+    fx.engine.connection.reconnectNow();
+    const next = latest();
+    next.fireOpen();
+    next.fireMessage(resumeAckFrame());
+    expect(typedWheel(next)).toEqual([]);
+  });
+
+  it("held with the input, reach no program that stopped tracking before the release", () => {
+    const { fx, sock } = tracked({});
+    const release = fx.engine.connection.holdInput();
+    swipe(fx);
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES });
+    release();
+    expect(typedWheel(sock)).toEqual([]);
   });
 });
 

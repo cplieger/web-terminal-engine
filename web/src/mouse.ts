@@ -18,6 +18,7 @@ import {
   type TouchPoint,
   type TrackingMode,
   type WheelAnchor,
+  type WheelRun,
 } from "./touch-gesture.js";
 import { createContactPaths, isNode } from "./touch-path.js";
 
@@ -86,8 +87,9 @@ export interface MouseInputHandler {
   sendReport: (data: string) => boolean;
   /**
    * Sends a run of identical wheel reports, at most 64 bytes, as one payload,
-   * under `sendReport`'s contract. Omitted, a touch scroll calls `sendReport`
-   * once per report.
+   * under `sendReport`'s contract. A touch scroll generates these, so they must
+   * never become typed input: wire it to `connection.sendEphemeralOnly`.
+   * Omitted, a touch scroll calls `sendReport` once per report.
    */
   sendReportBatch?: (data: string) => boolean;
   /** Returns the current cell pixel size for hit-testing pointer coordinates. */
@@ -799,12 +801,21 @@ export function createMouseController(
           break;
       }
     }
+    const sender = handler?.sendReportBatch;
+    let anchor: WheelAnchor | null = null;
+    const runs: WheelRun[] = [];
+    let payloads = 0;
     for (const fx of r.effects) {
       if (!live()) {
         break;
       }
       if (fx.type === "wheel") {
-        sendWheel(fx, live);
+        const left: Unsent | null = anchor === null ? sendWheel(fx, live, sender) : wholeWheel(fx);
+        if (left !== null) {
+          anchor ??= left.anchor;
+          runs.push({ button: fx.button, count: left.count });
+          payloads += left.payloads;
+        }
       } else if (fx.type === "history") {
         const room = scrollHistory?.(fx.deltaPx) ?? 0;
         if (live()) {
@@ -812,33 +823,67 @@ export function createMouseController(
         }
       }
     }
+    if (anchor !== null && live()) {
+      dispatch({ type: "unsent", anchor, runs, payloads });
+    }
     return suppressed;
   }
 
-  // A refused report still counts: a wheel report is best-effort and a retry
-  // would scroll a repainted screen.
-  function sendWheel(fx: Extract<GestureEffect, { type: "wheel" }>, live: () => boolean): void {
+  interface Unsent {
+    anchor: WheelAnchor;
+    count: number;
+    payloads: number;
+  }
+
+  // Sends a wheel effect under the batch sender the step was metered for. A
+  // refused report still counts: a wheel report is best-effort and a retry
+  // would scroll a repainted screen. A changed sender stops it: the reports
+  // left, and the payloads the step charged for them, go back to be metered
+  // against the sender there is now.
+  function sendWheel(
+    fx: Extract<GestureEffect, { type: "wheel" }>,
+    live: () => boolean,
+    sender: MouseInputHandler["sendReportBatch"],
+  ): Unsent | null {
     if (!modes.isKnown()) {
-      return;
+      return null;
     }
     cancelPendingMotion();
     const report = encodeSGR(fx.button, fx.col, fx.row, false);
-    const per = reportsPerPayload(report);
+    const per = fx.batch ? Math.max(1, reportsPerPayload(report)) : 1;
     let left = fx.count;
     while (left > 0 && live()) {
       const h = handler;
       if (h === null) {
-        return;
+        return null;
       }
-      if (fx.batch && h.sendReportBatch !== undefined) {
+      if (h.sendReportBatch !== sender) {
+        return { ...unsentAt(fx, per), count: left, payloads: Math.ceil(left / per) };
+      }
+      if (fx.batch && sender !== undefined) {
         const n = Math.min(per, left);
-        h.sendReportBatch(report.repeat(n));
+        sender(report.repeat(n));
         left -= n;
       } else {
         h.sendReport(report);
         left--;
       }
     }
+    return null;
+  }
+
+  // A wheel effect after one a sender change stopped: none of it went out.
+  function wholeWheel(fx: Extract<GestureEffect, { type: "wheel" }>): Unsent {
+    const report = encodeSGR(fx.button, fx.col, fx.row, false);
+    const per = fx.batch ? Math.max(1, reportsPerPayload(report)) : 1;
+    return { ...unsentAt(fx, per), count: fx.count, payloads: Math.ceil(fx.count / per) };
+  }
+
+  function unsentAt(
+    fx: Extract<GestureEffect, { type: "wheel" }>,
+    per: number,
+  ): { anchor: WheelAnchor } {
+    return { anchor: { col: fx.col, row: fx.row, perPayload: per } };
   }
 
   // The cell a swipe from `t` reports at, and how many of its reports one

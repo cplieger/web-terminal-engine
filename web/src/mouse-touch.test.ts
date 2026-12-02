@@ -904,6 +904,19 @@ describe("tracking turning off mid-touch", () => {
     touchEvent("touchend", span, [], [{ x: 16, y: 200 }]);
     expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend", "touchcancel"]);
   });
+
+  it("a finger down across it, moved past the slop and lifted unheard, gets no click where it lifted", () => {
+    track();
+    const { term } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    modes.applySnapshot(POWER_ON_MODES);
+    const m = touchEvent("touchmove", term, [{ x: 16, y: 183 }], undefined, 1016);
+    expect(m.defaultPrevented).toBe(false);
+    for (const type of ["mousedown", "mouseup"] as const) {
+      mouseAt(type, term, 16, 183, 1100);
+    }
+    expect(mouseAt("click", term, 16, 183, 1101).defaultPrevented).toBe(true);
+  });
 });
 
 // TouchEvent.touches lists every touch on the surface
@@ -2317,6 +2330,85 @@ describe("the payload allowance runs on the clock of dispatch", () => {
       ...Array<string>(80).fill(wheel(64, 3, 1001)),
     ]);
     expect(frames.size).toBe(0);
+  });
+});
+
+describe("a batch sender that changes inside a step", () => {
+  it("removing itself in its first call sends no more payloads than the allowance, then every row it owed", () => {
+    track();
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    const log: { now: number; payloads: number }[] = [];
+    let payloads = 0;
+    const note = (): void => {
+      payloads++;
+      log.push({ now, payloads });
+    };
+    const opts: MouseInputHandler & { modes: typeof modes } = {
+      modes,
+      sendReport: (d) => {
+        note();
+        return sent.push(d) > 0;
+      },
+      sendReportBatch: (d) => {
+        note();
+        sent.push(...splitReports(d));
+        delete opts.sendReportBatch;
+        return true;
+      },
+      cellSize: () => ({ width: 8, height: 1 }),
+      termElement: () => term,
+    };
+    registerForDispose(createMouseController(opts));
+    start(term, { x: 16, y: 2000 }, 1000);
+    // 480 rows due: 120 four-report payloads were charged for them.
+    move(term, { x: 16, y: 1520 }, 1016);
+    expect(payloads).toBeLessThanOrEqual(120);
+    runFrames(1032, 1032 + 16 * 200);
+    expect(sent).toEqual(Array<string>(480).fill(wheel(65, 3, 2001)));
+    expect(log.every(({ now: n, payloads: p }) => p <= 120 + 0.25 * (n - 1016))).toBe(true);
+  });
+});
+
+describe("a swipe that owes more rows than the server can take", () => {
+  it("alternating 200 px moves ten times a second leave the later moves to the browser and send what was taken, in order", () => {
+    track();
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => sent.push(d) > 0,
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 1000 }, 1000);
+    const prevented: boolean[] = [];
+    for (let k = 1; k <= 100; k++) {
+      const t = 1000 + 100 * k;
+      runFrames(t - 84, t - 4);
+      prevented.push(move(term, { x: 16, y: k % 2 === 1 ? 800 : 1000 }, t).defaultPrevented);
+    }
+    expect(prevented[0]).toBe(true);
+    expect(prevented.at(-1)).toBe(false);
+    end(term, { x: 16, y: 1000 }, 11_004);
+    runFrames(11_020, 11_020 + 16 * 2000);
+    expect(frames.size).toBe(0);
+    const runs: { report: string; n: number }[] = [];
+    for (const r of sent) {
+      const last = runs.at(-1);
+      if (last?.report === r) {
+        last.n++;
+      } else {
+        runs.push({ report: r, n: 1 });
+      }
+    }
+    expect(runs.length).toBeGreaterThan(2);
+    runs.forEach((r, i) => {
+      expect(r.report).toBe(wheel(i % 2 === 0 ? 65 : 64, 3, 1001));
+    });
+    expect(runs.slice(0, -1).every((r) => r.n === 200)).toBe(true);
   });
 });
 

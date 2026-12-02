@@ -508,6 +508,13 @@ export interface Connection {
    */
   sendEphemeral(text: string): boolean;
   /**
+   * `sendEphemeral` without the fallback: false, sending and queueing nothing,
+   * unless the server declared `ephemeralInput`. For generated input, such as
+   * a touch scroll's wheel runs, that must never reach the program as typed
+   * input or be replayed after a reconnect.
+   */
+  sendEphemeralOnly(text: string): boolean;
+  /**
    * Report whether the terminal widget is focused. Reconciled, not replayed: a
    * repeat sends nothing, a report with no live socket is dropped, a reconnect
    * re-asserts the current value, and a server that did not declare
@@ -922,6 +929,14 @@ export function createConnection(opts: ConnectionOptions): Connection {
 
   // Refusing on a closing socket is what xterm.js's AttachAddon and ttyd both do.
   function sendEphemeral(text: string): boolean {
+    return sendEphemeralVia(text, true);
+  }
+
+  function sendEphemeralOnly(text: string): boolean {
+    return sendEphemeralVia(text, false);
+  }
+
+  function sendEphemeralVia(text: string, fallback: boolean): boolean {
     // Before the socket's first size the server's grid is not this client's,
     // so a report's coordinates mean nothing there.
     if (
@@ -936,7 +951,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
       // RELIABLE input rather than nothing: an unrecognized text control is
       // dropped post-latch, and total silence is a worse failure than a stale
       // report (a click before a disconnect is retransmitted after the resume).
-      return sendBinary(ephemeralEncoder.encode(text));
+      return fallback && sendBinary(ephemeralEncoder.encode(text));
     }
     connState.sock.send(textControl({ type: "ephemeralInput", data: text }));
     return true;
@@ -1879,6 +1894,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
     pendingInputBytes,
     holdInput,
     sendEphemeral,
+    sendEphemeralOnly,
     setClientFocus,
     sendResize,
     lastAnnouncedSize,

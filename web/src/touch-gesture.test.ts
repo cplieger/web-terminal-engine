@@ -95,6 +95,7 @@ const eventTypes: Record<EventType, true> = {
   hidden: true,
   mouse: true,
   history: true,
+  unsent: true,
 };
 const mouseKinds: Record<MouseEvent_["kind"], true> = {
   down: true,
@@ -217,7 +218,8 @@ type Variant =
   | "hidden"
   | MouseVariant
   | "history room 0"
-  | "history room 40";
+  | "history room 40"
+  | "unsent";
 
 const mouseVariants = Object.fromEntries(
   (Object.keys(mouseKinds) as MouseEvent_["kind"][]).flatMap((kind) =>
@@ -281,6 +283,13 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
   ...mouseVariants,
   "history room 0": () => ({ type: "history", room: 0 }),
   "history room 40": () => ({ type: "history", room: 40 }),
+  // Two rows a batch sender's removal left unsent, refunding the one payload charged for them.
+  unsent: () => ({
+    type: "unsent",
+    anchor: { col: 3, row: 13, perPayload: 4 },
+    runs: [{ button: 65, count: 2 }],
+    payloads: 1,
+  }),
 };
 
 function describeEffect(e: GestureEffect): string {
@@ -315,12 +324,14 @@ const noTouches: Variant[] = [
   "cancel",
 ];
 const steady: Variant[] = ["context unchanged", "frame", "history room 0", "history room 40"];
+const unsentQuiet: Variant[] = ["unsent"];
 
 const table: Record<FixtureName, Rows> = {
   idle: {
     start: "pending: listen 4",
     "tracking off": "idle: cancelling false",
     unknown: "idle: cancelling false",
+    unsent: "fling: frames true",
     quiet: [
       "tracking 1003",
       "geometry",
@@ -339,6 +350,7 @@ const table: Record<FixtureName, Rows> = {
     "mouse down touch": "idle: suppress",
     "mouse move touch": "idle: suppress",
     "mouse click touch": "idle: suppress",
+    unsent: "fling: frames true",
     quiet: [
       "tracking 1003",
       "geometry",
@@ -359,14 +371,14 @@ const table: Record<FixtureName, Rows> = {
     end: "idle: unlisten 1",
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
-    "tracking off": "released: cancelling false",
+    "tracking off": "released:",
     "tracking pixels": "released:",
-    unknown: "released: cancelling false",
+    unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
-    quiet: [...steady, ...allMouse],
+    quiet: [...unsentQuiet, ...steady, ...allMouse],
   },
   "pending two": {
     start: "released: unlisten 1, unlisten 2",
@@ -375,14 +387,14 @@ const table: Record<FixtureName, Rows> = {
     end: "idle: unlisten 1, unlisten 2",
     "end uncancelable": "idle: unlisten 1, unlisten 2",
     cancel: "idle: unlisten 1, unlisten 2",
-    "tracking off": "released: cancelling false",
+    "tracking off": "released:",
     "tracking pixels": "released:",
-    unknown: "released: cancelling false",
+    unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
-    quiet: ["rest", ...steady, ...allMouse],
+    quiet: [...unsentQuiet, "rest", ...steady, ...allMouse],
   },
   "wheel-drag": {
     start: "released: unlisten 1",
@@ -392,13 +404,14 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 1, frames true",
     "end uncancelable": "fling: unlisten 1, frames true",
     cancel: "idle: unlisten 1",
-    "tracking off": "released: cancelling false",
+    "tracking off": "released:",
     "tracking pixels": "released:",
-    unknown: "released: cancelling false",
+    unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
+    unsent: "wheel-drag: frames true",
     quiet: [...steady, ...allMouse],
   },
   "history-pan": {
@@ -409,14 +422,14 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 1, unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 1, unlisten 2, frames true",
     cancel: "idle: unlisten 1, unlisten 2",
-    "tracking off": "released: cancelling false",
+    "tracking off": "released:",
     "tracking pixels": "released:",
-    unknown: "released: cancelling false",
+    unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
-    quiet: [...steady, ...allMouse],
+    quiet: [...unsentQuiet, ...steady, ...allMouse],
   },
   "history-pan after the first lift": {
     start: "released: unlisten 2",
@@ -426,14 +439,14 @@ const table: Record<FixtureName, Rows> = {
     end: "fling: unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 2, frames true",
     cancel: "idle: unlisten 2",
-    "tracking off": "released: cancelling false",
+    "tracking off": "released:",
     "tracking pixels": "released:",
-    unknown: "released: cancelling false",
+    unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 2",
-    quiet: [...steady, ...allMouse],
+    quiet: [...unsentQuiet, ...steady, ...allMouse],
   },
   "wheel fling": {
     start: "pending: listen 4, frames false",
@@ -449,6 +462,7 @@ const table: Record<FixtureName, Rows> = {
     "tracking 1003": "idle: frames false",
     geometry: "idle: frames false",
     quiet: [
+      ...unsentQuiet,
       ...noTouches,
       "context unchanged",
       "history room 0",
@@ -470,6 +484,7 @@ const table: Record<FixtureName, Rows> = {
     "tracking 1003": "idle: frames false",
     geometry: "idle: frames false",
     quiet: [
+      ...unsentQuiet,
       ...noTouches,
       "context unchanged",
       "history room 40",
@@ -495,20 +510,34 @@ const table: Record<FixtureName, Rows> = {
     "mouse click touch": "pending: suppress",
     "tracking 1003": "released:",
     geometry: "released:",
-    quiet: [...steady, ...allMouse.filter((m) => !/(down|move|click) touch/.test(m))],
+    quiet: [
+      ...unsentQuiet,
+      ...steady,
+      ...allMouse.filter((m) => !/(down|move|click) touch/.test(m)),
+    ],
   },
   released: {
     end: "idle:",
     "end uncancelable": "idle:",
     cancel: "idle:",
-    // A finger down across a mode change is the terminal's, heard to its lift.
-    "tracking off": "released: listen 1, cancelling false",
+    // A finger down across a mode change is the terminal's, heard to its lift
+    // and its moves followed, tracking or not.
+    "tracking off": "released: listen 1",
     "tracking pixels": "released: listen 1",
-    unknown: "released: listen 1, cancelling false",
+    unknown: "released: listen 1",
     disarm: "released: listen 1",
     hidden: "released:",
     "tracking 1003": "released: listen 1",
-    quiet: ["geometry", "start", "move", "move uncancelable", "rest", ...steady, ...allMouse],
+    quiet: [
+      ...unsentQuiet,
+      "geometry",
+      "start",
+      "move",
+      "move uncancelable",
+      "rest",
+      ...steady,
+      ...allMouse,
+    ],
   },
   disarmed: {
     end: "idle: prevent, unlisten 1",
@@ -516,6 +545,7 @@ const table: Record<FixtureName, Rows> = {
     cancel: "idle: unlisten 1",
     hidden: "released: unlisten 1",
     quiet: [
+      ...unsentQuiet,
       "tracking 1003",
       "geometry",
       "start",
@@ -817,5 +847,161 @@ describe("a change to what the gesture's reports describe", () => {
       active: [{ id: A, x: 100, y: 200, target: null }, point(D, 60, 300)],
     });
     expect(r.state.phase.kind).toBe("released");
+  });
+});
+
+describe("a swipe owing more than the server can take", () => {
+  // The admission bound: 4096 rows or 64 runs owed. Handled with the clock
+  // stopped, the allowance never refills past its first burst of 120.
+  const still = (t: number) => ({ t, now: 0, batch: false });
+  const swipeStart = (y: number): GestureEvent => ({
+    type: "start",
+    ...still(0),
+    cancelable: true,
+    changed: [point(A, 100, y)],
+    active: [point(A, 100, y)],
+    rowPx: 1,
+  });
+  const to = (t: number, y: number): GestureEvent => ({
+    type: "move",
+    ...still(t),
+    cancelable: true,
+    points: [point(A, 100, y)],
+  });
+  interface Trace {
+    readonly state: GestureState;
+    readonly wheels: string[];
+    readonly prevented: boolean;
+  }
+  function drive(s: GestureState, events: readonly GestureEvent[]): Trace {
+    let state = s;
+    const wheels: string[] = [];
+    let prevented = false;
+    for (const e of events) {
+      const r = step(state, e);
+      state = r.state;
+      prevented = r.effects.some((f) => f.type === "prevent");
+      for (const f of r.effects) {
+        if (f.type === "wheel") {
+          wheels.push(...Array<string>(f.count).fill(String(f.button)));
+        }
+      }
+    }
+    return { state, wheels, prevented };
+  }
+  // Frames on a running clock until the machine wants none.
+  function drainAll(s: GestureState, t0: number): Trace {
+    let state = s;
+    const wheels: string[] = [];
+    for (let t = t0; state.frames && t < t0 + 1_000_000; t += 16) {
+      const r = step(state, { type: "frame", t, now: t, batch: false });
+      state = r.state;
+      for (const f of r.effects) {
+        if (f.type === "wheel") {
+          wheels.push(...Array<string>(f.count).fill(String(f.button)));
+        }
+      }
+    }
+    return { state, wheels, prevented: false };
+  }
+
+  it("at 4096 rows leaves its further travel to the browser and still sends what it owed", () => {
+    const y0 = 10_000;
+    const filled = drive(tracking(), [swipeStart(y0), to(16, y0 - 120), to(32, y0 - 120 - 4096)]);
+    expect(filled.prevented).toBe(true);
+    expect(filled.state.phase.kind).toBe("wheel-drag");
+    const over = drive(filled.state, [to(48, y0 - 120 - 4106)]);
+    expect(over.prevented).toBe(false);
+    const later = drive(over.state, [to(64, y0 - 120 - 4500)]);
+    expect(later.prevented).toBe(false);
+    const lifted = drive(later.state, [end(80, [point(A, 100, y0 - 4620)])]);
+    const drained = drainAll(lifted.state, 96);
+    expect(drained.state.phase.kind).toBe("idle");
+    const total = [...filled.wheels, ...over.wheels, ...later.wheels, ...lifted.wheels];
+    expect([...total, ...drained.wheels]).toEqual(Array<string>(120 + 4096).fill("65"));
+  });
+
+  it("owing 64 reversals leaves the next one to the browser and sends the 64 in order", () => {
+    const y0 = 1000;
+    const events: GestureEvent[] = [swipeStart(y0), to(16, y0 - 120)];
+    for (let k = 1; k <= 64; k++) {
+      events.push(to(16 + 16 * k, y0 - 120 + (k % 2 === 1 ? 1 : 0)));
+    }
+    const full = drive(tracking(), events);
+    expect(full.prevented).toBe(true);
+    const next = drive(full.state, [to(16 + 16 * 65, y0 - 120 + 1)]);
+    expect(next.prevented).toBe(false);
+    const lifted = drive(next.state, [end(16 + 16 * 66, [point(A, 100, y0 - 119)])]);
+    const drained = drainAll(lifted.state, 16 + 16 * 67);
+    expect(drained.state.phase.kind).toBe("idle");
+    const reversals = Array.from({ length: 64 }, (_, k) => (k % 2 === 0 ? "64" : "65"));
+    expect([...lifted.wheels, ...drained.wheels]).toEqual(reversals);
+  });
+
+  it("a fling whose owed rows reach 4096 coasts no further and still sends what it owed", () => {
+    const y0 = 20_000;
+    const events: GestureEvent[] = [swipeStart(y0)];
+    // 1000 px every 16 ms: past the 8 px/ms launch cap, so the coast is 2600 rows.
+    for (let k = 1; k <= 4; k++) {
+      events.push(to(16 * k, y0 - 1000 * k));
+    }
+    events.push({
+      type: "end",
+      ...still(68),
+      cancelable: true,
+      changed: [point(A, 100, y0 - 4000)],
+      active: [],
+    });
+    const lifted = drive(tracking(), events);
+    expect(lifted.state.phase.kind).toBe("fling");
+    let s = lifted.state;
+    for (let t = 84; t < 84 + 16 * 200; t += 16) {
+      s = step(s, { type: "frame", ...still(t) }).state;
+    }
+    const drained = drainAll(s, 84 + 16 * 200);
+    expect(drained.state.phase.kind).toBe("idle");
+    expect([...lifted.wheels, ...drained.wheels]).toEqual(Array<string>(120 + 4096).fill("65"));
+  });
+});
+
+describe("rows a batch sender's change left unsent", () => {
+  it("go out at the next frame before the rows owed after them, one payload each", () => {
+    const still = { now: 0, batch: true };
+    // A 30-row swipe at 1 px rows with the allowance spent: 30 rows owed.
+    let s = tracking();
+    s = step(s, {
+      type: "start",
+      t: 0,
+      ...still,
+      cancelable: true,
+      changed: [point(A, 100, 1000)],
+      active: [point(A, 100, 1000)],
+      rowPx: 1,
+    }).state;
+    s = step(s, {
+      type: "move",
+      t: 16,
+      ...still,
+      cancelable: true,
+      points: [point(A, 100, 520)],
+    }).state;
+    s = step(s, {
+      type: "move",
+      t: 32,
+      ...still,
+      cancelable: true,
+      points: [point(A, 100, 550)],
+    }).state;
+    s = step(s, {
+      type: "unsent",
+      anchor: { col: 3, row: 13, perPayload: 4 },
+      runs: [{ button: 65, count: 3 }],
+      payloads: 1,
+    }).state;
+    expect(s.frames).toBe(true);
+    // Three tokens refilled plus the one refunded: four single-report payloads.
+    const r = step(s, { type: "frame", t: 48, now: 12, batch: false });
+    const wheels = r.effects.filter((f) => f.type === "wheel");
+    expect(wheels.map((w) => `${String(w.button)}x${String(w.count)}`)).toEqual(["65x3", "64x1"]);
   });
 });

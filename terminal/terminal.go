@@ -715,16 +715,15 @@ func (h *Handler) wait(ctx context.Context) error {
 }
 
 // waitRead blocks until readLoop has returned, or ctx expires: after Close,
-// every report of a read begun before it has then applied. Returns nil for a
-// handler that never started.
-func (h *Handler) waitRead(ctx context.Context) error {
+// every report of a read begun before it has then applied. Returns at once for
+// a handler that never started.
+func (h *Handler) waitRead(ctx context.Context) {
 	h.mu.Lock()
 	done := h.readDone
 	h.mu.Unlock()
-	if done == nil {
-		return nil
+	if done != nil {
+		_ = waitClosed(ctx, done)
 	}
-	return waitClosed(ctx, done)
 }
 
 // waitClosed blocks until done closes or ctx expires, preferring done when both

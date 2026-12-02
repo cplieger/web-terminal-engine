@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,28 +62,6 @@ func startResumeSession(t *testing.T, script string, opts ...Option) (*Handler, 
 		t.Fatalf("StartEager() = %v, want nil", err)
 	}
 	return h, dir
-}
-
-// awaitPIDs polls file in dir until it lists n pids, one per line.
-func awaitPIDs(t *testing.T, dir, file string, n int) []int {
-	t.Helper()
-	deadline := time.Now().Add(waitPatience)
-	for {
-		b, _ := os.ReadFile(filepath.Join(dir, file)) // #nosec G304 -- test temp dir
-		var pids []int
-		for f := range strings.FieldsSeq(string(b)) {
-			if pid, err := strconv.Atoi(f); err == nil {
-				pids = append(pids, pid)
-			}
-		}
-		if len(pids) >= n {
-			return pids
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s listed %d pids within %v, want %d", file, len(pids), waitPatience, n)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // awaitResume polls h until its record satisfies ok, and fails with the last

@@ -1061,7 +1061,7 @@ func (m *SessionManager) shutdown(ctx context.Context, capture bool, resume func
 	var set SessionSet
 	if capture {
 		for _, s := range victims {
-			_ = s.handler.waitRead(ctx) // an expiry still captures; awaitTeardown reports it
+			s.handler.waitRead(ctx) // an expiry still captures; awaitTeardown reports it
 		}
 		for i := range items {
 			list[i].ProgramResume = items[i].handler.programResumeInfo()

@@ -2654,8 +2654,45 @@ describe("a tap with tracking off, then a session switch", () => {
   });
 });
 
-describe("a pen tap that stops a fling, on a browser without sourceCapabilities", () => {
-  it("reaches the program as no press and its click is stopped", () => {
+describe("a pen on a browser without sourceCapabilities", () => {
+  const penTap = (term: HTMLElement, x: number, y: number, t: number): MouseEvent => {
+    const pen = (type: string): void => {
+      term.dispatchEvent(
+        new PointerEvent(type, { pointerType: "pen", clientX: x, clientY: y, bubbles: true }),
+      );
+    };
+    pen("pointerdown");
+    mouseAt("mousedown", term, x, y, t, "unknown");
+    pen("pointerup");
+    mouseAt("mouseup", term, x, y, t + 1, "unknown");
+    return mouseAt("click", term, x, y, t + 2, "unknown");
+  };
+
+  it("that sends no touch events, taps beside a stopping touch's open guard and is reported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    const click = penTap(term, 18, 202, lift + 200);
+    expect(sent.slice(atStop)).toEqual([press(3, 13), release(3, 13)]);
+    expect(click.defaultPrevented).toBe(false);
+  });
+
+  it("that sends no touch events, stops a touch fling with its press", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    penTap(term, 200, 40, lift + 20);
+    const atPress = sent.length;
+    runFrames(lift + 32, lift + 20 * TAU_MS);
+    expect(sent.slice(atPress - 2)).toEqual([press(26, 3), release(26, 3)]);
+  });
+
+  it("whose tap stops a fling reaches the program as no press and its click is stopped", () => {
     track(1000);
     const { term, sent } = setup();
     const { lift } = flick(term, 1000, 6, 2);

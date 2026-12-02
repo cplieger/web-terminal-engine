@@ -449,8 +449,8 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
 }
 
 // A contact missing from a later event lifted unheard. One a session switch
-// suppressed lifted before it, since its path is listened to from the switch on,
-// so it was no touch on the old session and leaves no guard behind.
+// suppressed is listened to from the switch on, so it lifted before the switch,
+// on the old session, and the new session owes it no guard.
 function lostLift(d: Draft, c: Contact, clock: Clock): void {
   if (c.outlived) {
     d.guards = d.guards.filter((g) => g.id !== c.id);

@@ -220,13 +220,14 @@ export function createMouseController(
   let disposed = false;
   // Touch input needs the modes to be followed (MouseControllerOptions.modes).
   const touch = modes.subscribe !== undefined;
-  // The element's latest mouse pointer event, until a mouse event matches it.
-  // Where the browser has no `sourceCapabilities` (Safari, Firefox:
+  // The element's latest mouse or pen pointer event, until a mouse event matches
+  // it or a touch event shows it came from a touch. Where the browser has no
+  // `sourceCapabilities` (Safari, Firefox:
   // https://developer.mozilla.org/docs/Web/API/UIEvent/sourceCapabilities), a
   // physical mouse event follows its own pointer event at its own point
   // (https://w3c.github.io/pointerevents/#compatibility-mapping-with-mouse-events).
-  // A pen counts as touch: Safari delivers it as touch events
-  // (https://developer.mozilla.org/docs/Web/API/Touch/touchType).
+  // Safari delivers a pen as touch events too, which follow its pointer events
+  // (https://developer.mozilla.org/docs/Web/API/Touch/touchType); Firefox does not.
   let physicalPointer: { readonly x: number; readonly y: number } | null = null;
   let lastUpFromTouch = false;
   // The last delivered-motion key's modes, so any change of them is a boundary.
@@ -527,7 +528,8 @@ export function createMouseController(
   }
 
   function onPointer(e: PointerEvent): void {
-    physicalPointer = e.pointerType === "mouse" ? { x: e.clientX, y: e.clientY } : null;
+    physicalPointer =
+      e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
   }
 
   // Capture, so a suppressed touch's click is stopped before a link handler
@@ -847,6 +849,7 @@ export function createMouseController(
   }
 
   function onTouchStart(e: TouchEvent): void {
+    physicalPointer = null;
     const el = attachedEl;
     if (el === null) {
       return;
@@ -872,6 +875,7 @@ export function createMouseController(
   }
 
   function onTouchMove(e: TouchEvent): void {
+    physicalPointer = null;
     dispatch(
       {
         type: "move",
@@ -884,6 +888,7 @@ export function createMouseController(
   }
 
   function onTouchEnd(e: TouchEvent): void {
+    physicalPointer = null;
     dispatch(
       {
         type: e.type === "touchcancel" ? "cancel" : "end",

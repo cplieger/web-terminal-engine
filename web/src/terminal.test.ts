@@ -930,6 +930,7 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "pointerdown",
       "touchstart",
       "touchcancel",
     ]);
@@ -939,6 +940,7 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "pointerdown",
       "touchstart",
       "touchcancel",
       "scroll",

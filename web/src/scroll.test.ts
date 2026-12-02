@@ -1725,6 +1725,17 @@ describe("moves a page asks the controller for", () => {
     expect(f.el.scrollTop).toBe(5700);
   });
 
+  it("scrollBy answers the room left in the direction it moved", () => {
+    const f = heldMidStream();
+    const bottom = f.el.scrollHeight - f.el.clientHeight;
+
+    expect(scroll.scrollBy(-500)).toBe(f.el.scrollTop);
+    expect(scroll.scrollBy(100)).toBe(bottom - f.el.scrollTop);
+    expect(scroll.scrollBy(1e6)).toBe(0);
+    expect(scroll.scrollBy(-1e6)).toBe(0);
+    expect(scroll.scrollBy(Number.NaN)).toBe(0);
+  });
+
   it("scrollBy stops at the top and ignores a non-finite delta", () => {
     const f = heldMidStream();
 

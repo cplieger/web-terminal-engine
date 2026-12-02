@@ -19,23 +19,23 @@ const MIN_FLING_PX_PER_MS = 0.05;
 const MAX_FLING_PX_PER_MS = 8;
 // A press held this long before it moves is a long press, which never becomes a
 // scroll: Android's DEFAULT_LONG_PRESS_TIMEOUT, ViewConfiguration above.
-export const LONG_PRESS_MS = 400;
+const LONG_PRESS_MS = 400;
 // A tap's compatibility mouse events follow its touchend, after the browser's
 // double-tap wait where the host allows double-tap zoom, at the tap's point.
 export const COMPAT_MOUSE_MS = 1000;
-export const COMPAT_MOUSE_PX = 2 * TOUCH_SLOP_PX;
+const COMPAT_MOUSE_PX = 2 * TOUCH_SLOP_PX;
 // A spread change past twice the touch slop is a pinch: Android's
 // ScaleGestureDetector span slop, getScaledTouchSlop() * 2,
 // https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/view/ScaleGestureDetector.java
-export const SPAN_SLOP_PX = 2 * TOUCH_SLOP_PX;
+const SPAN_SLOP_PX = 2 * TOUCH_SLOP_PX;
 // An angle change past 15.3 degrees is a rotation: DEFAULT_ROTATE_ANGLE_THRESHOLD,
 // https://github.com/mapbox/mapbox-gestures-android/blob/master/library/src/main/java/com/mapbox/android/gestures/Constants.java
-export const ROTATE_SLOP_RAD = (15.3 * Math.PI) / 180;
+const ROTATE_SLOP_RAD = (15.3 * Math.PI) / 180;
 // Wheel payloads a touch scroll may send: half the server's ephemeral input
 // bucket (500 payloads a second, burst 240), so presses, releases and per-frame
 // motion keep the other half. Steps over it stay owed and drain on later frames.
-export const TOUCH_PAYLOADS_PER_MS = 0.25;
-export const TOUCH_PAYLOAD_BURST = 120;
+const TOUCH_PAYLOADS_PER_MS = 0.25;
+const TOUCH_PAYLOAD_BURST = 120;
 
 /** What the program's mouse tracking asks for: nothing, cell reports, or pixel reports. */
 export type TrackingMode = "off" | "cells" | "pixels";

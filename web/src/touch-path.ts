@@ -59,3 +59,67 @@ export function createTouchPath(
     },
   };
 }
+
+/** Each contact's own path, from its target up to the element, listening until that contact is let go. */
+export interface ContactPaths {
+  /** Listens on every node from `target` up to, not including, `stop`. */
+  listen(id: number, target: EventTarget | null, stop: Node): void;
+  /** Removes the listeners `id` added, except on nodes another contact still listens on. */
+  unlisten(id: number): void;
+  /** Removes every listener. */
+  release(): void;
+}
+
+/**
+ * Creates per-contact paths whose nodes call `listener` for a touch's move, end
+ * and cancel. Contacts of one batched touchstart can start on different nodes,
+ * so each walks its own target's ancestors instead of the event's path.
+ */
+export function createContactPaths(
+  listener: (e: Event) => void,
+  options: AddEventListenerOptions,
+): ContactPaths {
+  const byContact = new Map<number, readonly Node[]>();
+  const holders = new Map<Node, number>();
+  function unlisten(id: number): void {
+    for (const node of byContact.get(id) ?? []) {
+      const left = (holders.get(node) ?? 1) - 1;
+      if (left > 0) {
+        holders.set(node, left);
+        continue;
+      }
+      holders.delete(node);
+      for (const type of PATH_EVENTS) {
+        node.removeEventListener(type, listener, options);
+      }
+    }
+    byContact.delete(id);
+  }
+  return {
+    listen(id, target, stop) {
+      unlisten(id);
+      const nodes: Node[] = [];
+      for (
+        let n = target instanceof Node ? target : null;
+        n !== null && n !== stop;
+        n = n.parentNode
+      ) {
+        nodes.push(n);
+        const held = holders.get(n) ?? 0;
+        if (held === 0) {
+          for (const type of PATH_EVENTS) {
+            n.addEventListener(type, listener, options);
+          }
+        }
+        holders.set(n, held + 1);
+      }
+      byContact.set(id, nodes);
+    },
+    unlisten,
+    release() {
+      for (const id of [...byContact.keys()]) {
+        unlisten(id);
+      }
+    },
+  };
+}

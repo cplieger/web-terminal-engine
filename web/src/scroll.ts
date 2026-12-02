@@ -57,9 +57,10 @@ export interface HistoryScrollController extends ScrollController {
   /**
    * Move the view by `deltaPx` (positive toward the bottom) as the user's own
    * scroll: leaving the bottom stops following and reaching it follows again.
-   * Returns whether the offset moved; a zero or non-finite delta moves nothing.
+   * Returns the pixels the view can still move that way; a zero or non-finite
+   * delta moves nothing and returns 0.
    */
-  scrollBy(deltaPx: number): boolean;
+  scrollBy(deltaPx: number): number;
 }
 
 /**
@@ -514,9 +515,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
     }
   }
 
-  function scrollBy(deltaPx: number): boolean {
+  function scrollBy(deltaPx: number): number {
     if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0) {
-      return false;
+      return 0;
     }
     settle();
     intentUnconfirmed = false;
@@ -527,7 +528,7 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
     } else if (deltaPx > 0 && atBottom()) {
       setFollowing(true);
     }
-    return expectedTop !== top;
+    return deltaPx < 0 ? expectedTop : Math.max(0, bottomOffset() - expectedTop);
   }
 
   function isUserScrolledUp(): boolean {

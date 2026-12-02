@@ -90,6 +90,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       cellSize: () => renderer.cellSize(),
       gridSize: () => renderer.gridSize(),
       sendReport: (data) => connection.sendEphemeral(data),
+      sendReportBatch: (data) => connection.sendEphemeral(data),
       scrollHistory: (deltaPx) => scroll.scrollBy(deltaPx),
     });
     built.push(mouse);

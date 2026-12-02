@@ -52,6 +52,42 @@ describe("an embedder's own adapters keep working", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("a mouse controller with a full ModeState and a one-report sendReport gets one report per call", () => {
+    const state = registerForDispose(createModeState());
+    state.applySnapshot({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+    state.setKnown(true);
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes: state,
+        sendReport: (d) => {
+          if (!d.startsWith("\x1b") || !/^\[<\d+;\d+;\d+[Mm]$/.test(d.slice(1))) {
+            throw new Error(`not one report: ${JSON.stringify(d)}`);
+          }
+          return sent.push(d) > 0;
+        },
+        cellSize: () => ({ width: 8, height: 16 }),
+        termElement: () => term,
+      }),
+    );
+    const at = (y: number): Touch =>
+      new Touch({ identifier: 1, target: term, clientX: 16, clientY: y });
+    const touch = (type: string, y: number): void => {
+      term.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: type === "touchend" ? [] : [at(y)],
+          changedTouches: [at(y)],
+        }),
+      );
+    };
+    touch("touchstart", 200);
+    touch("touchmove", 120);
+    expect(sent).toEqual(Array<string>(5).fill("\x1b[<65;3;13M"));
+  });
+
   it("a renderer takes a ScrollController that has no scrollBy", () => {
     const termWrap = document.createElement("div");
     const output = document.createElement("div");

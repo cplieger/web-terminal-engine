@@ -65,7 +65,7 @@ function track(mode = 1002, pixels = false): void {
 // touch at (16, 200) is cell (3, 13).
 function setup(
   term: HTMLElement = document.createElement("div"),
-  scrollHistory?: (deltaPx: number) => boolean,
+  scrollHistory?: (deltaPx: number) => number,
 ): {
   term: HTMLElement;
   sent: string[];
@@ -76,6 +76,11 @@ function setup(
   const payloads: string[] = [];
   const handler: MouseInputHandler = {
     sendReport: (data) => {
+      payloads.push(data);
+      sent.push(data);
+      return true;
+    },
+    sendReportBatch: (data) => {
       payloads.push(data);
       sent.push(...splitReports(data));
       return true;
@@ -271,24 +276,12 @@ describe("a one-finger vertical swipe under mouse tracking sends wheel reports",
     expect(sent).toHaveLength(2);
   });
 
-  it("releases the swipe when tracking turns off mid-drag", () => {
-    track();
-    const { term, sent } = setup();
-    start(term, { x: 16, y: 200 });
-    move(term, { x: 16, y: 200 - CELL_H });
-    modes.applySnapshot(POWER_ON_MODES);
-    expect(move(term, { x: 16, y: 200 - 3 * CELL_H }).defaultPrevented).toBe(false);
-    track();
-    move(term, { x: 16, y: 200 - 5 * CELL_H });
-    expect(sent).toEqual([wheel(65, 3, 13)]);
-  });
-
-  it("sends nothing while the modes are unknown", () => {
+  it("sends nothing and cancels nothing while the modes are unknown", () => {
     track();
     modes.setKnown(false);
     const { term, sent } = setup();
     start(term, { x: 16, y: 200 });
-    move(term, { x: 16, y: 200 - 2 * CELL_H });
+    expect(move(term, { x: 16, y: 200 - 2 * CELL_H }).defaultPrevented).toBe(false);
     expect(sent).toEqual([]);
   });
 
@@ -447,7 +440,7 @@ function historySetup(): {
   const deltas: number[] = [];
   const ctx = setup(document.createElement("div"), (d) => {
     deltas.push(d);
-    return true;
+    return 1e6;
   });
   return { ...ctx, deltas };
 }
@@ -463,8 +456,8 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
       "touchmove",
       term,
       [
-        { x: 16, y: 340 },
-        { x: 80, y: 400 },
+        { x: 16, y: 360 },
+        { x: 80, y: 380 },
       ],
       undefined,
       1016,
@@ -473,8 +466,8 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
       "touchmove",
       term,
       [
-        { x: 16, y: 300 },
-        { x: 80, y: 380 },
+        { x: 16, y: 330 },
+        { x: 80, y: 350 },
       ],
       undefined,
       1032,
@@ -1142,13 +1135,15 @@ function fire(
   return ev;
 }
 
-// A compatibility mouse event at `t` on the touch clock.
+// A mouse event at `t` on the touch clock; "touch" marks it the browser's
+// compatibility event for a touch, as InputDeviceCapabilities.firesTouchEvents does.
 function mouseAt(
   type: "mousedown" | "mouseup",
   target: HTMLElement,
   x: number,
   y: number,
   t: number,
+  source: "touch" | "physical" = "touch",
 ): void {
   const ev = new MouseEvent(type, {
     clientX: x,
@@ -1159,6 +1154,9 @@ function mouseAt(
     cancelable: true,
   });
   Object.defineProperty(ev, "timeStamp", { value: t });
+  Object.defineProperty(ev, "sourceCapabilities", {
+    value: { firesTouchEvents: source === "touch" },
+  });
   target.dispatchEvent(ev);
 }
 
@@ -1170,47 +1168,6 @@ function panFlick(term: HTMLElement): number {
   touchEvent("touchend", term, [], pair(600 - 192), 1100);
   return 1100;
 }
-
-describe("a mode change ends the swipe and its fling before the next frame", () => {
-  const changes: [string, () => void][] = [
-    [
-      "tracking turned off and on again",
-      () => {
-        modes.applySnapshot(POWER_ON_MODES);
-        track();
-      },
-    ],
-    [
-      "the modes becoming unknown and known again",
-      () => {
-        modes.setKnown(false);
-        modes.setKnown(true);
-      },
-    ],
-    ["the encoding switching from SGR-pixels to SGR", () => track(1002, false)],
-  ];
-  for (const [name, change] of changes) {
-    it(`a one-finger fling stops on ${name}`, () => {
-      track(1002, name.includes("pixels"));
-      const { term, sent } = setup();
-      const { lift } = flick(term, 1000, 6, 2);
-      expect(frames.size).toBe(1);
-      change();
-      runFrames(lift + 16, lift + 20 * TAU_MS);
-      expect(sent).toHaveLength(12);
-    });
-  }
-
-  it("a two-finger coast stops on tracking turned off and on again", () => {
-    track();
-    const { term, deltas } = historySetup();
-    const lift = panFlick(term);
-    modes.applySnapshot(POWER_ON_MODES);
-    track();
-    runFrames(lift + 16, lift + 20 * TAU_MS);
-    expect(sum(deltas)).toBe(192);
-  });
-});
 
 describe("an unusable cell measurement starts no swipe", () => {
   for (const height of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1e-6]) {
@@ -1325,31 +1282,6 @@ describe("a long press is never a swipe", () => {
   });
 });
 
-describe("the browser taking a claimed gesture ends it", () => {
-  it("a one-finger swipe stops reporting at an uncancelable move and launches no fling", () => {
-    track();
-    const { term, sent } = setup();
-    start(term, { x: 16, y: 200 }, 1000);
-    move(term, { x: 16, y: 200 - CELL_H }, 1016);
-    fire("touchmove", term, [mkTouch(1, term, 16, 200 - 3 * CELL_H)], [], 1032, false);
-    expect(move(term, { x: 16, y: 200 - 5 * CELL_H }, 1048).defaultPrevented).toBe(false);
-    end(term, { x: 16, y: 200 - 6 * CELL_H }, 1052);
-    expect(sent).toEqual([wheel(65, 3, 13)]);
-    expect(frames.size).toBe(0);
-  });
-
-  it("a two-finger drag stops at an uncancelable move", () => {
-    track();
-    const { term, deltas } = historySetup();
-    touchEvent("touchstart", term, pair(400), undefined, 1000);
-    touchEvent("touchmove", term, pair(380), undefined, 1016);
-    const touches = pair(340).map((p, i) => mkTouch(i + 1, term, p.x, p.y));
-    fire("touchmove", term, touches, touches, 1032, false);
-    expect(touchEvent("touchmove", term, pair(300), undefined, 1048).defaultPrevented).toBe(false);
-    expect(deltas).toEqual([20]);
-  });
-});
-
 describe("each finger's own path and identity last until its own end", () => {
   it("a repaint of one finger's node keeps that finger's moves and lift in the gesture", () => {
     track();
@@ -1358,20 +1290,23 @@ describe("each finger's own path and identity last until its own end", () => {
     const spanB = document.createElement("span");
     term.append(spanA, spanB);
     const deltas: number[] = [];
-    setup(term, (d) => deltas.push(d) > 0);
+    setup(term, (d) => {
+      deltas.push(d);
+      return 1e6;
+    });
     const a = (y: number): Touch => mkTouch(1, spanA, 16, y);
     const b = (y: number): Touch => mkTouch(2, spanB, 80, y);
     fire("touchstart", spanA, [a(400)], [a(400)], 1000);
     fire("touchstart", spanB, [a(400), b(400)], [b(400)], 1004);
     fire("touchmove", spanB, [a(380), b(380)], [a(380), b(380)], 1016);
     spanA.replaceWith(document.createElement("span"));
-    const alone = fire("touchmove", spanA, [a(360), b(380)], [a(360)], 1032);
+    const alone = fire("touchmove", spanA, [a(360), b(360)], [a(360), b(360)], 1032);
     expect(alone.defaultPrevented).toBe(true);
-    expect(deltas).toEqual([20, 10]);
-    fire("touchend", spanA, [b(380)], [a(360)], 1200);
+    expect(deltas).toEqual([20, 20]);
+    fire("touchend", spanA, [b(360)], [a(360)], 1200);
     const left = fire("touchmove", spanB, [b(300)], [b(300)], 1216);
     expect(left.defaultPrevented).toBe(false);
-    expect(deltas).toEqual([20, 10]);
+    expect(deltas).toEqual([20, 20]);
   });
 
   it("an identifier reused outside the terminal is not the finger whose lift it missed", () => {
@@ -1398,7 +1333,7 @@ describe("each finger's own path and identity last until its own end", () => {
 describe("a coast the history cannot follow ends, and the next tap is a click", () => {
   it("skips the coast when the last step moved nothing", () => {
     track(1000);
-    const { term, sent } = setup(document.createElement("div"), () => false);
+    const { term, sent } = setup(document.createElement("div"), () => 0);
     panFlick(term);
     expect(frames.size).toBe(0);
     start(term, { x: 16, y: 32 }, 1200);
@@ -1412,11 +1347,8 @@ describe("a coast the history cannot follow ends, and the next tap is a click", 
     track();
     let room = 300;
     const { term } = setup(document.createElement("div"), (d) => {
-      if (room <= 0) {
-        return false;
-      }
-      room -= d;
-      return true;
+      room = Math.max(0, room - d);
+      return room;
     });
     const lift = panFlick(term);
     runFrames(lift + 16, lift + 4 * TAU_MS);
@@ -1427,29 +1359,6 @@ describe("a coast the history cannot follow ends, and the next tap is a click", 
 });
 
 describe("a fling's stopping touch stays no click", () => {
-  it("through tracking turning off and on while it is down", () => {
-    track();
-    const { term, sent } = setup();
-    const { lift } = flick(term, 1000, 6, 2);
-    frame(lift + 16);
-    const atStop = sent.length;
-    start(term, { x: 16, y: 200 }, lift + 20);
-    modes.applySnapshot(POWER_ON_MODES);
-    track();
-    expect(end(term, { x: 16, y: 200 }, lift + 40).defaultPrevented).toBe(true);
-    expect(sent).toHaveLength(atStop);
-  });
-
-  it("through tracking turning off while it is down", () => {
-    track();
-    const { term } = setup();
-    const { lift } = flick(term, 1000, 6, 2);
-    frame(lift + 16);
-    start(term, { x: 16, y: 200 }, lift + 20);
-    modes.applySnapshot(POWER_ON_MODES);
-    expect(end(term, { x: 16, y: 200 }, lift + 40).defaultPrevented).toBe(true);
-  });
-
   it("when its touchend cannot be cancelled, its mouse events are not reported and the next tap's are", () => {
     track(1000);
     const { term, sent } = setup();
@@ -1479,5 +1388,142 @@ describe("a fling's stopping touch stays no click", () => {
     mouseAt("mousedown", term, 200, 40, lift + 60);
     mouseAt("mouseup", term, 200, 40, lift + 61);
     expect(sent.slice(atStop)).toEqual([press(26, 3), release(26, 3)]);
+  });
+});
+
+describe("whether the latest touch was the terminal's", () => {
+  it("a swipe it reported is claimed until the next touch starts", () => {
+    track();
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    move(term, { x: 16, y: 200 - 2 * CELL_H }, 1016);
+    end(term, { x: 16, y: 200 - 2 * CELL_H }, 1200);
+    expect(mouse.touchClaimed()).toBe(true);
+    start(term, { x: 16, y: 200 }, 1300);
+    expect(mouse.touchClaimed()).toBe(false);
+  });
+
+  it("a tap, a horizontal swipe and any touch with tracking off are not claimed", () => {
+    track();
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    end(term, { x: 16, y: 200 }, 1050);
+    expect(mouse.touchClaimed()).toBe(false);
+    start(term, { x: 16, y: 200 }, 1100);
+    move(term, { x: 80, y: 200 }, 1116);
+    end(term, { x: 80, y: 200 }, 1150);
+    expect(mouse.touchClaimed()).toBe(false);
+    modes.applySnapshot(POWER_ON_MODES);
+    start(term, { x: 16, y: 200 }, 1200);
+    move(term, { x: 16, y: 100 }, 1216);
+    end(term, { x: 16, y: 100 }, 1250);
+    expect(mouse.touchClaimed()).toBe(false);
+  });
+
+  it("a tap that stops a fling is claimed", () => {
+    track();
+    const { term, mouse } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(term, { x: 16, y: 200 }, lift + 20);
+    end(term, { x: 16, y: 200 }, lift + 40);
+    expect(mouse.touchClaimed()).toBe(true);
+  });
+});
+
+describe("a fling's stopping touch held across a session switch", () => {
+  it("its cancelable touchend is still cancelled", () => {
+    track();
+    const { term, sent, mouse } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    mouse.disarmGesture();
+    expect(end(term, { x: 16, y: 200 }, lift + 40).defaultPrevented).toBe(true);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("its uncancelable touchend's mouse events reach neither session", () => {
+    track(1000);
+    const { term, sent, mouse } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    mouse.disarmGesture();
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    mouseAt("mousedown", term, 16, 200, lift + 45);
+    mouseAt("mouseup", term, 16, 200, lift + 46);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("a physical click at the stopping point is still reported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    mouseAt("mousedown", term, 16, 200, lift + 45, "physical");
+    mouseAt("mouseup", term, 16, 200, lift + 46, "physical");
+    expect(sent.slice(atStop)).toEqual([press(3, 13), release(3, 13)]);
+  });
+});
+
+describe("an embedder without a batch callback", () => {
+  it("gets each touch-wheel report through sendReport alone", () => {
+    track();
+    const term = document.createElement("div");
+    const calls: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (data) => {
+          expect(splitReports(data)).toEqual([data]);
+          calls.push(data);
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 600 });
+    move(term, { x: 16, y: 600 - 20 * CELL_H });
+    expect(calls).toEqual(Array<string>(20).fill(wheel(65, 3, 38)));
+  });
+});
+
+describe("a hover waiting for its frame", () => {
+  const hover = `${ESC}[<35;11;3M`;
+  const queue = (term: HTMLElement): void => {
+    term.dispatchEvent(new MouseEvent("mousemove", { clientX: 80, clientY: 40, bubbles: true }));
+  };
+  const changes: [string, boolean, () => void][] = [
+    ["tracking turning off", false, () => modes.applySnapshot(POWER_ON_MODES)],
+    ["mode 1003 becoming 1000", false, () => track(1000)],
+    ["SGR-pixels becoming SGR", true, () => track(1003, false)],
+  ];
+  for (const [name, pixels, change] of changes) {
+    it(`is not sent after ${name} before its frame`, () => {
+      track(1003, pixels);
+      const { term, sent } = setup();
+      queue(term);
+      change();
+      frame(5000);
+      expect(sent).toEqual([]);
+    });
+  }
+
+  it("dropped for a touch-wheel report, is sent when the mouse moves in its cell again", () => {
+    track(1003);
+    const { term, sent } = setup();
+    queue(term);
+    start(term, { x: 16, y: 200 });
+    move(term, { x: 16, y: 200 - CELL_H });
+    queue(term);
+    frame(5000);
+    expect(sent).toEqual([wheel(65, 3, 13), hover]);
   });
 });

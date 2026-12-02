@@ -20,6 +20,7 @@ const ATTACHED = [
   "mouseup",
   "mousemove",
   "wheel",
+  "pointerdown",
   "touchstart",
   "touchcancel",
 ] as const;
@@ -66,13 +67,13 @@ describe("mouse: the wheel listener's passive flag", () => {
     spy.mockRestore();
   });
 
-  it("registers the touch listeners it never cancels as passive", () => {
+  it("registers the pointer and touch listeners it never cancels as passive", () => {
     const { term, handler } = setup();
     const spy = vi.spyOn(term, "addEventListener");
 
     const controller = createMouseController({ ...handler, modes });
 
-    for (const type of ["touchstart", "touchcancel"]) {
+    for (const type of ["pointerdown", "touchstart", "touchcancel"]) {
       expect(spy).toHaveBeenCalledWith(type, expect.any(Function), { passive: true });
     }
     controller.dispose();

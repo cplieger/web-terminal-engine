@@ -695,6 +695,37 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
     expect(deltas).toEqual([20]);
   });
 
+  it("launches no coast under a finger still resting after a fast drag", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [{ x: 80, y: 428, id: 2 }], [{ x: 16, y: 408 }], 1104);
+    runFrames(1120, 1100 + 20 * TAU_MS);
+    expect(frames.size).toBe(0);
+    expect(sum(deltas)).toBe(192);
+    touchEvent("touchend", term, [], [{ x: 80, y: 428, id: 2 }], 1100 + 21 * TAU_MS);
+    expect(frames.size).toBe(0);
+    expect(sum(deltas)).toBe(192);
+  });
+
+  it("coasts from the second finger's lift when it follows the first at once", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [{ x: 80, y: 428, id: 2 }], [{ x: 16, y: 408 }], 1104);
+    expect(frames.size).toBe(0);
+    touchEvent("touchend", term, [], [{ x: 80, y: 428, id: 2 }], 1112);
+    runFrames(1128, 1112 + 20 * TAU_MS);
+    expect(frames.size).toBe(0);
+    expect(sum(deltas)).toBeGreaterThan(192);
+  });
+
   it("tracking off: two fingers move nothing and are not cancelled", () => {
     const { term, deltas } = historySetup();
     touchEvent("touchstart", term, pair(400), undefined, 1000);
@@ -1182,7 +1213,7 @@ describe("a mode change ends the swipe and its fling before the next frame", () 
 });
 
 describe("an unusable cell measurement starts no swipe", () => {
-  for (const height of [Number.NaN, Number.POSITIVE_INFINITY, 0]) {
+  for (const height of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1e-6]) {
     it(`a row height of ${String(height)} sends nothing and cancels nothing`, () => {
       track();
       const term = document.createElement("div");

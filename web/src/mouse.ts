@@ -771,6 +771,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
           travel: 0,
           applied: 0,
           stuck: false,
+          lifted: false,
         };
       }
       return;
@@ -784,7 +785,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (pos === null) {
       return;
     }
-    if (!measured(height)) {
+    // A sub-pixel row would turn one finger move into millions of reports.
+    if (!measured(height) || height < 1) {
       warnUnmeasuredCell(width, height);
       return;
     }
@@ -806,6 +808,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // An uncancelable move means the browser took the gesture, and driving it
   // too would move the view twice.
   function onPanMove(p: TouchPan, e: TouchEvent): void {
+    if (p.lifted) {
+      return;
+    }
     const a = touchById(e, p.ids[0]);
     const b = touchById(e, p.ids[1]);
     if (a === undefined || b === undefined || trackingOff() || !e.cancelable) {
@@ -893,9 +898,15 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const p = pan;
     const d = drag;
     if (p?.ids.some((id) => lifted(id) !== undefined) === true) {
-      pan = null;
-      if (ended && p.claimed) {
+      const resting = p.ids.some((id) => touchById(e, id) !== undefined);
+      if (!ended || !p.claimed) {
+        pan = null;
+      } else if (!resting) {
+        pan = null;
         liftPan(p, e);
+      } else if (!p.lifted) {
+        settlePan(p, e);
+        p.lifted = true;
       }
     } else if (d !== null) {
       const t = lifted(d.id);
@@ -923,16 +934,25 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     });
   }
 
+  // A fling waits for the last finger's lift, so it never coasts under a
+  // finger still resting on the screen.
   function liftPan(p: TouchPan, e: TouchEvent): void {
+    if (!p.lifted) {
+      settlePan(p, e);
+    }
+    if (!p.stuck) {
+      startFling(p.samples, e.timeStamp, p.travel, 0.5, (next) => panTo(p, next));
+    }
+  }
+
+  // Applies the travel up to the first finger's lift, where both are last seen.
+  function settlePan(p: TouchPan, e: TouchEvent): void {
     const at = (id: number): Touch | undefined =>
       [...e.changedTouches, ...e.touches].find((t) => t.identifier === id);
     const a = at(p.ids[0]);
     const b = at(p.ids[1]);
     if (a !== undefined && b !== undefined) {
       panTo(p, panTravel(p, a, b));
-    }
-    if (!p.stuck) {
-      startFling(p.samples, e.timeStamp, p.travel, 0.5, (next) => panTo(p, next));
     }
   }
 
@@ -1079,6 +1099,8 @@ interface TouchPan {
   applied: number;
   // The last whole step handed to the history moved nothing.
   stuck: boolean;
+  // One finger lifted while the other rests: its moves are the browser's.
+  lifted: boolean;
 }
 
 // The compatibility mouse events of a fling's stopping touch whose touchend

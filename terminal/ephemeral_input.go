@@ -11,8 +11,8 @@ const (
 	// ephemeralBurst/ephemeralRefill bound this UNCOUNTED write path, which the
 	// reliable path's outbox and ack ledger do not reach. 2 ms (500/s) clears a
 	// touch fling at the web client's 8000 px/s cap over 8 px rows: 1000 wheel
-	// reports a second, at least four per payload. Payloads are capped, so the
-	// bound stays 32 KB/s.
+	// reports a second, at least four per payload. Payloads are capped at
+	// maxEphemeralInputBytes, so the path is bounded at 32 KB/s.
 	ephemeralBurst  = 240.0
 	ephemeralRefill = 2 * time.Millisecond
 )

@@ -22,13 +22,16 @@ const WHEEL_DOWN = `${ESC}[<65;`;
 
 let bundle = "";
 let program = "";
+// One temp root per worker holds the program and every input log.
+let tmpRoot = "";
 const servers: ChildProcess[] = [];
 
 test.use({ ...devices["Pixel 7"] });
 
 test.beforeAll(async () => {
+  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wte-touch-"));
   bundle = await bundleEngine();
-  program = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wte-touch-bin-")), "e2etestprogram");
+  program = path.join(tmpRoot, "e2etestprogram");
   execFileSync("go", ["build", "-o", program, "./internal/e2etestprogram"], {
     cwd: repoRoot,
     stdio: "inherit",
@@ -36,10 +39,27 @@ test.beforeAll(async () => {
   });
 });
 
-test.afterAll(() => {
-  for (const s of servers) {
-    s.stdin?.end();
-    s.kill();
+test.afterAll(async () => {
+  await Promise.all(
+    servers.map(
+      (s) =>
+        new Promise<void>((resolve) => {
+          if (s.exitCode !== null || s.signalCode !== null) {
+            resolve();
+            return;
+          }
+          const done = setTimeout(resolve, 10_000);
+          s.once("exit", () => {
+            clearTimeout(done);
+            resolve();
+          });
+          s.stdin?.end();
+          s.kill();
+        }),
+    ),
+  );
+  if (tmpRoot !== "") {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 
@@ -64,14 +84,22 @@ async function startServer(args: string[]): Promise<string> {
   });
 }
 
+let logs = 0;
 function logFile(): string {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wte-touch-")), "input.log");
+  logs++;
+  return path.join(tmpRoot, `input-${String(logs)}.log`);
 }
 
 const readLog = (file: string): string =>
   fs.existsSync(file) ? fs.readFileSync(file, "latin1") : "";
 
 const count = (haystack: string, needle: string): number => haystack.split(needle).length - 1;
+
+/** Whether the log is nothing but wheel-down reports, all at one cell. */
+function onlyWheelDownAtOneCell(log: string): boolean {
+  const first = new RegExp(`^${ESC}\\[<65;\\d+;\\d+M`).exec(log)?.[0];
+  return first !== undefined && log === first.repeat(log.length / first.length);
+}
 
 /** The distinct `col;row` positions the log's wheel reports carry. */
 function wheelCells(log: string): Set<string> {
@@ -80,20 +108,26 @@ function wheelCells(log: string): Set<string> {
   );
 }
 
-// The page records each wheel report the client sends and each binary frame it
-// receives, on page time, plus the times of the last touchstart and touchend.
-async function openTerminal(page: Page, baseURL: string): Promise<void> {
+// The page records the time of each wheel report the client sends, the time
+// each "read N" counter of the program's repaint first appears in the output,
+// and the last touchstart's time and target.
+async function openTerminal(
+  page: Page,
+  baseURL: string,
+  touchAction = "pan-x pan-y",
+): Promise<void> {
   await page.goto(baseURL);
   await page.addScriptTag({ content: bundle });
-  await page.evaluate(() => {
-    const probe = {
-      reports: [] as number[],
-      frames: [] as number[],
+  await page.evaluate((touchAction) => {
+    const probe: Probe = {
+      reports: [],
+      paints: {},
       touchStartAt: 0,
-      touchEndAt: 0,
+      touchTarget: null,
+      touchText: null,
+      cancelledMoves: 0,
     };
     window.__probe = probe;
-    const watched = new WeakSet<WebSocket>();
     const decode = (data: unknown): string => {
       if (typeof data === "string") {
         try {
@@ -113,14 +147,6 @@ async function openTerminal(page: Page, baseURL: string): Promise<void> {
     };
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (this: WebSocket, data) {
-      if (!watched.has(this)) {
-        watched.add(this);
-        this.addEventListener("message", (ev: MessageEvent) => {
-          if (ev.data instanceof ArrayBuffer) {
-            probe.frames.push(performance.now());
-          }
-        });
-      }
       const now = performance.now();
       const reports = decode(data).split("\x1b[<6").length - 1;
       for (let k = 0; k < reports; k++) {
@@ -128,24 +154,26 @@ async function openTerminal(page: Page, baseURL: string): Promise<void> {
       }
       send.call(this, data);
     };
+    // The window's bubble listener runs after every element's, so it sees
+    // whether any of them cancelled the move.
+    window.addEventListener("touchmove", (e) => {
+      if (e.defaultPrevented) {
+        probe.cancelledMoves++;
+      }
+    });
     document.addEventListener(
       "touchstart",
-      () => {
+      (e) => {
         probe.touchStartAt = performance.now();
-      },
-      { capture: true },
-    );
-    document.addEventListener(
-      "touchend",
-      () => {
-        probe.touchEndAt = performance.now();
+        probe.touchTarget = e.target;
+        probe.touchText = e.target instanceof Node ? e.target.textContent : null;
       },
       { capture: true },
     );
 
     document.body.innerHTML = `<style>
       html, body { margin: 0; background: #000; color: #ddd; }
-      #wrap { position: fixed; inset: 0; overflow-y: auto; touch-action: pan-x pan-y;
+      #wrap { position: fixed; inset: 0; overflow-y: auto; touch-action: ${touchAction};
               font: 14px/17px "DejaVu Sans Mono", monospace; }
       #out { white-space: pre; position: relative; }
     </style><div id="wrap"><div id="out"></div></div>`;
@@ -159,10 +187,17 @@ async function openTerminal(page: Page, baseURL: string): Promise<void> {
         computeSize: () => engine.renderer.computeSize(),
       },
     });
+    const out = document.getElementById("out")!;
+    new MutationObserver(() => {
+      const read = /read (\d+)/.exec(out.textContent)?.[1];
+      if (read !== undefined) {
+        probe.paints[read] ??= performance.now();
+      }
+    }).observe(out, { childList: true, subtree: true, characterData: true });
     engine.renderer.updateFontMetrics();
     engine.connection.connect();
     window.__engine = engine;
-  });
+  }, touchAction);
 }
 
 interface Drag {
@@ -204,13 +239,20 @@ async function drag(page: Page, d: Drag): Promise<void> {
   await cdp.detach();
 }
 
-// Two fingers 80 px apart spread to 280 px about a still midpoint.
-async function pinch(page: Page): Promise<void> {
+// Two fingers 80 px apart spread to 280 px about a still midpoint, or, with
+// `oneStill`, the upper finger holds still while the lower one moves 100 px down.
+async function pinch(page: Page, oneStill = false): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
-  const points = (half: number) => [
-    { x: 200 - half, y: 400, id: 0 },
-    { x: 200 + half, y: 400, id: 1 },
-  ];
+  const points = (half: number) =>
+    oneStill
+      ? [
+          { x: 200, y: 360, id: 0 },
+          { x: 200, y: 360 + 2 * half, id: 1 },
+        ]
+      : [
+          { x: 200 - half, y: 400, id: 0 },
+          { x: 200 + half, y: 400, id: 1 },
+        ];
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(40) });
   for (let k = 1; k <= 20; k++) {
     await cdp.send("Input.dispatchTouchEvent", {
@@ -225,6 +267,8 @@ async function pinch(page: Page): Promise<void> {
 
 const cellHeight = (page: Page): Promise<number> =>
   page.evaluate(() => window.__engine!.renderer.cellSize().height);
+
+const scale = (page: Page): Promise<number> => page.evaluate(() => window.visualViewport!.scale);
 
 const scrollTop = (page: Page): Promise<number> =>
   page.evaluate(() => document.getElementById("wrap")!.scrollTop);
@@ -284,33 +328,43 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     expect(wheelCells(got).size).toBe(1);
   });
 
-  test("a fast swipe keeps sending reports after the finger lifts", async ({ page }) => {
-    await drag(page, { fromY: 700, toY: 300, steps: 5, stepMs: 16 });
-    await expect
-      .poll(
-        () =>
-          page.evaluate(
-            () => window.__probe!.reports.filter((t) => t > window.__probe!.touchEndAt).length,
-          ),
-        { timeout: 3000 },
-      )
-      .toBeGreaterThan(0);
+  test("a slow swipe in 3 px steps is still taken and reported", async ({ page }) => {
+    const h = await cellHeight(page);
+    await drag(page, { fromY: 600, toY: 300, steps: 100, stepMs: 16, restMs: 150 });
     const got = await settledLog(log);
     expect(count(got, WHEEL_UP)).toBe(0);
-    expect(wheelCells(got).size).toBe(1);
+    expect(Math.abs(count(got, WHEEL_DOWN) - 300 / h)).toBeLessThanOrEqual(1);
+  });
+
+  test("a fast swipe keeps sending reports after the finger lifts, and every one arrives", async ({
+    page,
+  }) => {
+    const h = await cellHeight(page);
+    // The drag alone moves 400 px, so every report past its whole rows is the fling's.
+    const dragRows = Math.trunc(400 / h);
+    await drag(page, { fromY: 700, toY: 300, steps: 5, stepMs: 16 });
+    await expect
+      .poll(() => count(readLog(log), WHEEL_DOWN), { timeout: 3000 })
+      .toBeGreaterThan(dragRows);
+    const got = await settledLog(log);
+    expect(onlyWheelDownAtOneCell(got)).toBe(true);
+    expect(await page.evaluate(() => window.__probe!.reports.length)).toBe(count(got, WHEEL_DOWN));
+    // The program repainted the row under the finger while it was down.
+    expect(
+      await page.evaluate(() => {
+        const p = window.__probe!;
+        const t = p.touchTarget as Node;
+        return !t.isConnected || t.textContent !== p.touchText;
+      }),
+    ).toBe(true);
   });
 
   test("a tap during a fling stops it and reaches the program as nothing", async ({ page }) => {
+    const dragRows = Math.trunc(400 / (await cellHeight(page)));
     await drag(page, { fromY: 700, toY: 300, steps: 5, stepMs: 16 });
     await expect
-      .poll(
-        () =>
-          page.evaluate(
-            () => window.__probe!.reports.filter((t) => t > window.__probe!.touchEndAt).length,
-          ),
-        { timeout: 3000 },
-      )
-      .toBeGreaterThan(0);
+      .poll(() => count(readLog(log), WHEEL_DOWN), { timeout: 3000 })
+      .toBeGreaterThan(dragRows);
     await page.touchscreen.tap(100, 170);
     const got = await settledLog(log);
     const { reports, touchStartAt } = await page.evaluate(() => window.__probe!);
@@ -328,19 +382,61 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     expect(count(got, WHEEL_UP) + count(got, WHEEL_DOWN)).toBe(0);
   });
 
-  test("measures the round trip from a wheel report to the repaint", async ({ page }) => {
+  // One row per step, each sent only after the previous step's repaint showed
+  // its own read counter, so every sample pairs one report with its own paint.
+  test("measures the round trip from a wheel report to its repaint", async ({ page }) => {
     const h = await cellHeight(page);
-    await drag(page, { fromY: 700, toY: 700 - 30 * h, steps: 30, stepMs: 60, restMs: 150 });
+    const readNow = (): Promise<number> =>
+      page.evaluate(() =>
+        Number(/read (\d+)/.exec(document.getElementById("out")!.textContent)?.[1] ?? 0),
+      );
+    const cdp = await page.context().newCDPSession(page);
+    const at = (y: number) => [{ x: 200, y, id: 0 }];
+    const t0 = Date.now() / 1000;
+    let events = 0;
+    const stamp = (): number => t0 + 0.016 * events++;
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: at(700),
+      timestamp: stamp(),
+    });
+    // Chromium sends no touchmove inside its own slop, so the claim moves 40 px
+    // and its reports settle before the first measured step.
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: at(660),
+      timestamp: stamp(),
+    });
     await settledLog(log);
-    const { reports, frames } = await page.evaluate(() => window.__probe!);
-    const rtts = reports
-      .map((t) => {
-        const reply = frames.find((f) => f >= t);
-        return reply === undefined ? undefined : reply - t;
-      })
-      .filter((x): x is number => x !== undefined)
-      .sort((a, b) => a - b);
-    expect(rtts.length).toBeGreaterThanOrEqual(25);
+    const rtts: number[] = [];
+    for (let k = 1; k <= 30; k++) {
+      const next = (await readNow()) + 1;
+      const sent = await page.evaluate(() => window.__probe!.reports.length);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: at(660 - k * h),
+        timestamp: stamp(),
+      });
+      await page.waitForFunction((n) => window.__probe!.paints[String(n)] !== undefined, next);
+      const sample = await page.evaluate(
+        ({ n, sent }) => {
+          const p = window.__probe!;
+          return p.reports.length === sent + 1 ? p.paints[String(n)]! - p.reports[sent]! : null;
+        },
+        { n: next, sent },
+      );
+      expect(sample).not.toBeNull();
+      rtts.push(sample!);
+    }
+    // Lifted 200 ms after the last step on the gesture's clock: no fling.
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+      timestamp: stamp() + 0.2,
+    });
+    await cdp.detach();
+    rtts.sort((a, b) => a - b);
+    expect(count(await settledLog(log), WHEEL_DOWN)).toBe(Math.trunc(40 / h) + 30);
     const line =
       `touch round trip on loopback: n=${String(rtts.length)} ` +
       `median=${percentile(rtts, 50).toFixed(1)}ms p95=${percentile(rtts, 95).toFixed(1)}ms`;
@@ -415,13 +511,32 @@ test.describe("a program tracking the mouse on the normal screen", () => {
 
   test("a pinch moves nothing and zooms nothing", async ({ page }) => {
     const before = await scrollTop(page);
-    const scale = await page.evaluate(() => window.visualViewport!.scale);
+    const zoom = await scale(page);
     await pinch(page);
     await page.waitForTimeout(300);
     expect(Math.abs((await scrollTop(page)) - before)).toBeLessThanOrEqual(1);
-    expect(await page.evaluate(() => window.visualViewport!.scale)).toBe(scale);
+    expect(await scale(page)).toBe(zoom);
     expect(await settledLog(log)).toBe("");
   });
+
+  // Chromium's touch emulation zooms no dispatched pinch whatever touch-action
+  // says, so these assert the controller's part: it cancels none of the moves,
+  // which is what would suppress the zoom.
+  for (const touchAction of ["pan-x pan-y", "manipulation"]) {
+    test(`a pinch with one finger still is left to the host (${touchAction})`, async ({ page }) => {
+      await openTerminal(page, baseURL, touchAction);
+      await page.waitForFunction(() => window.__engine!.modes.getMouseMode() === 1000);
+      const before = await scrollTop(page);
+      await pinch(page, true);
+      await page.waitForTimeout(300);
+      expect(await page.evaluate(() => window.__probe!.cancelledMoves)).toBe(0);
+      if (touchAction === "pan-x pan-y") {
+        expect(Math.abs((await scrollTop(page)) - before)).toBeLessThanOrEqual(1);
+        expect(await page.evaluate(() => window.__engine!.scroll.isUserScrolledUp())).toBe(false);
+      }
+      expect(await settledLog(log)).toBe("");
+    });
+  }
 });
 
 test.describe("a program on the normal screen without mouse tracking", () => {
@@ -448,6 +563,16 @@ declare const WTE: Pick<typeof import("../src/index.js"), "createTerminalEngine"
 declare global {
   interface Window {
     __engine?: TerminalEngine;
-    __probe?: { reports: number[]; frames: number[]; touchStartAt: number; touchEndAt: number };
+    __probe?: Probe;
   }
+}
+
+interface Probe {
+  reports: number[];
+  paints: Record<string, number>;
+  touchStartAt: number;
+  touchTarget: EventTarget | null;
+  // The touched node's text at touchstart, to tell that a repaint replaced it.
+  touchText: string | null;
+  cancelledMoves: number;
 }

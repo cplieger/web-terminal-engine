@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -170,6 +171,32 @@ func TestTakeEphemeralToken_boundsAFlood(t *testing.T) {
 	if state.takeEphemeralToken() {
 		t.Errorf("takeEphemeralToken() granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
 	}
+}
+
+// TestEphemeralInput_fastestTouchSwipeArrivesWhole sends what the web client
+// sends for its fastest supported touch gesture (1000 wheel reports a second,
+// four per payload, three payloads per 120 Hz frame) for two seconds, then a
+// click, and requires every byte of it on the PTY in order.
+func TestEphemeralInput_fastestTouchSwipeArrivesWhole(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, state, drain := ephemeralFixture(t)
+		batch := strings.Repeat("\x1b[<65;200;60M", 4)
+		var want strings.Builder
+		for range 240 {
+			for range 3 {
+				h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: batch})
+				want.WriteString(batch)
+			}
+			time.Sleep(8333 * time.Microsecond)
+		}
+		for _, click := range []string{sgrPressReport, "\x1b[<0;10;5m"} {
+			h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: click})
+			want.WriteString(click)
+		}
+		if got := drain(); got != want.String() {
+			t.Errorf("PTY received %d bytes, want all %d sent", len(got), want.Len())
+		}
+	})
 }
 
 // TestControlDisposition_knownControls pins that both new controls are

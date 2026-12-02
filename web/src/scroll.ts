@@ -40,12 +40,6 @@ export interface ScrollController {
   scrollToBottom(opts?: { smooth?: boolean }): void;
   /** Move one viewport up (-1), which stops following, or down (1), which follows again at the bottom. */
   scrollByPage(direction: -1 | 1): void;
-  /**
-   * Move the view by `deltaPx` (positive toward the bottom) as the user's own
-   * scroll: leaving the bottom stops following and reaching it follows again.
-   * A non-finite delta is ignored.
-   */
-  scrollBy(deltaPx: number): void;
   /** Whether the user has scrolled away from the bottom (auto-follow disengaged). */
   isUserScrolledUp(): boolean;
   /** The viewport's current scroll offset; 0 once disposed. */
@@ -58,11 +52,21 @@ export interface ScrollController {
   dispose(): void;
 }
 
+/** The controller `createScrollController` returns: a `ScrollController` that also moves by a delta. */
+export interface HistoryScrollController extends ScrollController {
+  /**
+   * Move the view by `deltaPx` (positive toward the bottom) as the user's own
+   * scroll: leaving the bottom stops following and reaching it follows again.
+   * Returns whether the offset moved; a zero or non-finite delta moves nothing.
+   */
+  scrollBy(deltaPx: number): boolean;
+}
+
 /**
  * Creates the scroll controller for `opts.scrollEl`, following from
  * construction. Throws, holding nothing, when the listener cannot be attached.
  */
-export function createScrollController(opts: ScrollControllerOptions): ScrollController {
+export function createScrollController(opts: ScrollControllerOptions): HistoryScrollController {
   let scrollEl: HTMLElement | null = opts.scrollEl;
   const win = opts.scrollEl.ownerDocument.defaultView;
   let following = true;
@@ -510,9 +514,9 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     }
   }
 
-  function scrollBy(deltaPx: number): void {
+  function scrollBy(deltaPx: number): boolean {
     if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0) {
-      return;
+      return false;
     }
     settle();
     intentUnconfirmed = false;
@@ -523,6 +527,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     } else if (deltaPx > 0 && atBottom()) {
       setFollowing(true);
     }
+    return expectedTop !== top;
   }
 
   function isUserScrolledUp(): boolean {

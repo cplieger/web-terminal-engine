@@ -9,10 +9,12 @@ const (
 	maxEphemeralInputBytes = 64
 
 	// ephemeralBurst/ephemeralRefill bound this UNCOUNTED write path, which the
-	// reliable path's outbox and ack ledger do not reach. 8 ms (125/s) clears the
-	// 120/s a coalesced drag produces on a 120 Hz display.
+	// reliable path's outbox and ack ledger do not reach. 2 ms (500/s) clears a
+	// touch fling at the web client's 8000 px/s cap over 8 px rows: 1000 wheel
+	// reports a second, at least four per payload. Payloads are capped, so the
+	// bound stays 32 KB/s.
 	ephemeralBurst  = 240.0
-	ephemeralRefill = 8 * time.Millisecond
+	ephemeralRefill = 2 * time.Millisecond
 )
 
 // takeEphemeralToken spends one token from the socket's ephemeral-input bucket,

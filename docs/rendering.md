@@ -82,7 +82,7 @@ Mouse input is best-effort, and `sendReport` returns whether a report reached a 
 - A release is sent only for a press that was delivered.
 - A drag reports a held button only while the application believes that button is down.
 - After a reconnect, `resyncGesture()` releases a button left pressed. The connection calls it once the server has declared its capabilities. A gesture whose tracking mode has since been turned off is dropped instead, because a release nobody asked for reaches the program as typed input.
-- Motion is coalesced to one report per animation frame, the latest one. Press, release and wheel are never coalesced, because a wheel report is a step count and dropping one loses scroll distance.
+- Motion is coalesced to one report per animation frame, the latest one. Press, release and wheel are never coalesced, because a wheel report is a step count and dropping one loses scroll distance. A touch swipe's wheel reports of one move or frame go out as runs of identical reports, at most 64 bytes per `sendReport` call, so each run costs the server's input limit one payload.
 
 `disarmGesture()` forgets a held gesture and stops a touch swipe or fling without reporting anything. Call it when you point one terminal's socket at a different session, so that session is not sent a release for a press it never saw.
 
@@ -90,19 +90,21 @@ Mouse input is best-effort, and `sendReport` returns whether a report reached a 
 
 While the application has mouse tracking on, on the normal or the alternate screen, a one-finger vertical swipe sends wheel reports instead of scrolling the page. It sends one report per rendered row of finger travel: wheel down (button 65) while the finger moves up, wheel up (button 64) while it moves down. Every report of a swipe carries the cell where the touch started and no modifier. A fast move sends every row it crossed in the same event.
 
-When the finger lifts while still moving, a fling keeps sending reports. Its velocity decays exponentially with a 325 ms time constant, the curve [Ariya Hidayat describes](https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2) for iOS's normal deceleration. Android's limits decide when it starts: no fling after the finger rested 40 ms before lifting or below 50 px/s, and a launch speed of at most 8000 px/s. A new touch, tracking turning off, `disarmGesture()`, `dispose()` and the page being hidden each stop it. A tap that stops a fling stops it without reaching the application: the controller cancels that touch's `touchend`, so the browser sends no mouse events or click for it, as a native scroller consumes the touch that stops its fling.
+When the finger lifts while still moving, a fling keeps sending reports. Its velocity decays exponentially with a 325 ms time constant, the curve [Ariya Hidayat describes](https://ariya.io/2013/11/javascript-kinetic-scrolling-part-2) for iOS's normal deceleration. Android's limits decide when it starts: no fling after the finger rested 40 ms before lifting or below 50 px/s, and a launch speed of at most 8000 px/s. A new touch, any change of the modes that decide what the reports say (tracking turning off, the modes becoming unknown, the encoding switching between cells and pixels), `disarmGesture()`, `dispose()` and the page being hidden each stop it at once, so a fling never resumes into a program that turned tracking on again. A tap that stops a fling stops it without reaching the application: the controller cancels that touch's `touchend`, so the browser sends no mouse events or click for it, as a native scroller consumes the touch that stops its fling. This holds through a mode change while the finger is down. Where the browser does not let the `touchend` be cancelled, the controller reports none of the mouse events that follow it at the lifted point within a second.
 
-The controller takes a swipe only after it has travelled 8 px, Android's touch slop, more vertically than horizontally, and only when the browser still lets it cancel that move; a move it cannot cancel means the browser has started scrolling, and the swipe stays the browser's. Until then it cancels nothing, so these keep their behaviour:
+The controller takes a swipe only after it has travelled 8 px, Android's touch slop, more vertically than horizontally, within 400 ms of the touch, Android's long-press timeout, and only when the browser still lets it cancel that move. A move it cannot cancel means the browser has started scrolling: the swipe stays the browser's, and a swipe already taken stops reporting and launches no fling. Until then it cancels nothing, so these keep their behaviour:
 
 - A tap reaches the application through the browser's compatibility mouse events, as one press and one release.
-- A long press still selects text or opens the host's menu.
+- A long press still selects text or opens the host's menu, even when the finger drifts past the slop after 400 ms.
 - A horizontal swipe stays the page's.
 
 With tracking off the controller handles no touch, and a swipe scrolls the history natively. It then holds no `touchmove` or `touchend` listener that could cancel, so the browser starts that scroll without waiting for the page: it adds them when the application turns tracking on and removes them when tracking turns off.
 
-While tracking is on, a two-finger vertical drag, and its fling, scroll the history. Pass `scrollHistory`, which `createTerminalEngine` wires to the scroll controller's `scrollBy`. Without it the browser keeps the gesture, but Chromium treats any scroll with more than one finger as a pinch for `touch-action` and blocks it wherever pinch zoom is disallowed ([crbug.com/632525](https://crbug.com/632525)), so under `touch-action: pan-x pan-y` it scrolls nothing.
+While tracking is on, a two-finger vertical drag, and its fling, scroll the history. The controller takes it once a finger has moved 8 px with both fingers moving the same way, more vertically than horizontally, and their spread changing less than their midpoint moves. A pinch or a rotation is never taken and stays the host's, zoom included. Pass `scrollHistory`, which `createTerminalEngine` wires to the scroll controller's `scrollBy`; it returns whether the history moved, and a coast against the end of the history stops at once, so the next tap is a click. Without it the browser keeps the gesture, but Chromium treats any scroll with more than one finger as a pinch for `touch-action` and blocks it wherever pinch zoom is disallowed ([crbug.com/632525](https://crbug.com/632525)), so under `touch-action: pan-x pan-y` it scrolls nothing.
 
-The controller counts only the fingers that touched down on the terminal. A finger resting elsewhere on the page, such as on a toolbar, is not part of the gesture, so a one-finger swipe beside it still sends wheel reports.
+The controller counts only the fingers that touched down on the terminal, each until its own lift, even after a repaint removed the node it touched. A finger resting elsewhere on the page, such as on a toolbar, is not part of the gesture, so a one-finger swipe beside it still sends wheel reports.
+
+Touch needs `modes.subscribe`. A controller given only the four mode readers handles the mouse and the wheel and leaves every touch to the browser.
 
 The host's `touch-action` over the terminal must disallow double-tap zoom, as `pan-x pan-y` does. Otherwise the browser waits about 300 ms after each tap before it sends the tap's mouse events.
 
@@ -118,7 +120,7 @@ Focus is not mouse input. `connection.setClientFocus(focused)` reports whether t
 
 - `scrollToBottom({ smooth })` follows the output again from the moment it is called. With `smooth: true` the browser animates the move, and the output that arrives during the animation is pinned when the animation ends.
 - `scrollByPage(-1)` moves one viewport up and stops following. `scrollByPage(1)` moves one viewport down and follows again if it reaches the bottom.
-- `scrollBy(deltaPx)` moves the view by that many pixels, positive toward the bottom, as the reader's own scroll: leaving the bottom stops following and reaching it follows again. The move is clamped to the content, and a delta that is not a finite number is ignored.
+- `scrollBy(deltaPx)` moves the view by that many pixels, positive toward the bottom, as the reader's own scroll: leaving the bottom stops following and reaching it follows again. The move is clamped to the content, a delta that is not a finite number is ignored, and it returns whether the offset moved. It is on the `HistoryScrollController` that `createScrollController` returns, not on the `ScrollController` interface the renderer takes.
 
 It also has two seams for the renderer:
 

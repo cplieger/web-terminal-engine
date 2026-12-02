@@ -6,7 +6,11 @@ export type { TerminalEngine, TerminalEngineOptions } from "./terminal.js";
 export { createRenderer } from "./render.js";
 export type { Renderer, RendererOptions, ViewMemory } from "./render.js";
 export { createScrollController } from "./scroll.js";
-export type { ScrollController, ScrollControllerOptions } from "./scroll.js";
+export type {
+  HistoryScrollController,
+  ScrollController,
+  ScrollControllerOptions,
+} from "./scroll.js";
 export {
   createConnection,
   MAX_OUTBOX_BYTES,

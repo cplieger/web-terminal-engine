@@ -1,11 +1,12 @@
-//go:build linux
+//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd
 
 // Command e2etestprogram is the program the Playwright touch tests run under
 // e2etestserver: it prints numbered history lines, turns on the requested
 // screen and mouse modes, appends every byte it reads to a log file, and after
-// each read repaints every visible row with a read counter. The repaint replaces
-// the row spans under a finger mid-gesture, as a full-screen program does on
-// each wheel report, and its frame is the reply the round-trip measurement times.
+// each read repaints every visible row, full width, with a read counter. The
+// repaint replaces the row span under a finger mid-gesture, as a full-screen
+// program does on each wheel report, and its counter is what the round-trip
+// measurement times.
 package main
 
 import (
@@ -14,7 +15,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -60,14 +63,34 @@ func run(logPath string, alt bool, mouse, lines int) error {
 		return fmt.Errorf("write: %w", err)
 	}
 
+	// It paints at start and on each resize too, so the rows are full-width
+	// spans before the first touch whenever the server sizes the PTY.
+	var mu sync.Mutex
+	reads := 0
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, unix.SIGWINCH)
+	if err := repaint(0); err != nil {
+		return err
+	}
+	go func() {
+		for range winch {
+			mu.Lock()
+			_ = repaint(reads)
+			mu.Unlock()
+		}
+	}()
 	buf := make([]byte, 4096)
-	for reads := 1; ; reads++ {
+	for {
 		n, rerr := os.Stdin.Read(buf)
 		if n > 0 {
 			if _, err := sink.Write(buf[:n]); err != nil {
 				return fmt.Errorf("write log: %w", err)
 			}
-			if err := repaint(reads); err != nil {
+			mu.Lock()
+			reads++
+			err := repaint(reads)
+			mu.Unlock()
+			if err != nil {
 				return err
 			}
 		}
@@ -80,7 +103,7 @@ func run(logPath string, alt bool, mouse, lines int) error {
 // makeRaw is cfmakeraw(3): no echo, no line buffering, no signal keys and no
 // output processing, so every byte the terminal sends reaches the log as sent.
 func makeRaw(fd int) error {
-	t, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	t, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
 	if err != nil {
 		return err
 	}
@@ -91,7 +114,7 @@ func makeRaw(fd int) error {
 	t.Cflag |= unix.CS8
 	t.Cc[unix.VMIN] = 1
 	t.Cc[unix.VTIME] = 0
-	return unix.IoctlSetTermios(fd, unix.TCSETS, t)
+	return unix.IoctlSetTermios(fd, ioctlSetTermios, t)
 }
 
 func repaint(reads int) error {
@@ -105,7 +128,7 @@ func repaint(reads int) error {
 		if row > 0 {
 			out.WriteString("\r\n")
 		}
-		fmt.Fprintf(&out, "row %d read %d\x1b[K", row, reads)
+		fmt.Fprintf(&out, "%-*s", int(ws.Col), fmt.Sprintf("row %d read %d", row, reads))
 	}
 	if _, err := os.Stdout.WriteString(out.String()); err != nil {
 		return fmt.Errorf("repaint: %w", err)

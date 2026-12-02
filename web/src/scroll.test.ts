@@ -3,11 +3,11 @@
 // container never is, so follow-transition tests reach the bottom first.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createScrollController, type ScrollController } from "./scroll.js";
+import { createScrollController, type HistoryScrollController } from "./scroll.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import { makeClampingScrollEl, makeDeferredClampScrollEl } from "./test-helpers/scroll-fixture.js";
 
-let scroll: ScrollController;
+let scroll: HistoryScrollController;
 
 function makeScrollEl(scrollHeight: number, clientHeight: number): HTMLElement {
   const el = document.createElement("div");

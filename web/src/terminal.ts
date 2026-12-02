@@ -2,7 +2,11 @@ import { type Connection, type ConnectionCallbacks, createConnection } from "./c
 import { createModeState, type ModeSnapshot, type ModeState } from "./modes.js";
 import { createMouseController, type MouseController } from "./mouse.js";
 import { createRenderer, type Renderer } from "./render.js";
-import { createScrollController, type ScrollController } from "./scroll.js";
+import {
+  createScrollController,
+  type HistoryScrollController,
+  type ScrollController,
+} from "./scroll.js";
 
 /** What `createTerminalEngine` binds to and forwards to its five parts. */
 export interface TerminalEngineOptions {
@@ -53,7 +57,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
   let connection: Connection;
   const built: { dispose(): void }[] = [];
   let modes: ModeState;
-  let scroll: ScrollController;
+  let scroll: HistoryScrollController;
   let mouse: MouseController;
   try {
     modes = createModeState(opts.initialModes);
@@ -86,9 +90,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       cellSize: () => renderer.cellSize(),
       gridSize: () => renderer.gridSize(),
       sendReport: (data) => connection.sendEphemeral(data),
-      scrollHistory: (deltaPx) => {
-        scroll.scrollBy(deltaPx);
-      },
+      scrollHistory: (deltaPx) => scroll.scrollBy(deltaPx),
     });
     built.push(mouse);
     const consumer = opts.callbacks;

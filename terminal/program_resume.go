@@ -36,11 +36,14 @@ const (
 	// is running; the lag only lengthens the grace below.
 	resumeOwnerPoll = 250 * time.Millisecond
 	// resumeOwnerGone is the reason validateResumeOwner gives for a pid that
-	// is not running; verify then looks the pid up in the session.
+	// is not running; classifyOwner then looks the pid up in the session.
 	resumeOwnerGone = "owner not running"
 	// resumeOwnerUnreadable is the reason for a pid /proc could not be read
 	// for; it proves neither that the pid runs nor that it is gone.
 	resumeOwnerUnreadable = "owner unreadable"
+	// resumeHeadUnknown is the reason for any pid while the first process's
+	// identity has not been read.
+	resumeHeadUnknown = "session process unknown"
 )
 
 // programResumeGrace is how long a record outlives its owner's exit. The
@@ -544,37 +547,79 @@ type resumeVerdict struct {
 	gone bool
 }
 
-// verify parses body and validates its pid through /proc, outside r.mu. A
-// command from a pid outside the session is rejected; a clear or a rejected
-// report keeps its verdict and only learns whether the pid is in the session.
-// A pid knownOwnerLocked knows counts as in the session once it stops
-// running, and for a clear or a rejected report also when /proc cannot be
-// read: removing a record needs no proof the pid still runs.
+// ownerClass is what the session can prove about a report's pid.
+type ownerClass uint8
+
+const (
+	// ownerOutside: not the first process or a descendant, or gone and
+	// holding nothing the session knows.
+	ownerOutside ownerClass = iota
+	// ownerLive: runs, and is the first process or a descendant.
+	ownerLive
+	// ownerGone: stopped running, and is the first process or a record's
+	// owner, so its identity is the one the session holds.
+	ownerGone
+	// ownerUnreadableHead: /proc cannot read the first process, which its
+	// pid still names because it is unreaped until headExited.
+	ownerUnreadableHead
+	// ownerUnreadable: /proc cannot read the pid or an ancestor, or the
+	// first process is not known yet; nothing is proven.
+	ownerUnreadable
+)
+
+// resumeOwnerID is a report pid's class, with its identity and ancestors
+// when live or gone, and otherwise the reason a command from it is rejected.
+type resumeOwnerID struct {
+	reason string
+	chain  []procIdentity
+	id     procIdentity
+	class  ownerClass
+}
+
+// classifyOwner reads pid through /proc, outside r.mu, and classifies it.
+func (r *resumeRecords) classifyOwner(pid int) resumeOwnerID {
+	id, chain, reason := validateResumeOwner(pid, r.learnHead())
+	if reason == "" {
+		return resumeOwnerID{id: id, chain: chain, class: ownerLive}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch reason {
+	case resumeOwnerGone:
+		if r.head.pid != 0 && pid == r.head.pid {
+			return resumeOwnerID{id: r.head, class: ownerGone}
+		}
+		if o, ok := r.owners[pid]; ok {
+			return resumeOwnerID{id: o.id, chain: slices.Clone(o.chain), class: ownerGone}
+		}
+	case resumeOwnerUnreadable, resumeHeadUnknown:
+		if pid == r.headPID && r.headGoneAt.IsZero() {
+			return resumeOwnerID{reason: resumeOwnerUnreadable, class: ownerUnreadableHead}
+		}
+		return resumeOwnerID{reason: reason, class: ownerUnreadable}
+	}
+	return resumeOwnerID{reason: reason, class: ownerOutside}
+}
+
+// verify parses body and classifies its pid, outside r.mu. A command is kept
+// only from a live or gone owner and is otherwise rejected. Any report from
+// the first process or a descendant, including one whose /proc entry cannot
+// be read, can end the restored record.
 func (r *resumeRecords) verify(body string, now time.Time) resumeVerdict {
 	rep, verdict := vt.ParseProgramResume(body, r.token, now)
 	v := resumeVerdict{rep: rep, verdict: verdict}
 	if verdict == vt.ProgramResumeIgnored || rep.PID == 0 {
 		return v
 	}
-	owner, chain, reason := validateResumeOwner(rep.PID, r.learnHead())
-	command := verdict == vt.ProgramResumeAccepted && !rep.Clear
-	if reason == resumeOwnerGone || (reason == resumeOwnerUnreadable && !command) {
-		r.mu.Lock()
-		var known bool
-		owner, chain, known = r.knownOwnerLocked(rep.PID)
-		r.mu.Unlock()
-		if known {
-			v.gone = reason == resumeOwnerGone
-			reason = ""
-		}
-	}
-	v.inSession = reason == ""
+	o := r.classifyOwner(rep.PID)
+	v.inSession = o.class == ownerLive || o.class == ownerGone || o.class == ownerUnreadableHead
+	v.gone = o.class == ownerGone
 	switch {
-	case !command:
-	case reason != "":
-		v.verdict, v.rep.Reason = vt.ProgramResumeRejected, reason
+	case verdict != vt.ProgramResumeAccepted || rep.Clear:
+	case o.reason != "":
+		v.verdict, v.rep.Reason = vt.ProgramResumeRejected, o.reason
 	default:
-		v.owner, v.chain = owner, chain
+		v.owner, v.chain = o.id, o.chain
 	}
 	return v
 }
@@ -669,20 +714,6 @@ func (r *resumeRecords) recordOfLocked(pid int) *resumeOwner {
 	return nil
 }
 
-// knownOwnerLocked returns the identity and ancestors the session already
-// holds for pid, for a pid /proc no longer shows running or cannot read: the
-// first process's, or those of the owner of pid's record. false for any
-// other pid.
-func (r *resumeRecords) knownOwnerLocked(pid int) (owner procIdentity, chain []procIdentity, known bool) {
-	if r.head.pid != 0 && pid == r.head.pid {
-		return r.head, nil, true
-	}
-	if o, ok := r.owners[pid]; ok {
-		return o.id, slices.Clone(o.chain), true
-	}
-	return procIdentity{}, nil, false
-}
-
 // removeLocked removes the records of v's pid, its own and the restored
 // record when the pid is in the session, and reports whether it held any.
 func (r *resumeRecords) removeLocked(v *resumeVerdict) bool {
@@ -721,7 +752,7 @@ func (r *resumeRecords) noteTimeLocked(pid int, t int64, now time.Time) bool {
 // it, and returns its identity and ancestors, or the reason it fails.
 func validateResumeOwner(pid int, head procIdentity) (owner procIdentity, chain []procIdentity, reason string) {
 	if head.pid == 0 {
-		return procIdentity{}, nil, "session process unknown"
+		return procIdentity{}, nil, resumeHeadUnknown
 	}
 	id, ppid, st := readProcIdentity(pid)
 	switch st {

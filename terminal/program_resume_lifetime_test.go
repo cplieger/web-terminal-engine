@@ -153,6 +153,17 @@ func TestProgramResume_unreadableProcIsNotAnExit(t *testing.T) {
 			t.Errorf("chosen = %+v, want the restored record ended", rec)
 		}
 	})
+	t.Run("the first process's command still ends the restored record", func(t *testing.T) {
+		head := spawn(t, "sleep", "60").Process.Pid
+		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
+		r.started(head)
+		failProcStat(t, syscall.EMFILE)
+		now := time.Now()
+		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("other"))}, now)
+		if rec, ok := r.chosen(now); ok {
+			t.Errorf("chosen = %+v, want the restored record ended and the command rejected", rec)
+		}
+	})
 	t.Run("a new owner is not validated", func(t *testing.T) {
 		head := spawn(t, "sleep", "60").Process.Pid
 		r := newTestRecords(t, nil)

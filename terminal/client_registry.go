@@ -35,9 +35,9 @@ type clientRegistry struct {
 	heldGen uint64
 	mu      sync.Mutex
 	// anyFocused mirrors "some registered client reports its widget focused" so
-	// the DEC 1004 derivation reads it with one load. handlePTYData reads it once
-	// per PTY chunk, and r.mu is the lock the flush dispatcher, the input path
-	// and every attach already contend for.
+	// the DEC 1004 derivation reads it with one load. replyLoop reads it under
+	// h.mu on each pass handlePTYRead wakes, and r.mu is the lock the flush
+	// dispatcher, the input path and every attach already contend for.
 	anyFocused atomic.Bool
 }
 

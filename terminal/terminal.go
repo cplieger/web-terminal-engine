@@ -1267,6 +1267,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 		rows = defaultRows
 	}
 	h.contain = h.beginContainment(cmd)
+	principal := ownUID()
 	ptmx, err := startSessionPTY(cmd, cols, rows)
 	// The cgroup fd is only needed at clone time; holding it would leak one
 	// descriptor per session. Released on the failure path too.
@@ -1282,6 +1283,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	}
 	h.ptmx = ptmx
 	h.cmd = cmd
+	h.resume.launched(principal, ownUID())
 	h.head = openHeadProbe(cmd.Process.Pid)
 	h.started.Store(true)
 	if h.startTimer != nil {

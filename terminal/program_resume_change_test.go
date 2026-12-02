@@ -3,7 +3,6 @@
 package terminal
 
 import (
-	"os"
 	"testing"
 	"time"
 )
@@ -62,12 +61,11 @@ func TestProgramResume_changeCallback(t *testing.T) {
 	t.Run("reports that change no record make no call", func(t *testing.T) {
 		opt, calls := changeSignal()
 		h, _ := startResumeSession(t, `exec sleep 60`, opt)
-		tok, pid, outside := h.resume.token, headPID(h), os.Getpid()
+		tok, pid := h.resume.token, headPID(h)
 		for name, report := range map[string][]byte{
-			"a report under another token":       resumeReport("other", pid, time.Now().Unix(), resumeArgv("a")),
-			"a clear with no record to end":      resumeReport(tok, pid, time.Now().Unix(), "clear=1"),
-			"a command from outside the session": resumeReport(tok, outside, time.Now().Unix(), resumeArgv("a")),
-			"a clear from outside the session":   resumeReport(tok, outside, time.Now().Unix(), "clear=1"),
+			"a report under another token":      resumeReport("other", pid, time.Now().Unix(), resumeArgv("a")),
+			"a clear with no record to end":     resumeReport(tok, pid, time.Now().Unix(), "clear=1"),
+			"a rejection with no record to end": resumeReport(tok, pid, time.Now().Unix(), resumeArgv("./a")),
 		} {
 			h.handlePTYData(report)
 			select {
@@ -82,19 +80,7 @@ func TestProgramResume_changeCallback(t *testing.T) {
 		}
 	})
 
-	t.Run("an owner's exit ends its record", func(t *testing.T) {
-		opt, calls := changeSignal()
-		h, dir := startResumeSession(t, `sleep 60 & echo $! > kids; exec sleep 61`, opt)
-		kid := awaitPIDs(t, dir, "kids", 1)[0]
-		h.handlePTYData(resumeReport(h.resume.token, kid, time.Now().Unix(), resumeArgv("prog")))
-		drain(calls)
-		killPID(t, kid)
-		if rec, ok := awaitChange(t, h, calls, "after the owner's grace"); ok {
-			t.Fatalf("record at the call = %+v; want none once the grace passed", rec)
-		}
-	})
-
-	t.Run("the first process's exit ends every record", func(t *testing.T) {
+	t.Run("the first process's exit ends the record", func(t *testing.T) {
 		opt, calls := changeSignal()
 		h, _ := startResumeSession(t, `sleep 0.5; exit 3`, opt)
 		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), resumeArgv("prog")))

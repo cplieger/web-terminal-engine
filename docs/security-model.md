@@ -54,7 +54,7 @@ The engine logs one line when a session's process starts, and its `command` attr
 
 A session built with `WithProgramResume(true)` accepts `OSC 7577` reports, which name a command a host may run later as the server's user. [Program resume](program-resume.md) covers the protocol.
 
-The token in `OSC7577_TOKEN` is what keeps displayed text from creating a record. A file shown with `cat`, a log being followed or a program run over `ssh` does not know the token, so its reports fail the `mac` check and are ignored. A recording of the terminal's output holds only `mac` values, and a replayed report is ignored once its `time` is more than 60 seconds old or older than the owner's last accepted report.
+The token in `OSC7577_TOKEN` is what keeps displayed text from creating a record. A file shown with `cat`, a log being followed or a program run over `ssh` does not know the token, so its reports fail the `mac` check and are ignored. A recording of the terminal's output holds only `mac` values, and a replayed report is ignored once its `time` is more than 60 seconds old or older than the session's last accepted report.
 
 The token does not defend against processes of the same user or root. They can read it from `/proc/<pid>/environ`, and the protocol treats them as trusted. It also does not defend against a program that holds the token with fewer rights than the server, such as a sandboxed tool. The program that starts such a child should remove `OSC7577_TOKEN` from its environment.
 

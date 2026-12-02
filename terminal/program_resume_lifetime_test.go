@@ -3,18 +3,14 @@
 package terminal
 
 import (
-	"bytes"
+	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
-	"strconv"
-	"syscall"
 	"testing"
 	"time"
 )
 
 // newTestRecords returns a record set with no handler, so a test drives
-// every step itself and no watcher polls behind it.
+// every step itself.
 func newTestRecords(t *testing.T, restored *ProgramResume) *resumeRecords {
 	t.Helper()
 	r := newResumeRecords(&handlerConfig{
@@ -28,193 +24,144 @@ func newTestRecords(t *testing.T, restored *ProgramResume) *resumeRecords {
 	return r
 }
 
-// spawn starts argv as the session's first process and reaps it at cleanup.
-func spawn(t *testing.T, argv ...string) *exec.Cmd {
-	t.Helper()
-	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- fixed test commands
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %v: %v", argv, err)
+// recordArgv0 is the first argv element of the record chosen at now, or ""
+// when none is.
+func recordArgv0(r *resumeRecords, now time.Time) string {
+	rec, ok := r.chosen(now)
+	if !ok {
+		return ""
 	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	return cmd
+	return rec.Argv[0]
 }
 
-// awaitZombie polls until pid has exited and is not yet reaped.
-func awaitZombie(t *testing.T, pid int) {
-	t.Helper()
-	deadline := time.Now().Add(waitPatience)
-	for {
-		stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") // #nosec G304 -- procfs path built from a numeric pid
-		if _, after, ok := bytes.CutLast(stat, []byte(")")); ok && bytes.HasPrefix(bytes.TrimSpace(after), []byte("Z")) {
-			return
+// TestProgramResume_lifetime: every report kind against every state of the
+// session's first process, from no record, a restored one and a reported
+// one. The spec's rules: a record is the last accepted report's command; a
+// rejection or clear with a usable pid removes it; an ignored report or one
+// with no usable pid changes nothing; a first process that exits on its own
+// ends the record once the grace after its exit has passed, and counts as
+// running inside it; a closed session applies nothing and keeps its record.
+func TestProgramResume_lifetime(t *testing.T) {
+	const head = 4242
+	base := time.Now()
+	grace := programResumeGrace
+	states := []struct {
+		enter func(r *resumeRecords) time.Time // returns when the report is read
+		name  string
+		// want per kind: "new" the report's command, "none", or "start" the
+		// record held before the report.
+		want  map[string]string
+		lasts bool // the record outlives a read long after the report
+	}{
+		{
+			name:  "running",
+			enter: func(*resumeRecords) time.Time { return base },
+			want:  map[string]string{"command": "new", "clear": "none", "rejected": "none", "need rejected": "none", "malformed after the mac": "none", "ignored": "start", "no usable pid": "start"},
+			lasts: true,
+		},
+		{
+			name: "exited inside the grace",
+			enter: func(r *resumeRecords) time.Time {
+				r.headExited(base)
+				return base.Add(grace / 2)
+			},
+			want: map[string]string{"command": "new", "clear": "none", "rejected": "none", "need rejected": "none", "malformed after the mac": "none", "ignored": "start", "no usable pid": "start"},
+		},
+		{
+			name: "exited past the grace",
+			enter: func(r *resumeRecords) time.Time {
+				r.headExited(base)
+				return base.Add(grace + time.Millisecond)
+			},
+			want: map[string]string{"command": "none", "clear": "none", "rejected": "none", "need rejected": "none", "malformed after the mac": "none", "ignored": "none", "no usable pid": "none"},
+		},
+		{
+			name: "closed, then exited",
+			enter: func(r *resumeRecords) time.Time {
+				r.freeze(base)
+				r.headExited(base.Add(time.Millisecond))
+				return base.Add(grace / 2)
+			},
+			want:  map[string]string{"command": "start", "clear": "start", "rejected": "start", "need rejected": "start", "malformed after the mac": "start", "ignored": "start", "no usable pid": "start"},
+			lasts: true,
+		},
+	}
+	starts := []struct {
+		build func(t *testing.T) *resumeRecords
+		name  string
+		argv0 string
+	}{
+		{name: "no record", build: func(t *testing.T) *resumeRecords { return newTestRecords(t, nil) }},
+		{name: "restored", argv0: "restored", build: func(t *testing.T) *resumeRecords {
+			return newTestRecords(t, &ProgramResume{Argv: []string{"restored"}})
+		}},
+		{name: "reported", argv0: "held", build: func(t *testing.T) *resumeRecords {
+			r := newTestRecords(t, nil)
+			r.apply([]string{resumeBody(r.token, head, base.Unix()-5, resumeArgv("held"))}, base)
+			return r
+		}},
+	}
+	at := base.Unix()
+	kinds := []struct {
+		body func(token string) string
+		name string
+	}{
+		{name: "command", body: func(tok string) string { return resumeBody(tok, head+1, at, resumeArgv("new")) }},
+		{name: "clear", body: func(tok string) string { return resumeBody(tok, head+1, at, "clear=1") }},
+		{name: "rejected", body: func(tok string) string {
+			return resumeBody(tok, head+1, at, resumeArgv("new")+":"+resumeCwd("relative"))
+		}},
+		{name: "need rejected", body: func(tok string) string { return resumeBody(tok, head+1, at, resumeArgv("new")+":need=zzz") }},
+		{name: "malformed after the mac", body: func(tok string) string { return resumeBody(tok, head+1, at, resumeArgv("new")+":junk") }},
+		{name: "ignored", body: func(string) string { return resumeBody("another-token-of-26-chars0", head, at, "clear=1") }},
+		{name: "no usable pid", body: func(tok string) string { return signResumeBody(tok, fmt.Sprintf("time=%d:clear=1", at)) }},
+	}
+	for _, st := range states {
+		for _, s := range starts {
+			for _, k := range kinds {
+				t.Run(st.name+", "+s.name+", "+k.name, func(t *testing.T) {
+					r := s.build(t)
+					r.started(head)
+					now := st.enter(r)
+					before := recordArgv0(r, now)
+					changed := r.apply([]string{k.body(r.token)}, now)
+					want := st.want[k.name]
+					switch want {
+					case "start":
+						want = s.argv0
+					case "none":
+						want = ""
+					}
+					got := recordArgv0(r, now)
+					if got != want {
+						t.Errorf("record = %q, want %q", got, want)
+					}
+					if changed != (got != before) {
+						t.Errorf("apply reported changed = %v; the record went from %q to %q", changed, before, got)
+					}
+					later := base.Add(10 * grace)
+					wantLater := ""
+					if st.lasts {
+						wantLater = want
+					}
+					if got := recordArgv0(r, later); got != wantLater {
+						t.Errorf("record long after = %q, want %q", got, wantLater)
+					}
+				})
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("pid %d never became a zombie within %v", pid, waitPatience)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-// TestProgramResume_reportVerifiedBeforeTheFirstProcessExits: the first
-// process exits between a report's /proc check and its store; the record
-// still ends with the grace counted from that exit.
-func TestProgramResume_reportVerifiedBeforeTheFirstProcessExits(t *testing.T) {
-	head := spawn(t, "sleep", "60").Process.Pid
-	r := newTestRecords(t, nil)
-	r.started(head)
-	now := time.Now()
-	v := r.verify(resumeBody(r.token, head, now.Unix(), resumeArgv("prog")), now)
-	r.headExited(now)
-	r.mu.Lock()
-	reason, _ := r.applyLocked(&v, now)
-	r.mu.Unlock()
-	if reason != "" {
-		t.Fatalf("applyLocked = %q, want accepted", reason)
+// TestProgramResume_restoredRecordTakesTheFirstPID: a restored record names
+// the session's first process once it starts.
+func TestProgramResume_restoredRecordTakesTheFirstPID(t *testing.T) {
+	r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}, PID: 77})
+	if rec, _ := r.chosen(time.Now()); rec.PID != 0 {
+		t.Errorf("PID before the start = %d, want 0", rec.PID)
 	}
-	if _, ok := r.chosen(now); !ok {
-		t.Fatal("the record is not held inside the grace")
+	r.started(4242)
+	if rec, _ := r.chosen(time.Now()); rec.PID != 4242 {
+		t.Errorf("PID = %d, want the first process's 4242", rec.PID)
 	}
-	if rec, ok := r.chosen(now.Add(programResumeGrace + time.Millisecond)); ok {
-		t.Errorf("chosen after the grace = %+v, want none", rec)
-	}
-}
-
-// TestProgramResume_firstProcessAlreadyAZombie: a first process that
-// reported and exited before its identity was read still owns the session,
-// so its clear ends the restored record.
-func TestProgramResume_firstProcessAlreadyAZombie(t *testing.T) {
-	head := spawn(t, "true").Process.Pid
-	awaitZombie(t, head)
-	r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
-	r.started(head)
-	r.mu.Lock()
-	got := r.head.pid
-	r.mu.Unlock()
-	if got != head {
-		t.Fatalf("head pid = %d, want the zombie %d", got, head)
-	}
-	now := time.Now()
-	r.headExited(now)
-	r.apply([]string{resumeBody(r.token, head, now.Unix(), "clear=1")}, now)
-	if rec, ok := r.chosen(now); ok {
-		t.Errorf("chosen after the first process's clear = %+v, want none", rec)
-	}
-}
-
-// failProcStat makes every /proc stat read fail with err until the test ends.
-func failProcStat(t *testing.T, err error) {
-	t.Helper()
-	old := readProcStat
-	readProcStat = func(int) ([]byte, error) { return nil, err }
-	t.Cleanup(func() { readProcStat = old })
-}
-
-// TestProgramResume_unreadableProcIsNotAnExit: a failed /proc read neither
-// ends a running owner's record nor validates a new owner.
-func TestProgramResume_unreadableProcIsNotAnExit(t *testing.T) {
-	t.Run("a running owner keeps its record", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, nil)
-		r.started(head)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog"))}, now)
-		read := readProcStat
-		readProcStat = func(int) ([]byte, error) { return nil, syscall.EMFILE }
-		r.check(now)
-		readProcStat = read
-		later := now.Add(3 * programResumeGrace)
-		r.check(later)
-		if _, ok := r.chosen(later); !ok {
-			t.Error("one failed /proc read ended a running owner's record")
-		}
-	})
-	t.Run("the first process's clear still ends the restored record", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
-		r.started(head)
-		failProcStat(t, syscall.EMFILE)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), "clear=1")}, now)
-		if rec, ok := r.chosen(now); ok {
-			t.Errorf("chosen = %+v, want the restored record ended", rec)
-		}
-	})
-	t.Run("the first process's rejected report still ends the restored record", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
-		r.started(head)
-		failProcStat(t, syscall.EMFILE)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog")+":"+resumeCwd("relative"))}, now)
-		if rec, ok := r.chosen(now); ok {
-			t.Errorf("chosen = %+v, want the restored record ended", rec)
-		}
-	})
-	t.Run("the first process's command still ends the restored record", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
-		r.started(head)
-		failProcStat(t, syscall.EMFILE)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("other"))}, now)
-		if rec, ok := r.chosen(now); ok {
-			t.Errorf("chosen = %+v, want the restored record ended and the command rejected", rec)
-		}
-	})
-	t.Run("a new owner is not validated", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, nil)
-		r.started(head)
-		failProcStat(t, syscall.EMFILE)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog"))}, now)
-		if rec, ok := r.chosen(now); ok {
-			t.Errorf("chosen = %+v, want no record from an unreadable owner", rec)
-		}
-	})
-}
-
-// failProcStatOnce makes the next /proc stat read fail with EMFILE.
-func failProcStatOnce(t *testing.T) {
-	t.Helper()
-	old := readProcStat
-	failed := false
-	readProcStat = func(pid int) ([]byte, error) {
-		if !failed {
-			failed = true
-			return nil, syscall.EMFILE
-		}
-		return old(pid)
-	}
-	t.Cleanup(func() { readProcStat = old })
-}
-
-// TestProgramResume_unreadableFirstProcessIsReadAgain: a failed read of the
-// first process when it starts leaves it to be read at the next report.
-func TestProgramResume_unreadableFirstProcessIsReadAgain(t *testing.T) {
-	t.Run("a later command from it is accepted", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, nil)
-		failProcStatOnce(t)
-		r.started(head)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), resumeArgv("prog"))}, now)
-		if _, ok := r.chosen(now); !ok {
-			t.Error("the first process's command was not accepted")
-		}
-	})
-	t.Run("a later clear from it ends the restored record", func(t *testing.T) {
-		head := spawn(t, "sleep", "60").Process.Pid
-		r := newTestRecords(t, &ProgramResume{Argv: []string{"prog"}})
-		failProcStatOnce(t)
-		r.started(head)
-		now := time.Now()
-		r.apply([]string{resumeBody(r.token, head, now.Unix(), "clear=1")}, now)
-		if rec, ok := r.chosen(now); ok {
-			t.Errorf("chosen = %+v, want the restored record ended", rec)
-		}
-	})
 }

@@ -31,11 +31,9 @@ const (
 	programResumeMACLen    = 64
 )
 
-// ProgramResumeWindow is how far a report's time may sit from the terminal's
-// clock, the Program Resume Protocol's SHOULD value for time. A report time
-// kept for the per-pid ordering rule can be dropped once it is older than
-// this, since it orders no report ParseProgramResume still lets through.
-const ProgramResumeWindow = 60 * time.Second
+// programResumeWindow is how far a report's time may sit from the terminal's
+// clock, the Program Resume Protocol's SHOULD value for time.
+const programResumeWindow = 60 * time.Second
 
 // ProgramResumeVerdict is what the Program Resume Protocol makes of one report.
 type ProgramResumeVerdict uint8
@@ -138,7 +136,7 @@ func programResumeTime(signed string, now time.Time) (unix int64, reason string)
 		if !ok {
 			return 0, "time malformed or too large"
 		}
-		n, window := now.Unix(), int64(ProgramResumeWindow/time.Second)
+		n, window := now.Unix(), int64(programResumeWindow/time.Second)
 		if t < n-window || t > n+window {
 			return 0, "time outside the window"
 		}

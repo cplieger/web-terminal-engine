@@ -231,4 +231,4 @@ The engine waits on the processes it spawns, and nothing else. A server running 
 
 ### Platforms
 
-The PTY needs a Unix-like system such as Linux or macOS. Session reaping and program resume do nothing outside Linux. `NewContainment` returns an error there, and the process-based title falls back to the command's name.
+The PTY needs a Unix-like system such as Linux or macOS. Session reaping does nothing outside Linux. `NewContainment` returns an error there, and the process-based title falls back to the command's name.

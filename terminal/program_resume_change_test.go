@@ -3,6 +3,10 @@
 package terminal
 
 import (
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,4 +96,47 @@ func TestProgramResume_changeCallback(t *testing.T) {
 			t.Fatalf("record at the call = %+v; want none once the grace passed", rec)
 		}
 	})
+}
+
+// TestProgramResume_changeCallbackHoldsTheReader: fn runs on the reader with
+// no engine lock held, and the reader reads nothing more until it returns, so
+// a host that saves from fn has the change saved before the next output.
+func TestProgramResume_changeCallbackHoldsTheReader(t *testing.T) {
+	var h atomic.Pointer[Handler]
+	seen, release := make(chan ProgramResume, 1), make(chan struct{})
+	var once sync.Once
+	opt := WithProgramResumeChange(func() {
+		once.Do(func() {
+			rec, _ := h.Load().ProgramResume()
+			seen <- rec
+			<-release
+		})
+	})
+	script := `while [ ! -e go ]; do sleep 0.05; done
+body=$(printf 'pid=%s:time=%s:%s' "$$" "$(date +%s)" "argv=$(printf prog | base64)")
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum | cut -c1-64)
+printf '\033]7577;%s:mac=%s\007' "$body" "$mac"
+sleep 0.3
+printf 'NEXT-OUTPUT'
+exec sleep 60`
+	started, dir := startResumeSession(t, script, opt)
+	h.Store(started)
+	t.Cleanup(func() { close(release) })
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case rec := <-seen:
+		if len(rec.Argv) != 1 || rec.Argv[0] != "prog" {
+			t.Fatalf("record read inside fn = %+v, want argv prog", rec)
+		}
+	case <-time.After(waitPatience):
+		t.Fatalf("fn never ran within %v", waitPatience)
+	}
+	time.Sleep(time.Second) // the output was written 0.3 s after the report
+	if screenContains(started, "NEXT-OUTPUT") {
+		t.Fatal("the reader read the next output while fn was still running")
+	}
+	release <- struct{}{}
+	awaitMainScreenText(t, started, "NEXT-OUTPUT")
 }

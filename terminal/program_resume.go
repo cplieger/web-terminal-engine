@@ -138,11 +138,12 @@ func WithProgramResume(on bool) Option {
 
 // WithProgramResumeChange calls fn each time the session's record may have
 // changed: after the reports of one PTY read stored or removed it, and once
-// the grace after the first process's exit has passed. A host that saves the
-// record calls ProgramResume or CaptureSessionSet from it, or wakes the
-// goroutine that does. fn runs on the PTY reader or a timer goroutine, may
-// run more than once per change, and must not block. It has no effect
-// without WithProgramResume(true).
+// the grace after the first process's exit has passed. fn runs with no engine
+// lock held, on the PTY reader, which reads nothing more until fn returns, or
+// on a timer goroutine. A host may save the record from fn (ProgramResume,
+// CaptureSessionSet), so the change is saved before the session's next output
+// is read; fn must not wait for a session to close. It may run more than once
+// per change, and has no effect without WithProgramResume(true).
 func WithProgramResumeChange(fn func()) Option {
 	return func(c *handlerConfig) { c.programResumeChange = fn }
 }

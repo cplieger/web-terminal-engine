@@ -3124,6 +3124,52 @@ describe("the page hiding or its window losing focus", () => {
   });
 });
 
+describe("a tap with tracking off keeps its click", () => {
+  // Down at (16, 200), `between` while it is down, then its pointerup, its
+  // uncancelable touchend and the browser's press, release and click.
+  function tap(between: () => void): { owned: boolean; prevented: boolean[] } {
+    track(0);
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    between();
+    const up = new PointerEvent("pointerup", { pointerType: "touch", clientX: 16, clientY: 200 });
+    const owned = mouse.touchOwned(up);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], 1040, false);
+    const prevented = (["mousedown", "mouseup", "click"] as const).map(
+      (type, i) => mouseAt(type, term, 16, 200, 1041 + i, "unknown").defaultPrevented,
+    );
+    return { owned, prevented };
+  }
+  const kept = { owned: false, prevented: [false, false, false] };
+
+  it("across a reconnect that makes the modes unknown, then known again", () => {
+    expect(
+      tap(() => {
+        modes.setKnown(false);
+        modes.setKnown(true);
+      }),
+    ).toEqual(kept);
+  });
+
+  it("across its window losing focus", () => {
+    expect(
+      tap(() => {
+        window.dispatchEvent(new FocusEvent("blur"));
+      }),
+    ).toEqual(kept);
+  });
+
+  it("across the page hiding and showing again", () => {
+    expect(
+      tap(() => {
+        const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        vis.mockRestore();
+      }),
+    ).toEqual(kept);
+  });
+});
+
 describe("a host callback that switches session inside a report", () => {
   function reentrant(): { term: HTMLElement; sent: string[] } {
     const term = document.createElement("div");

@@ -20,8 +20,8 @@ const MAX_FLING_PX_PER_MS = 8;
 // A press held this long before it moves is a long press, which never becomes a
 // scroll: Android's DEFAULT_LONG_PRESS_TIMEOUT, ViewConfiguration above.
 const LONG_PRESS_MS = 400;
-// A tap's compatibility mouse events follow its touchend, after the browser's
-// double-tap wait where the host allows double-tap zoom, at the tap's point.
+// A tap's mouse events follow its touchend (https://w3c.github.io/touch-events/#mouse-events),
+// after a double-tap wait of about 300 ms where zoom is allowed; 1000 ms covers it with margin.
 export const COMPAT_MOUSE_MS = 1000;
 const COMPAT_MOUSE_PX = 2 * TOUCH_SLOP_PX;
 // A spread change past twice the touch slop is a pinch: Android's
@@ -115,8 +115,9 @@ export type GestureEvent =
   /**
    * What the reports are built for. `mode` is "off" while the modes are
    * unknown. A new `modes` (tracking mode number, encoding, knownness) ends the
-   * gesture and makes every earlier touch's compatibility events the
-   * terminal's; a new `geometry` (grid and cell size) only ends the gesture.
+   * gesture and, unless `mode` is "off" before and after, makes every earlier
+   * touch's compatibility events the terminal's; a new `geometry` (grid and
+   * cell size) only ends the gesture.
    */
   | {
       readonly type: "context";
@@ -303,8 +304,8 @@ export interface GestureState {
   readonly guards: readonly CompatGuard[];
   readonly bucket: Bucket;
   /**
-   * Bumped by every reset (session switch, modes change, hidden page): a
-   * touch that started under an older generation is the terminal's.
+   * Bumped by a session switch, and by a modes change or hidden page while
+   * tracking is on: a touch that started under an older generation is the terminal's.
    */
   readonly generation: number;
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
@@ -387,10 +388,11 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
 }
 
 // A new grid moves every cell a report names, but a tap's compatibility events
-// are still the tap's: they are reported at the cell they land on.
+// are still the tap's: they are reported at the cell they land on. A change
+// between modes that both leave tracking off is like one: no program saw the touch.
 function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): void {
-  const modes = e.modes !== d.modes;
-  const geometry = e.geometry !== d.geometry;
+  const modes = e.modes !== d.modes && (d.mode !== "off" || e.mode !== "off");
+  const geometry = e.geometry !== d.geometry || e.modes !== d.modes;
   d.mode = e.mode;
   d.modes = e.modes;
   d.geometry = e.geometry;
@@ -406,9 +408,12 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
 // terminal showed before. A finger still down is ignored until it lifts; after
 // a session switch its end is cancelled too. A hidden page may never deliver
 // the lifts, so its guards close at `t` and its paths are let go; its contacts
-// stay, ignored, until they lift or a later touch list shows them gone.
+// stay, ignored, until they lift or a later touch list shows them gone. With
+// tracking off a hidden page owns no touch, as no program saw it.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
-  d.generation++;
+  if (kind !== "hidden" || d.mode !== "off") {
+    d.generation++;
+  }
   if (kind === "hidden") {
     d.guards = d.guards.map((g) =>
       g.open ? { ...g, open: false, until: t + COMPAT_MOUSE_MS } : g,
@@ -696,7 +701,7 @@ function movePendingTwo(d: Draft, p: PendingPhase, clock: Clock): void {
 // A claimed pan holds only while the pair still pans: a pinch or twist past its
 // threshold, or a move that is no pan, is the browser's from there on.
 function stillPans(p: PanPhase, a: Point, b: Point): boolean {
-  const shape = classifyTwoFinger(p.base[0], p.base[1], a, b, true);
+  const shape = classifyTwoFinger(p.base[0], p.base[1], a, b);
   return shape === "pan" || shape === "undecided";
 }
 
@@ -1204,18 +1209,17 @@ function panTravel(base: readonly [Point, Point], a: Point, b: Point): number {
 
 /**
  * What a two-finger movement from `a0`/`b0` to `a`/`b` is. A spread change past
- * the span slop is a pinch. A twist whose arc the midpoint's travel cannot
- * account for is a rotation, judged before either finger passes the slop (a
- * `claimed` pan on the angle alone); a lagging finger alone is otherwise no
- * twist. A pan moves both fingers mostly vertically the same way, its midpoint
- * farther than the spread change and the arc. Anything else is "other".
+ * the span slop is a pinch and an angle change past the rotate threshold is a
+ * rotation, both judged before either finger passes the slop, so a lagging
+ * finger pans only while the angle stays under the threshold. A pan moves both
+ * fingers mostly vertically the same way, its midpoint farther than the spread
+ * change and the arc. Anything else is "other".
  */
 export function classifyTwoFinger(
   a0: Point,
   b0: Point,
   a: Point,
   b: Point,
-  claimed = false,
 ): "undecided" | "pan" | "pinch" | "rotation" | "other" {
   const span0 = Math.hypot(b0.x - a0.x, b0.y - a0.y);
   const spread = Math.abs(Math.hypot(b.x - a.x, b.y - a.y) - span0);
@@ -1230,17 +1234,11 @@ export function classifyTwoFinger(
   const by = b.y - b0.y;
   const mid = Math.abs((ay + by) / 2);
   const arc = (turn * span0) / 2;
-  // Judged before the slop wait, so a pivot about a still finger is never
-  // reclaimed as a pan once that finger moves. A claimed pan is judged on the
-  // angle alone, since both fingers already moved.
-  if (turn > ROTATE_SLOP_RAD && (claimed || arc >= mid)) {
+  if (turn > ROTATE_SLOP_RAD) {
     return "rotation";
   }
   if (Math.hypot(ax, ay) < TOUCH_SLOP_PX || Math.hypot(bx, by) < TOUCH_SLOP_PX) {
     return "undecided";
-  }
-  if (turn > ROTATE_SLOP_RAD) {
-    return "rotation";
   }
   const vertical = Math.abs(ay) > Math.abs(ax) && Math.abs(by) > Math.abs(bx) && ay * by > 0;
   return vertical && Math.max(spread, arc) < mid ? "pan" : "other";

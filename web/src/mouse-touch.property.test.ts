@@ -133,8 +133,8 @@ const sequences = fc.record({
 });
 
 // Why the history says a touch is the terminal's: it stopped a fling the
-// history knows ran, it was down at a disarm, or a reset (a mode change, a
-// disarm, a hidden page) came between its start and its compatibility events.
+// history knows ran, it was down at a disarm, or a reset (a disarm, or a mode
+// change or hidden page with tracking on) came between its start and its compatibility events.
 type Cause = "stop" | "disarm" | "reset";
 
 interface Finger {
@@ -496,10 +496,12 @@ function replay(
       l.cause = owner(l.cause) ? l.cause : cause;
     }
   };
+  // No program saw a touch while tracking was off before and after the change.
   const rekey = (update: () => void): void => {
     const before = `${mode}:${String(known)}`;
+    const tracked = tracking();
     update();
-    if (`${mode}:${String(known)}` !== before) {
+    if (`${mode}:${String(known)}` !== before && (tracked || tracking())) {
       resetAll("reset");
     }
     applyModes();
@@ -600,7 +602,9 @@ function replay(
         for (const k of [...fingers.keys()]) {
           lift(k, false, false);
         }
-        resetAll("reset");
+        if (tracking()) {
+          resetAll("reset");
+        }
         hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
         hidden = false;
@@ -616,7 +620,12 @@ function replay(
         return;
       }
       case "trackpad": {
-        // A trackpad click far from every finger, each mouse event after its pointer event.
+        // A trackpad click far from every finger, each mouse event after its pointer
+        // event. None comes inside a tap's press, release and click, which the
+        // browser fires in one task.
+        if (owed.some((l) => l.next === "up" || l.next === "click")) {
+          return;
+        }
         const pointer = (type: string) =>
           term.dispatchEvent(
             new PointerEvent(type, {
@@ -627,9 +636,6 @@ function replay(
             }),
           );
         fling = "none";
-        for (const l of owed) {
-          l.overlapped ||= l.next === "up" || l.next === "click";
-        }
         pointer("pointerdown");
         mouseEvent("mousedown", 300, 40, false);
         pointer("pointerup");

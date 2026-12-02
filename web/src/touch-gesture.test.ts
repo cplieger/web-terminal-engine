@@ -8,6 +8,7 @@ import {
   COMPAT_MOUSE_MS,
   createGestureState,
   launchVelocity,
+  ownsTouch,
   step,
   type GestureEffect,
   type GestureEvent,
@@ -701,9 +702,9 @@ describe("classifyTwoFinger", () => {
     [
       "a finger still inside the slop",
       p(100, 200),
-      p(140, 200),
+      p(200, 200),
       p(100, 196),
-      p(140, 170),
+      p(200, 176),
       "undecided",
     ],
     [
@@ -750,8 +751,40 @@ describe("classifyTwoFinger", () => {
       p(169.3, 140),
       "rotation",
     ],
+    [
+      "a 17.2 degree twist whose pivot drifts 4 px",
+      p(100, 100),
+      p(180, 100),
+      p(100, 104),
+      p(100 + 80 * Math.cos(0.3), 104 + 80 * Math.sin(0.3)),
+      "rotation",
+    ],
   ] as const)("%s is %s", (_name, a0, b0, a, b, want) => {
     expect(classifyTwoFinger(a0, b0, a, b)).toBe(want);
+  });
+});
+
+describe("two fingers that twist before the drag is taken", () => {
+  it("a 17.2 degree twist whose pivot drifts 4 px, then straightens, is released and scrolls no history", () => {
+    const pivot = point(A, 100, 100);
+    const arm = point(B, 180, 100);
+    const twisted = [
+      { ...pivot, y: 104 },
+      { ...arm, x: 100 + 80 * Math.cos(0.3), y: 104 + 80 * Math.sin(0.3) },
+    ];
+    const s = run(tracking(), [start(0, pivot, arm), move(16, twisted)]);
+    const r = step(
+      s,
+      move(32, [
+        { ...pivot, y: 140 },
+        { ...arm, y: 140 },
+      ]),
+    );
+    expect([s.phase.kind, r.state.phase.kind, r.effects.map(describeEffect)]).toEqual([
+      "released",
+      "released",
+      [],
+    ]);
   });
 });
 
@@ -860,6 +893,51 @@ describe("a change to what the gesture's reports describe", () => {
       active: [{ id: A, x: 100, y: 200, target: null }, point(D, 60, 300)],
     });
     expect(r.state.phase.kind).toBe("released");
+  });
+});
+
+describe("a tap with tracking off keeps its compatibility events", () => {
+  const off = (known: boolean): GestureEvent => ({
+    type: "context",
+    mode: "off",
+    modes: `0 sgr ${known ? "known" : "unknown"}`,
+    geometry: GEOMETRY,
+  });
+  const mouse = (kind: "down" | "up" | "click", t: number): GestureEvent => ({
+    type: "mouse",
+    t,
+    kind,
+    source: "touch",
+    x: 50,
+    y: 50,
+  });
+  // A tap at (50, 50) down at 0 and lifted at 40 with an uncancelable end, `between`
+  // handled while it is down.
+  const tap = (between: readonly GestureEvent[]): { owned: boolean; effects: string[][] } => {
+    let s = run(createGestureState({ history: true }), [off(true), start(0, point(C, 50, 50))]);
+    s = run(s, between);
+    const owned = ownsTouch(s, { t: 40, x: 50, y: 50 });
+    s = run(s, [end(40, [point(C, 50, 50)], [], false)]);
+    const effects: string[][] = [];
+    for (const [i, kind] of (["down", "up", "click"] as const).entries()) {
+      const r = step(s, mouse(kind, 41 + i));
+      effects.push(r.effects.map(describeEffect));
+      s = r.state;
+    }
+    return { owned, effects };
+  };
+  it.each([
+    ["the modes becoming unknown and known again, as a reconnect does", [off(false), off(true)]],
+    ["the page hiding", [{ type: "hidden", t: 20 }]],
+  ] as const)("across %s", (_name, between) => {
+    expect(tap(between)).toEqual({ owned: false, effects: [[], [], []] });
+  });
+
+  it("not across a session switch, which makes them the terminal's", () => {
+    expect(tap([{ type: "disarm" }])).toEqual({
+      owned: true,
+      effects: [["suppress"], ["suppress"], ["suppress"]],
+    });
   });
 });
 

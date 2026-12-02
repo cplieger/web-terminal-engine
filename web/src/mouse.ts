@@ -958,9 +958,6 @@ export function createMouseController(
   }
 
   function onLeave(e: Event): void {
-    if (e.type === "blur" && e.target !== win) {
-      return;
-    }
     invalidate();
     dispatch({ type: "hidden", t: e.timeStamp + skew });
   }

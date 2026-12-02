@@ -161,8 +161,8 @@ const sequences = fc.record({
 });
 
 // Why the history says a touch is the terminal's: it stopped a fling the
-// history knows ran, it was down at a disarm, or a reset (a mode change, a
-// disarm, a hidden page) came between its start and its compatibility events.
+// history knows ran, it was down at a disarm, or a reset (a disarm, or a mode
+// change or hidden page with tracking on) came between its start and its compatibility events.
 type Cause = "stop" | "disarm" | "reset";
 
 interface Finger {
@@ -317,10 +317,12 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       l.cause = owner(l.cause) ? l.cause : cause;
     }
   };
+  // No program saw a touch while tracking was off before and after the change.
   const rekey = (update: () => void) => {
     const before = `${mode}:${String(known)}`;
+    const tracked = key() !== "off";
     update();
-    if (`${mode}:${String(known)}` !== before) {
+    if (`${mode}:${String(known)}` !== before && (tracked || key() !== "off")) {
       resetAll("reset");
     }
   };
@@ -467,7 +469,9 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         for (const k of [...fingers.keys()]) {
           liftUnseen(k);
         }
-        resetAll("reset");
+        if (key() !== "off") {
+          resetAll("reset");
+        }
         yield* apply({ type: "hidden", t });
         break;
       case "mouse":

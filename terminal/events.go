@@ -919,7 +919,7 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseC
 				return
 			}
 		case <-q.wake:
-			if !writeQueued(w, rc, q) {
+			if !writeQueued(ctx, w, rc, q) {
 				return
 			}
 		}
@@ -927,9 +927,11 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, rc *http.ResponseC
 }
 
 // writeQueued writes q's events in order until it is empty, and reports false
-// once the client is gone or the queue is closed.
-func writeQueued(w http.ResponseWriter, rc *http.ResponseController, q *subQueue) bool {
-	for {
+// once ctx is done, the client is gone or the queue is closed. It checks ctx
+// before each event, so a cancelled request on a slow client stops after the
+// frame in flight instead of draining the queue past a shutdown's grace.
+func writeQueued(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, q *subQueue) bool {
+	for ctx.Err() == nil {
 		ev, ok, open := q.next()
 		if !ok {
 			return open
@@ -938,6 +940,7 @@ func writeQueued(w http.ResponseWriter, rc *http.ResponseController, q *subQueue
 			return false
 		}
 	}
+	return false
 }
 
 // writeKeepAlive emits an SSE keepalive comment and flushes, returning false if

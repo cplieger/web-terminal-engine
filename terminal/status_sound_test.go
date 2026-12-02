@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -33,13 +34,21 @@ func (q *subQueue) take() ([]statusEvent, bool) {
 }
 
 // gatedFlushWriter is a ResponseWriter whose Flush reports on flushing and
-// waits on release until free is set, so a test controls a slow client.
+// waits on release until free is set, so a test controls a slow client. The
+// test's cleanup closes closed, which frees a writer still inside Flush.
 type gatedFlushWriter struct {
 	header   http.Header
 	flushing chan struct{}
 	release  chan struct{}
+	closed   chan struct{}
 	body     bytes.Buffer
 	free     atomic.Bool
+}
+
+func newGatedFlushWriter(t *testing.T) *gatedFlushWriter {
+	w := &gatedFlushWriter{header: http.Header{}, flushing: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	t.Cleanup(func() { close(w.closed) })
+	return w
 }
 
 func (w *gatedFlushWriter) Header() http.Header         { return w.header }
@@ -49,8 +58,46 @@ func (w *gatedFlushWriter) Flush() {
 	if w.free.Load() {
 		return
 	}
-	w.flushing <- struct{}{}
-	<-w.release
+	select {
+	case w.flushing <- struct{}{}:
+	case <-w.closed:
+		return
+	}
+	select {
+	case <-w.release:
+	case <-w.closed:
+	}
+}
+
+// startWriteQueued runs writeQueued on w and returns the channel its result
+// arrives on.
+func startWriteQueued(ctx context.Context, w *gatedFlushWriter, q *subQueue) <-chan bool {
+	done := make(chan bool, 1)
+	go func() { done <- writeQueued(ctx, w, http.NewResponseController(w), q) }()
+	return done
+}
+
+// awaitFlush waits for the writer to enter Flush, failing if it returns first
+// or does neither within five seconds.
+func (w *gatedFlushWriter) awaitFlush(t *testing.T, done <-chan bool) {
+	t.Helper()
+	select {
+	case <-w.flushing:
+	case open := <-done:
+		t.Fatalf("the writer returned %v before the flush", open)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the writer never flushed")
+	}
+}
+
+// releaseFlush lets the Flush awaitFlush saw return.
+func (w *gatedFlushWriter) releaseFlush(t *testing.T) {
+	t.Helper()
+	select {
+	case w.release <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no flush waited for release")
+	}
 }
 
 // soundServer is a manager with its background sweep stopped, so each test
@@ -171,8 +218,13 @@ func TestStatusSound_jsonKeys(t *testing.T) {
 	if got := string(obj["soundSeq"]); got != "1" {
 		t.Errorf("soundSeq = %s, want 1", got)
 	}
-	if got := string(obj["sound"]); got != `[{"volume":3,"duration":5,"note":13}]` {
-		t.Errorf("sound = %s, want [{\"volume\":3,\"duration\":5,\"note\":13}]", got)
+	var notes []map[string]any
+	if err := json.Unmarshal(obj["sound"], &notes); err != nil {
+		t.Fatalf("sound = %s: %v", obj["sound"], err)
+	}
+	want := []map[string]any{{"volume": float64(3), "duration": float64(5), "note": float64(13)}}
+	if !reflect.DeepEqual(notes, want) {
+		t.Errorf("sound = %s, want %v", obj["sound"], want)
 	}
 	if _, ok := obj["soundOnly"]; ok {
 		t.Error("the unexported soundOnly marker reached the wire")
@@ -346,23 +398,22 @@ func TestStatusSound_backpressure(t *testing.T) {
 			ev := statusEvent{ID: "s", Status: StatusIdle, Sound: chimeNotes, SoundSeq: uint64(i + 1), soundOnly: true}
 			m.broadcast(&ev)
 		}
-		w := &gatedFlushWriter{header: http.Header{}, flushing: make(chan struct{}), release: make(chan struct{})}
-		done := make(chan bool, 1)
-		go func() { done <- writeQueued(w, http.NewResponseController(w), q) }()
-		<-w.flushing
+		w := newGatedFlushWriter(t)
+		done := startWriteQueued(t.Context(), w, q)
+		w.awaitFlush(t, done)
 		ord := statusEvent{ID: "s", Status: StatusWorking}
 		for range subscriberBuffer {
 			m.broadcast(&ord)
 		}
-		w.release <- struct{}{}
-		<-w.flushing
+		w.releaseFlush(t)
+		w.awaitFlush(t, done)
 		removed := statusEvent{ID: "s", Status: StatusExited, Removed: true, ProgressValue: progressAbsent}
 		m.broadcast(&removed)
 		m.subsMu.Lock()
 		_, present := m.subs[q]
 		m.subsMu.Unlock()
 		w.free.Store(true)
-		w.release <- struct{}{}
+		w.releaseFlush(t)
 		var open bool
 		select {
 		case open = <-done:
@@ -376,6 +427,33 @@ func TestStatusSound_backpressure(t *testing.T) {
 		var last statusEvent
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[len(frames)-1], "data: ")), &last); err != nil || !last.Removed {
 			t.Fatalf("the connection's last frame = %q (%v), want the removal", frames[len(frames)-1], err)
+		}
+	})
+	t.Run("a cancelled request stops the writer before its next event", func(t *testing.T) {
+		m, _ := soundServer(t)
+		q, _ := m.subscribe()
+		for i := range subscriberBuffer {
+			ev := statusEvent{ID: "s", Status: StatusIdle, Sound: chimeNotes, SoundSeq: uint64(i + 1), soundOnly: true}
+			m.broadcast(&ev)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		w := newGatedFlushWriter(t)
+		done := startWriteQueued(ctx, w, q)
+		w.awaitFlush(t, done)
+		cancel()
+		w.releaseFlush(t)
+		select {
+		case open := <-done:
+			if open {
+				t.Error("writeQueued after cancellation = true, want false")
+			}
+		case <-w.flushing:
+			t.Fatal("the writer flushed a second event after its request was cancelled")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the writer never returned after its request was cancelled")
+		}
+		if n := strings.Count(w.body.String(), "data: "); n != 1 {
+			t.Errorf("the writer wrote %d frames, want the one in flight at the cancel", n)
 		}
 	})
 	t.Run("ordinary events still drop a subscriber that does not drain", func(t *testing.T) {

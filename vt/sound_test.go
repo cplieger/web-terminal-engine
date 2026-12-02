@@ -24,6 +24,7 @@ func TestDECPSQueuesNotes(t *testing.T) {
 		{name: "two sequences in order", seq: "\x1b[3;5;13,~\x1b[3;5;17,~", want: []SoundNote{{3, 5, 13}, {3, 5, 17}}},
 		{name: "? marker is not DECPS", seq: "\x1b[?3;5;13,~"},
 		{name: "> marker is not DECPS", seq: "\x1b[>3;5;13,~"},
+		{name: "a second intermediate is not DECPS", seq: "\x1b[3;5;13,!~"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -90,5 +91,13 @@ func TestCSICommaPrefixIsConsumed(t *testing.T) {
 	}
 	if got := s.TakeSound(); got != nil {
 		t.Errorf("TakeSound() after CSI 3 , A = %v, want nil", got)
+	}
+}
+
+func TestCSICommaPrefixKeepsPendingWrap(t *testing.T) {
+	s := New(3, 3)
+	s.Write([]byte("ABC\x1b[3,AZ"))
+	if got, want := screenRows(s), []string{"ABC", "Z", ""}; !slices.Equal(got, want) {
+		t.Errorf("rows after a full row, CSI 3 , A and Z = %q, want %q", got, want)
 	}
 }

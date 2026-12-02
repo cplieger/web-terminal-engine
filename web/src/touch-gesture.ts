@@ -32,8 +32,9 @@ const SPAN_SLOP_PX = 2 * TOUCH_SLOP_PX;
 // https://github.com/mapbox/mapbox-gestures-android/blob/master/library/src/main/java/com/mapbox/android/gestures/Constants.java
 const ROTATE_SLOP_RAD = (15.3 * Math.PI) / 180;
 // Wheel payloads a touch scroll may send: half the server's ephemeral input
-// bucket (500 payloads a second, burst 240), so presses, releases and per-frame
-// motion keep the other half. Steps over it stay owed and drain on later frames.
+// bucket (terminal/ephemeral_input.go: 500 payloads a second, burst 240), so
+// presses, releases and per-frame motion keep the other half. Steps over it
+// stay owed and drain on later frames.
 const TOUCH_PAYLOADS_PER_MS = 0.25;
 const TOUCH_PAYLOAD_BURST = 120;
 

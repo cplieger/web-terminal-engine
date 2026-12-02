@@ -599,3 +599,44 @@ func TestSessionSetSave_shutdownWithNoBudget(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionSetSave_deferredEntry: an entry plan defers is created nowhere
+// and stays saved at its place, record included, after the restore and
+// beside a later session, while the entries around it are restored.
+func TestSessionSetSave_deferredEntry(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{
+			{Alias: "alias-0"},
+			{Alias: "alias-1", PinnedTitle: "pin", ProgramResume: &ProgramResume{Argv: []string{"one"}}},
+			{Alias: "alias-2"},
+		},
+		Layout: SessionSetLayout{Left: new(0), Right: new(1), Selected: PaneRight, Handle: 0.5, Open: true},
+	}
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Alias: e.Alias, Defer: i == 1}, true
+	})
+	if err != nil || len(res.Restored) != 2 || res.Deferred != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 2 restored and 1 deferred", res, err)
+	}
+	if n := len(m.List()); n != 2 {
+		t.Errorf("%d sessions live, want the 2 that were not deferred", n)
+	}
+	kept := func(n int) func(SessionSet) bool {
+		return func(s SessionSet) bool {
+			return len(s.Sessions) == n && s.Sessions[1].Alias == "alias-1" && s.Sessions[1].PinnedTitle == "pin" &&
+				holdsArgv(s, "alias-1", "one") && s.Sessions[0].Alias == "alias-0" && s.Sessions[2].Alias == "alias-2"
+		}
+	}
+	l.awaitSaved(t, "keeping the deferred entry in place after the restore", kept(3))
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "keeping the deferred entry beside a later session", kept(4))
+	if _, err := m.CreateWith(CreateSpec{Defer: true}); err == nil {
+		t.Error("CreateWith(Defer) = nil error, want it refused outside a restore")
+	}
+}

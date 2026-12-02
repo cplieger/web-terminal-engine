@@ -280,8 +280,11 @@ type restoreProgress struct {
 	// failed marks the entries whose create failed; they stay saved while
 	// the progress lives.
 	failed []bool
-	uid    *int
-	layout SessionSetLayout
+	// deferred marks the entries plan deferred; they stay saved until
+	// Shutdown.
+	deferred []bool
+	uid      *int
+	layout   SessionSetLayout
 	// next is the first index the restore has not passed; an entry from it
 	// on without a session is still saved.
 	next      int
@@ -301,7 +304,7 @@ func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
 	}
 	return &restoreProgress{
 		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
-		uid: set.UID, layout: set.Layout, layoutGen: layoutGen,
+		deferred: make([]bool, len(entries)), uid: set.UID, layout: set.Layout, layoutGen: layoutGen,
 	}
 }
 
@@ -323,13 +326,23 @@ func (m *SessionManager) failRestoreEntry(p *restoreProgress, i int) {
 	m.saver.changed()
 }
 
+// deferRestoreEntry records that plan deferred entry i: it stays saved.
+func (m *SessionManager) deferRestoreEntry(p *restoreProgress, i int) {
+	m.mu.Lock()
+	p.next = i + 1
+	p.deferred[i] = true
+	m.mu.Unlock()
+	m.saver.changed()
+}
+
 // restoreSnapshot is a restoreProgress copy a capture merges outside mu.
 type restoreSnapshot struct {
-	entries []SessionSetEntry
-	created []*SessionID
-	failed  []bool
-	layout  SessionSetLayout
-	next    int
+	entries  []SessionSetEntry
+	created  []*SessionID
+	failed   []bool
+	deferred []bool
+	layout   SessionSetLayout
+	next     int
 	// storedLayout is whether the stored layout still applies: the restore
 	// runs and no client set one since it began.
 	storedLayout bool
@@ -344,7 +357,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 	}
 	return &restoreSnapshot{
 		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
-		layout: p.layout, next: p.next,
+		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
 		storedLayout: !p.stopped && m.layoutGen == p.layoutGen,
 		records:      ownsSet(p.uid),
 	}
@@ -352,7 +365,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 
 // merge places live, built with ids, into the stored order: each stored entry
 // becomes the live session that replaced it, or stays as stored when the
-// restore has not reached it or failed to create it, and the other live
+// restore has not reached it, deferred it or failed to create it, and the other live
 // sessions follow.
 func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 	pos := make(map[SessionID]int, len(ids))
@@ -370,7 +383,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 		case ok:
 			storedAt[i], liveAt[j] = len(out), len(out)
 			out = append(out, live.Sessions[j])
-		case p.created[i] == nil && (i >= p.next || p.failed[i]):
+		case p.created[i] == nil && (i >= p.next || p.failed[i] || p.deferred[i]):
 			storedAt[i] = len(out)
 			out = append(out, p.pendingEntry(i))
 		}

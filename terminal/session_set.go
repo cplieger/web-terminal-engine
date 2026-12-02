@@ -450,10 +450,11 @@ type RestoredSession struct {
 
 // RestoreResult is what RestoreSessionSet did: the sessions it created in
 // index order, how many entries it skipped (plan refused, or the restore
-// stopped before them) and how many creates failed.
+// stopped before them), how many plan deferred (CreateSpec.Defer) and how
+// many creates failed.
 type RestoreResult struct {
-	Restored        []RestoredSession
-	Skipped, Failed int
+	Restored                  []RestoredSession
+	Skipped, Deferred, Failed int
 }
 
 // RestoreSessionSet re-creates set through plan, then applies the stored order
@@ -491,13 +492,18 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	switch {
 	case stop != nil:
 		progress.stopped = true
+	case res.Deferred > 0:
+		progress.stopped = true
+		if len(res.Restored) > 0 {
+			clear(progress.failed)
+		}
 	case len(res.Restored) > 0 || res.Failed == 0:
 		m.restore = nil
 	}
 	m.mu.Unlock()
 	m.saver.changed()
 	m.logger.Info("session restore: done",
-		"restored", len(res.Restored), "skipped", res.Skipped, "failed", res.Failed)
+		"restored", len(res.Restored), "skipped", res.Skipped, "deferred", res.Deferred, "failed", res.Failed)
 	return res, stop
 }
 
@@ -524,6 +530,11 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, pl
 		if !ok {
 			m.passRestoreEntry(progress, i)
 			res.Skipped++
+			continue
+		}
+		if spec.Defer {
+			m.deferRestoreEntry(progress, i)
+			res.Deferred++
 			continue
 		}
 		info, err := m.createWith(spec, false, func(id SessionID) {

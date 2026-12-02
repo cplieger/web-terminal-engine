@@ -390,12 +390,22 @@ type CreateSpec struct {
 	Alias string
 	// PinnedTitle is sanitized like SetSessionPinnedTitle; "" pins nothing.
 	PinnedTitle string
+	// Defer is a RestorePlan answer: create nothing now and keep the stored
+	// entry, record included, in every save until Shutdown, so the next start
+	// restores it again. CreateWith refuses it.
+	Defer bool
 }
+
+// errDeferOutsideRestore is CreateWith's answer to a spec with Defer set.
+var errDeferOutsideRestore = errors.New("terminal: CreateSpec.Defer is a restore plan answer")
 
 // CreateWith creates one session from spec. The alias and pinned title are in
 // place before the session is first listed or streamed. After Shutdown it
 // returns ErrManagerClosed and starts nothing.
 func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
+	if spec.Defer {
+		return SessionInfo{}, errDeferOutsideRestore
+	}
 	return m.createWith(spec, false, nil)
 }
 

@@ -280,7 +280,7 @@ func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (change
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !open && !r.frozenAt.IsZero() {
+	if !open {
 		r.log.Debug("terminal: program resume report not accepted",
 			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
 		return false

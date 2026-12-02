@@ -1060,8 +1060,13 @@ func (m *SessionManager) WithdrawStatusLatch(id SessionID, want string, seq uint
 	return true
 }
 
+// ErrTeardownUnfinished is wrapped by Shutdown's error when a session's
+// teardown or the manager's loops did not finish within the budget.
+var ErrTeardownUnfinished = errors.New("terminal: session teardown unfinished")
+
 // Shutdown ends every session and waits for their teardown, bounded by ctx;
-// its error wraps ctx.Err() and names the unfinished teardowns. With
+// its error wraps ctx.Err() and ErrTeardownUnfinished, naming the unfinished
+// teardowns. With
 // WithSessionSetSave it first saves the set as it stood at the call, records
 // read before each close included, and wraps ErrSaveUnfinished when that save
 // failed or outlasted ctx; no save starts after a nil return. A manager is
@@ -1150,12 +1155,12 @@ func awaitTeardown(ctx context.Context, victims []*session, loopsDone chan struc
 		}
 	}
 	if outstanding > 0 {
-		return fmt.Errorf("terminal: %d of %d session teardowns unfinished: %w",
-			outstanding, len(victims), ctx.Err())
+		return fmt.Errorf("%w: %d of %d sessions: %w",
+			ErrTeardownUnfinished, outstanding, len(victims), ctx.Err())
 	}
 	if loopsDone != nil {
 		if err := waitClosed(ctx, loopsDone); err != nil {
-			return fmt.Errorf("terminal: manager loops unfinished: %w", err)
+			return fmt.Errorf("%w: manager loops: %w", ErrTeardownUnfinished, err)
 		}
 	}
 	return nil

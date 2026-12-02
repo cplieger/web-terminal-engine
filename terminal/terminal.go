@@ -493,6 +493,9 @@ type Handler struct {
 	// ensureStarted, which makes wait() a no-op on an unspawned handler.
 	// Guarded by h.mu.
 	done chan struct{}
+	// readDone closes when readLoop returns. Nil until ensureStarted. Guarded
+	// by h.mu.
+	readDone chan struct{}
 	// dirty is 1-buffered so markDirty pokes coalesce; an idle flushLoop
 	// sleeps on it with no ticker.
 	dirty     chan struct{}
@@ -704,6 +707,19 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 func (h *Handler) wait(ctx context.Context) error {
 	h.mu.Lock()
 	done := h.done
+	h.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	return waitClosed(ctx, done)
+}
+
+// waitRead blocks until readLoop has returned, or ctx expires: after Close,
+// every report of a read begun before it has then applied. Returns nil for a
+// handler that never started.
+func (h *Handler) waitRead(ctx context.Context) error {
+	h.mu.Lock()
+	done := h.readDone
 	h.mu.Unlock()
 	if done == nil {
 		return nil
@@ -1209,6 +1225,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 
 	// PTY reader goroutine — feeds VT screen and notifies clients.
 	readDone := make(chan struct{})
+	h.readDone = readDone
 	h.wg.Go(func() {
 		defer close(readDone)
 		h.readLoop(ctx)

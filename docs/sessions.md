@@ -35,7 +35,7 @@ Each `POST /api/sessions` starts a process, at its first client's size (below). 
 
 The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`.
 
-`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. When the budget runs out, it reports how many sessions were still unfinished. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
+`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. When the budget runs out, it reports how many sessions were still unfinished. `ShutdownCapture(ctx, resume)` does the same and also returns the session set it ended, as [Restoring sessions](session-restore.md#capturing-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
 
 ## The REST routes
 

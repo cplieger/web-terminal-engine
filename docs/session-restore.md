@@ -14,6 +14,8 @@ The `resume` callback returns a token per session, for example the conversation 
 
 The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, unless it still holds a record inside the one-second exit grace, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits, then records the same way.
 
+For the last save before the process exits, call `(*SessionManager).ShutdownCapture(ctx, resume)` in place of `Shutdown`. It captures the same set, ends every session, and waits until each PTY read that began before the close has applied its reports, so a clear or a replacement the reader had already read is in the set. A `CaptureSessionSet` followed by `Shutdown` can miss it. The set is returned even when the teardown overran `ctx`.
+
 ## Reading it back
 
 Marshal the set with `encoding/json` and store it. A set that holds records is as sensitive as a shell startup file. Write it atomically with owner-only permissions: write a temporary file, sync it, rename it over the old file, then sync the directory. A crash then leaves the old set or the new one, never a partial file. Read it back with a bounded read, refusing a file over `MaxSessionSetBytes` before reading it whole. `ParseSessionSet(data)` reads it back and refuses the whole set, wrapping `ErrInvalidSessionSet`, when any of these rules fails:

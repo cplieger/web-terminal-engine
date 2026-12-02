@@ -744,13 +744,24 @@ func (m *SessionManager) List() []SessionInfo {
 // order: whether its process has exited cleanly, read live after m.mu is
 // released.
 func (m *SessionManager) listSnapshot(layout *PaneLayout, cleanExit *[]bool) []SessionInfo {
-	type listItem struct {
-		handler   *Handler
-		info      SessionInfo
-		rank      int
-		cleanExit bool
-	}
 	m.mu.Lock()
+	items := m.listItemsLocked(layout)
+	m.mu.Unlock()
+	return finishList(items, cleanExit)
+}
+
+// listItem is one session of a list snapshot, with the handler its live
+// fields are read from after m.mu is released.
+type listItem struct {
+	handler   *Handler
+	info      SessionInfo
+	rank      int
+	cleanExit bool
+}
+
+// listItemsLocked reads every session's manager-held fields, and the layout
+// when layout is not nil. Caller holds m.mu.
+func (m *SessionManager) listItemsLocked(layout *PaneLayout) []listItem {
 	rank := m.rankLocked()
 	ordered := len(m.order)
 	items := make([]listItem, 0, len(m.sessions))
@@ -778,8 +789,12 @@ func (m *SessionManager) listSnapshot(layout *PaneLayout, cleanExit *[]bool) []S
 	if layout != nil {
 		*layout = clonePaneLayout(m.layout)
 	}
-	m.mu.Unlock()
+	return items
+}
 
+// finishList reads each item's handler fields without m.mu, sorts items into
+// the returned order and returns their infos; cleanExit is as listSnapshot's.
+func finishList(items []listItem, cleanExit *[]bool) []SessionInfo {
 	// Read after the unlock, as every handler getter is: an end before the start
 	// shows at once, without waiting for a sweep to commit it.
 	for i := range items {
@@ -1002,7 +1017,55 @@ func (m *SessionManager) WithdrawStatusLatch(id SessionID, want string, seq uint
 // or CreateWith returns ErrManagerClosed. Sessions are all signalled before any
 // is waited on, so their containGrace windows overlap inside one budget.
 func (m *SessionManager) Shutdown(ctx context.Context) error {
+	_, err := m.shutdown(ctx, false, nil)
+	return err
+}
+
+// ShutdownCapture is Shutdown that also returns the session set it ends, as
+// CaptureSessionSet would capture it: the sessions, order and layout Shutdown
+// removed, and each session's record once every PTY read begun before its
+// close has applied. A host saving the set calls it in place of a last
+// CaptureSessionSet before Shutdown, which misses a clear the reader took
+// but had not yet applied. The set is returned even with an error.
+func (m *SessionManager) ShutdownCapture(ctx context.Context, resume func(SessionInfo) string) (SessionSet, error) {
+	return m.shutdown(ctx, true, resume)
+}
+
+func (m *SessionManager) shutdown(ctx context.Context, capture bool, resume func(SessionInfo) string) (SessionSet, error) {
 	m.mu.Lock()
+	var items []listItem
+	var layout PaneLayout
+	if capture {
+		items = m.listItemsLocked(&layout)
+	}
+	victims, loopsDone := m.closeLocked()
+	m.mu.Unlock()
+	var list []SessionInfo
+	var cleanExit []bool
+	if capture {
+		// Before the close, whose kill would read as every session's clean exit.
+		list = finishList(items, &cleanExit)
+	}
+	for _, s := range victims {
+		s.handler.Close()
+	}
+	var set SessionSet
+	if capture {
+		for _, s := range victims {
+			_ = s.handler.waitRead(ctx) // an expiry still captures; awaitTeardown reports it
+		}
+		for i := range items {
+			list[i].ProgramResume = items[i].handler.programResumeInfo()
+		}
+		set = captureSessionSet(list, cleanExit, layout, resume)
+	}
+	return set, awaitTeardown(ctx, victims, loopsDone)
+}
+
+// closeLocked stops the manager's loops, empties the session set and marks
+// the manager closed, returning the removed sessions and the loops' done
+// channel. Caller holds m.mu.
+func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struct{}) {
 	if m.reaperCancel != nil {
 		m.reaperCancel()
 		m.reaperCancel = nil
@@ -1011,7 +1074,7 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		m.sweepCancel()
 		m.sweepCancel = nil
 	}
-	victims := make([]*session, 0, len(m.sessions))
+	victims = make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		victims = append(victims, s)
 	}
@@ -1019,12 +1082,12 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.closed = true
-	loopsDone := m.loopsDone
-	m.mu.Unlock()
-	for _, s := range victims {
-		s.handler.Close()
-	}
+	return victims, m.loopsDone
+}
 
+// awaitTeardown waits for every victim's teardown, then the manager's loops,
+// bounded by ctx.
+func awaitTeardown(ctx context.Context, victims []*session, loopsDone chan struct{}) error {
 	outstanding := 0
 	for _, s := range victims {
 		if err := s.handler.wait(ctx); err != nil {

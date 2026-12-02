@@ -673,6 +673,17 @@ describe("classifyTwoFinger", () => {
       "rotation",
     ],
     ["a parallel horizontal swipe", p(100, 200), p(140, 200), p(60, 200), p(100, 200), "other"],
+    // A 30 degree pivot about a still finger: the arc (20.9 px) outruns the
+    // midpoint's travel (20 px), so it is a rotation before the moving finger
+    // passes the slop, never a pan to be reclaimed later.
+    [
+      "a 30 degree pivot about a still finger",
+      p(100, 100),
+      p(180, 100),
+      p(100, 100),
+      p(169.3, 140),
+      "rotation",
+    ],
   ] as const)("%s is %s", (_name, a0, b0, a, b, want) => {
     expect(classifyTwoFinger(a0, b0, a, b)).toBe(want);
   });
@@ -703,5 +714,28 @@ describe("launchVelocity", () => {
         100,
       ),
     ).toBe(8);
+  });
+});
+
+describe("a one-finger swipe at exactly 45 degrees stays the browser's", () => {
+  // The documented rule is "more vertically than horizontally": at a 45 degree
+  // diagonal neither axis dominates, so the move is never taken as a swipe.
+  it.each([
+    ["up and to the right", 16, -16],
+    ["up and to the left", -16, -16],
+    ["down and to the right", 16, 16],
+    ["down and to the left", -16, 16],
+  ])("%s sends no wheel report and is not prevented", (_name, dx, dy) => {
+    const s = run(tracking(), [start(0, point(A, 100, 200))]);
+    const r = step(s, move(16, [point(A, 100 + dx, 200 + dy)]));
+    expect(r.state.phase.kind).toBe("released");
+    expect(r.effects.filter((e) => e.type === "wheel" || e.type === "prevent")).toEqual([]);
+  });
+
+  it("one pixel more vertical than horizontal is still a swipe", () => {
+    const s = run(tracking(), [start(0, point(A, 100, 200))]);
+    const r = step(s, move(16, [point(A, 116, 183)]));
+    expect(r.state.phase.kind).toBe("wheel-drag");
+    expect(r.effects.some((e) => e.type === "wheel")).toBe(true);
   });
 });

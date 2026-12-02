@@ -541,7 +541,7 @@ function movePendingOne(d: Draft, p: PendingPhase, clock: Clock): void {
     }
     return;
   }
-  if (clock.t - p.t0 >= LONG_PRESS_MS || Math.abs(dx) > Math.abs(dy) || c.anchor === null) {
+  if (clock.t - p.t0 >= LONG_PRESS_MS || Math.abs(dx) >= Math.abs(dy) || c.anchor === null) {
     d.phase = RELEASED;
     return;
   }
@@ -753,28 +753,43 @@ function liftPan(
   active: readonly TouchPoint[],
   t: number,
 ): Phase {
+  // A partner whose contact is still listed but is neither lifting now nor in
+  // the current touch list lifted unheard on its own node: its last-seen
+  // position is stale, so settlement waits for its own end rather than inventing
+  // travel or a twist from it.
+  const trusted = (id: number): boolean => {
+    const c = d.contacts.get(id);
+    return c === undefined || gone.has(id) || active.some((q) => q.id === id);
+  };
+  const bothTrusted = trusted(p.ids[0]) && trusted(p.ids[1]);
   const ea = contact(d, p.ids[0]) ?? p.lifted;
   const eb = contact(d, p.ids[1]) ?? p.lifted;
+  const geom = ea !== null && eb !== null;
   if (p.rest !== null) {
-    // The finger left down ends here; past the slop it was no longer resting.
+    // The finger left down ends here; past the slop, or a twist the final
+    // geometry reveals, it was no longer a pan.
     const last = contact(d, p.ids[0]) ?? contact(d, p.ids[1]);
     if (last !== undefined && Math.hypot(last.x - p.rest.x, last.y - p.rest.y) >= TOUCH_SLOP_PX) {
       return RELEASED;
     }
-  } else if (ea !== null && eb !== null && !stillPans(p, ea, eb)) {
+    if (geom && !stillPans(p, ea, eb)) {
+      return RELEASED;
+    }
+  } else if (bothTrusted && geom && !stillPans(p, ea, eb)) {
     return RELEASED;
   }
-  const settled = ea !== null && eb !== null ? panTo(d, p, panTravel(p.base, ea, eb)) : p;
   const down = p.ids.find((id) => !gone.has(id) && d.contacts.has(id));
-  if (down !== undefined) {
+  const ready = p.rest !== null || bothTrusted;
+  const settled = ready && geom ? panTo(d, p, panTravel(p.base, ea, eb)) : p;
+  if (down !== undefined || !ready) {
     const l = contact(
       d,
       p.ids.find((id) => gone.has(id)),
     );
-    const r = contact(d, down);
+    const r = down === undefined ? undefined : contact(d, down);
     return {
       ...settled,
-      lifted: l === undefined ? null : { x: l.x, y: l.y },
+      lifted: l === undefined ? settled.lifted : { x: l.x, y: l.y },
       rest: r !== undefined && active.some((q) => q.id === down) ? { x: r.x, y: r.y } : null,
     };
   }
@@ -981,11 +996,11 @@ function panTravel(base: readonly [Point, Point], a: Point, b: Point): number {
 
 /**
  * What a two-finger movement from `a0`/`b0` to `a`/`b` is. A spread change past
- * the span slop is a pinch. Until each finger passed the touch slop it is
- * undecided, so a lagging finger is no twist; a `claimed` pan has its angle
- * judged before that wait. An angle change past the rotate slop is a rotation;
- * a pan moves both fingers mostly vertically the same way, its midpoint farther
- * than the spread change and the rotation's arc. Anything else is "other".
+ * the span slop is a pinch. A twist whose arc the midpoint's travel cannot
+ * account for is a rotation, judged before either finger passes the slop (a
+ * `claimed` pan on the angle alone); a lagging finger alone is otherwise no
+ * twist. A pan moves both fingers mostly vertically the same way, its midpoint
+ * farther than the spread change and the arc. Anything else is "other".
  */
 export function classifyTwoFinger(
   a0: Point,
@@ -1001,22 +1016,28 @@ export function classifyTwoFinger(
   }
   const turned = Math.atan2(b.y - a.y, b.x - a.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x);
   const turn = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned)));
-  if (claimed && turn > ROTATE_SLOP_RAD) {
-    return "rotation";
-  }
   const ax = a.x - a0.x;
   const ay = a.y - a0.y;
   const bx = b.x - b0.x;
   const by = b.y - b0.y;
+  const mid = Math.abs((ay + by) / 2);
+  const arc = (turn * span0) / 2;
+  // A twist whose arc the midpoint's travel cannot explain is a rotation,
+  // judged before either finger passes the slop so a pivot about a still finger
+  // is never reclaimed as a pan once the pivoting finger moves (finding: the
+  // unclaimed classifier returned "undecided" and a later move claimed a pan).
+  // A claimed pan is judged on the angle alone, since both fingers already moved.
+  if (turn > ROTATE_SLOP_RAD && (claimed || arc >= mid)) {
+    return "rotation";
+  }
   if (Math.hypot(ax, ay) < TOUCH_SLOP_PX || Math.hypot(bx, by) < TOUCH_SLOP_PX) {
     return "undecided";
   }
   if (turn > ROTATE_SLOP_RAD) {
     return "rotation";
   }
-  const mid = Math.abs((ay + by) / 2);
   const vertical = Math.abs(ay) > Math.abs(ax) && Math.abs(by) > Math.abs(bx) && ay * by > 0;
-  return vertical && Math.max(spread, (turn * span0) / 2) < mid ? "pan" : "other";
+  return vertical && Math.max(spread, arc) < mid ? "pan" : "other";
 }
 
 // A sample only when the vertical travel changed: a pause or a sideways move

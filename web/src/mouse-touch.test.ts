@@ -1865,6 +1865,20 @@ describe("a two-finger drag on distinct nodes", () => {
     expect(sum(deltas)).toBe(198);
     expect(frames.size).toBe(1);
   });
+
+  it("both lifting at once on their own nodes, neither in the first end's touches, keeps the final travel and coast", () => {
+    track();
+    const { spanA, spanB, deltas } = panOnSpans();
+    // The first end lists only A and no current touches: B lifted in the same
+    // instant on its own node, its end still to come. B's last-seen Y (408)
+    // must not stand in for its real endpoint (376), which a stale compare
+    // would read as a 27 degree twist and release, losing the final travel.
+    fire("touchend", spanA, [], [mkTouch(1, spanA, 16, 376)], 1100);
+    fire("touchend", spanB, [], [mkTouch(2, spanB, 80, 376)], 1104);
+    // Midpoint 600 -> 376 is 224 px up, applied in full; the quick lift coasts.
+    expect(sum(deltas)).toBe(224);
+    expect(frames.size).toBe(1);
+  });
 });
 
 describe("a fling's velocity is the finger's last vertical motion", () => {

@@ -2,7 +2,7 @@
 // premise. The mock starts at scrollTop 0 with 700px of range, which a real
 // container never is, so follow-transition tests reach the bottom first.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
 import { createScrollController, type HistoryScrollController } from "./scroll.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import { makeClampingScrollEl, makeDeferredClampScrollEl } from "./test-helpers/scroll-fixture.js";
@@ -648,11 +648,15 @@ interface LiveScroller {
   maxTop(): number;
 }
 
-function makeLiveScroller(scrollHeight: number, clientHeight: number): LiveScroller {
-  const el = document.createElement("div");
-  const child = document.createElement("div");
+function makeLiveScroller(
+  scrollHeight: number,
+  clientHeight: number,
+  doc: Document = document,
+): LiveScroller {
+  const el = doc.createElement("div");
+  const child = doc.createElement("div");
   el.appendChild(child);
-  document.body.appendChild(el);
+  doc.body.appendChild(el);
   let height = scrollHeight;
   let viewport = clientHeight;
   let top = 0;
@@ -694,11 +698,12 @@ function touch(
   type: "touchstart" | "touchmove" | "touchend",
   target: HTMLElement,
   clientY: number,
+  win: Window & typeof globalThis = window,
 ): void {
-  const t = new Touch({ identifier: 1, target, clientX: 10, clientY });
+  const t = new win.Touch({ identifier: 1, target, clientX: 10, clientY });
   const down = type === "touchend" ? [] : [t];
   target.dispatchEvent(
-    new TouchEvent(type, {
+    new win.TouchEvent(type, {
       bubbles: true,
       cancelable: true,
       touches: down,
@@ -1216,6 +1221,27 @@ describe("follow classification against the library's own writes", () => {
     f.grow(17);
     scroll.stickToBottom();
     touch("touchend", f.child, 100);
+
+    expect(f.el.scrollTop).toBe(5417);
+  });
+
+  it("ends the press when the touched node was removed mid-gesture, in a same-origin iframe", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    onTestFinished(() => {
+      iframe.remove();
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const win = iframe.contentWindow as Window & typeof globalThis;
+    const f = makeLiveScroller(6000, 600, win.document);
+    scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
+    f.userScrollTo(5400);
+    f.fire();
+    touch("touchstart", f.child, 100, win);
+    f.child.remove();
+    f.grow(17);
+    scroll.stickToBottom();
+    touch("touchend", f.child, 100, win);
 
     expect(f.el.scrollTop).toBe(5417);
   });

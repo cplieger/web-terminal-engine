@@ -116,10 +116,11 @@ function wheelCells(log: string): Set<string> {
   );
 }
 
-// The page records the time of each wheel report the client sends, the time
-// each "reports N" count of the program's repaint first appears in the output,
-// the last touchstart's time and target, and how many reports had been sent
-// when that touch's own target received its touchend.
+// The page records the time of each wheel report the client sends and whether
+// an animation frame sent it, the time each "reports N" count of the
+// program's repaint first appears in the output, the last touchstart's time
+// and target, and how many reports had been sent once that touch's touchend
+// had been dispatched to every listener.
 async function openTerminal(
   page: Page,
   baseURL: string,
@@ -133,8 +134,8 @@ async function openTerminal(
       paints: {},
       touchStartAt: 0,
       touchTarget: null,
-      touchText: null,
       sentAtRelease: null,
+      frameSends: [],
       cancelledMoves: 0,
     };
     window.__probe = probe;
@@ -155,11 +156,25 @@ async function openTerminal(
             : new Uint8Array();
       return String.fromCharCode(...bytes);
     };
+    let inFrame = false;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) =>
+      raf((t) => {
+        inFrame = true;
+        try {
+          cb(t);
+        } finally {
+          inFrame = false;
+        }
+      });
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (this: WebSocket, data) {
       const now = performance.now();
       const reports = decode(data).split("\x1b[<6").length - 1;
       for (let k = 0; k < reports; k++) {
+        if (inFrame) {
+          probe.frameSends.push(probe.reports.length);
+        }
         probe.reports.push(now);
       }
       send.call(this, data);
@@ -176,14 +191,16 @@ async function openTerminal(
       (e) => {
         probe.touchStartAt = performance.now();
         probe.touchTarget = e.target;
-        probe.touchText = e.target instanceof Node ? e.target.textContent : null;
         probe.sentAtRelease = null;
         // A repaint can detach the target, and then its touchend reaches it
-        // alone, never the document.
+        // alone, never the document. The count is read in a task after the
+        // dispatch, so every report the lift itself sent is before it.
         e.target?.addEventListener(
           "touchend",
           () => {
-            probe.sentAtRelease = probe.reports.length;
+            setTimeout(() => {
+              probe.sentAtRelease = probe.reports.length;
+            }, 0);
           },
           { once: true },
         );
@@ -386,14 +403,15 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
       toY: 300,
       steps: 5,
       stepMs: 16,
+      // At x 40, on the row's text span rather than the row past its text.
+      fingers: [-160],
       // The program repaints the row under the finger while it is still down.
       beforeLastMove: () =>
         expect
           .poll(() =>
             page.evaluate(() => {
               const p = window.__probe!;
-              const t = p.touchTarget as Node;
-              return !t.isConnected || t.textContent !== p.touchText;
+              return !(p.touchTarget as Node).isConnected;
             }),
           )
           .toBe(true),
@@ -402,9 +420,14 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
       .poll(() => page.evaluate(() => window.__probe!.sentAtRelease), { timeout: 3000 })
       .not.toBeNull();
     const atRelease = (await page.evaluate(() => window.__probe!.sentAtRelease))!;
+    // A coast report: sent from an animation frame after the lift was handled.
     await expect
-      .poll(() => page.evaluate(() => window.__probe!.reports.length), { timeout: 3000 })
-      .toBeGreaterThan(atRelease);
+      .poll(
+        () =>
+          page.evaluate((n) => window.__probe!.frameSends.filter((k) => k >= n).length, atRelease),
+        { timeout: 3000 },
+      )
+      .toBeGreaterThan(0);
     const got = await settledLog(log);
     expect(onlyWheelDownAtOneCell(got)).toBe(true);
     const sent = await page.evaluate(() => window.__probe!.reports.length);
@@ -645,8 +668,8 @@ interface Probe {
   paints: Record<string, number>;
   touchStartAt: number;
   touchTarget: EventTarget | null;
-  // The touched node's text at touchstart, to tell that a repaint replaced it.
-  touchText: string | null;
   sentAtRelease: number | null;
+  // The index in `reports` of each report an animation frame sent.
+  frameSends: number[];
   cancelledMoves: number;
 }

@@ -5,6 +5,14 @@ export const TOUCH_SLOP_PX = 8;
 const PATH_EVENTS = ["touchmove", "touchend", "touchcancel"] as const;
 
 /**
+ * Whether `t` is a DOM node, in any realm: a node from a same-origin iframe's
+ * document fails this window's `instanceof Node`.
+ */
+export function isNode(t: EventTarget | null): t is Node {
+  return t !== null && typeof (t as Partial<Node>).nodeType === "number";
+}
+
+/**
  * Each contact's own path, from its target up to the element, listening until
  * that contact is let go. A touch's events target its start node
  * (https://w3c.github.io/touch-events/#the-touchend-event) and the renderer
@@ -51,11 +59,7 @@ export function createContactPaths(
     listen(id, target, stop) {
       unlisten(id);
       const nodes: Node[] = [];
-      for (
-        let n = target instanceof Node ? target : null;
-        n !== null && n !== stop;
-        n = n.parentNode
-      ) {
+      for (let n = isNode(target) ? target : null; n !== null && n !== stop; n = n.parentNode) {
         nodes.push(n);
         const held = holders.get(n) ?? 0;
         if (held === 0) {
@@ -71,7 +75,7 @@ export function createContactPaths(
     lastOn(e) {
       let last: EventTarget | undefined;
       for (const node of e.composedPath()) {
-        if (node instanceof Node && holders.has(node)) {
+        if (isNode(node) && holders.has(node)) {
           last = node;
         }
       }

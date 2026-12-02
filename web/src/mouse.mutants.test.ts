@@ -21,11 +21,19 @@ const ATTACHED = [
   "mousemove",
   "wheel",
   "pointerdown",
+  "pointermove",
+  "pointerup",
+  "click",
   "touchstart",
   "touchcancel",
 ] as const;
 /** The cancelling touch listeners, attached only while the program tracks the mouse. */
 const TRACKING_ONLY = ["touchmove", "touchend"] as const;
+
+// The listeners added in the capture phase are removed with it.
+function captured(type: string): [] | [{ capture: true }] {
+  return ["mousedown", "mouseup", "mousemove", "wheel"].includes(type) ? [] : [{ capture: true }];
+}
 
 function track(): void {
   modes.applySnapshot({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
@@ -61,8 +69,12 @@ describe("mouse: the wheel listener's passive flag", () => {
     const controller = createMouseController({ ...handler, modes });
 
     expect(spy).toHaveBeenCalledWith("wheel", expect.any(Function), { passive: false });
-    expect(spy).toHaveBeenCalledWith("touchmove", expect.any(Function), { passive: false });
-    expect(spy).toHaveBeenCalledWith("touchend", expect.any(Function), { passive: false });
+    for (const type of ["touchmove", "touchend"]) {
+      expect(spy).toHaveBeenCalledWith(type, expect.any(Function), {
+        passive: false,
+        capture: true,
+      });
+    }
     controller.dispose();
     spy.mockRestore();
   });
@@ -73,8 +85,11 @@ describe("mouse: the wheel listener's passive flag", () => {
 
     const controller = createMouseController({ ...handler, modes });
 
-    for (const type of ["pointerdown", "touchstart", "touchcancel"]) {
-      expect(spy).toHaveBeenCalledWith(type, expect.any(Function), { passive: true });
+    for (const type of ["pointerdown", "pointermove", "pointerup", "touchstart", "touchcancel"]) {
+      expect(spy).toHaveBeenCalledWith(type, expect.any(Function), {
+        passive: true,
+        capture: true,
+      });
     }
     controller.dispose();
     spy.mockRestore();
@@ -109,7 +124,7 @@ describe("mouse: dispose detaches", () => {
     controller.dispose();
 
     for (const type of ATTACHED) {
-      expect(removed).toHaveBeenCalledWith(type, expect.any(Function));
+      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(type));
     }
     expect(removed).toHaveBeenCalledTimes(ATTACHED.length);
     removed.mockRestore();
@@ -124,7 +139,7 @@ describe("mouse: dispose detaches", () => {
     controller.dispose();
 
     for (const type of [...ATTACHED, ...TRACKING_ONLY]) {
-      expect(removed).toHaveBeenCalledWith(type, expect.any(Function));
+      expect(removed).toHaveBeenCalledWith(type, expect.any(Function), ...captured(type));
     }
     expect(removed).toHaveBeenCalledTimes(ATTACHED.length + TRACKING_ONLY.length);
     removed.mockRestore();

@@ -41,7 +41,7 @@ const TOUCH_PAYLOAD_BURST = 120;
 /** What the program's mouse tracking asks for: nothing, cell reports, or pixel reports. */
 export type TrackingMode = "off" | "cells" | "pixels";
 
-/** The cell a swipe's reports carry, and how many of its reports fit one payload. */
+/** The cell a swipe's reports carry, and how many of its reports fit one batched payload. */
 export interface WheelAnchor {
   readonly col: number;
   readonly row: number;
@@ -61,44 +61,55 @@ export interface StartPoint extends TouchPoint {
   readonly anchor: WheelAnchor | null;
 }
 
-/** A machine input. Times are DOM timestamps on one clock (event.timeStamp, frame time). */
+/**
+ * When a touch event or frame is handled. `t` is its DOM timestamp, which the
+ * fling physics read; `now` is `performance.now()` at dispatch on the same
+ * origin, which meters the payload allowance, since a delayed event's stamp
+ * says nothing about when its reports leave. `batch` is whether a run of
+ * identical wheel reports goes out as one payload right now.
+ */
+interface Clock {
+  readonly t: number;
+  readonly now: number;
+  readonly batch: boolean;
+}
+
+/** A machine input. */
 export type GestureEvent =
-  | {
+  | (Clock & {
       readonly type: "start";
-      readonly t: number;
       readonly cancelable: boolean;
       /** The touches that started on the terminal with this event. */
       readonly changed: readonly StartPoint[];
-      /** Every touch on the surface (TouchEvent.touches): a contact missing from it lifted unseen. */
-      readonly active: readonly number[];
+      /** The terminal's contacts still on the surface (TouchEvent.touches): one missing lifted unseen. */
+      readonly active: readonly TouchPoint[];
       /** The rendered row height, or null when it cannot divide a travel (unmeasured or under 1 px). */
       readonly rowPx: number | null;
-    }
-  | {
+    })
+  | (Clock & {
       readonly type: "move";
-      readonly t: number;
       readonly cancelable: boolean;
       /** Every touch the event lists, changed and current. */
       readonly points: readonly TouchPoint[];
-    }
-  | {
+    })
+  | (Clock & {
       readonly type: "end" | "cancel";
-      readonly t: number;
       readonly cancelable: boolean;
       readonly changed: readonly TouchPoint[];
-      /** The contacts still down (TouchEvent.touches). */
-      readonly active: readonly number[];
-    }
+      /** The terminal's contacts still down (TouchEvent.touches), at their current positions. */
+      readonly active: readonly TouchPoint[];
+    })
   | { readonly type: "tracking"; readonly mode: TrackingMode }
   | { readonly type: "known"; readonly known: boolean }
-  /** The terminal now shows another session: a gesture in flight ends unreported. */
+  /** The terminal now shows another session. */
   | { readonly type: "disarm" }
-  | { readonly type: "frame"; readonly t: number }
-  | { readonly type: "hidden" }
+  | (Clock & { readonly type: "frame" })
+  /** The page was hidden: it delivers no frames and may deliver no lift. */
+  | { readonly type: "hidden"; readonly t: number }
   | {
       readonly type: "mouse";
       readonly t: number;
-      readonly kind: "down" | "up" | "move" | "wheel";
+      readonly kind: "down" | "up" | "move" | "click" | "wheel";
       /** "touch" for a compatibility event the browser derived from a touch. */
       readonly source: "physical" | "touch";
       readonly x: number;
@@ -115,16 +126,18 @@ export type GestureEffect =
       readonly col: number;
       readonly row: number;
       readonly count: number;
+      /** Whether the allowance was charged one payload per `perPayload` reports, or one per report. */
+      readonly batch: boolean;
     }
   /** Move the history by `deltaPx`, positive toward later lines, then report the room left. */
   | { readonly type: "history"; readonly deltaPx: number }
   /** preventDefault the touch event being handled. */
   | { readonly type: "prevent" }
-  /** preventDefault the mouse event being handled and report nothing for it. */
+  /** preventDefault the mouse event being handled, and stop a click; report nothing for it. */
   | { readonly type: "suppress" }
   | { readonly type: "listen"; readonly id: number; readonly target: EventTarget | null }
   | { readonly type: "unlisten"; readonly id: number }
-  /** Hold the terminal's non-passive touchmove listener, or drop it. */
+  /** Hold the terminal's non-passive touchmove and touchend listeners, or drop them. */
   | { readonly type: "cancelling"; readonly on: boolean }
   /** Want the next animation frame, or no more frames. */
   | { readonly type: "frames"; readonly on: boolean };
@@ -142,11 +155,18 @@ interface Contact {
   readonly x: number;
   readonly y: number;
   readonly anchor: WheelAnchor | null;
+  /** Its end and its compatibility mouse events must not click: it stopped a fling or outlived a session. */
+  readonly suppress: boolean;
 }
 
 interface Sample {
   readonly t: number;
   readonly travel: number;
+}
+
+interface Run {
+  readonly button: 64 | 65;
+  readonly count: number;
 }
 
 // One swipe's report state, shared by the drag and the fling that follows it.
@@ -157,8 +177,8 @@ interface WheelScroll {
   readonly travel: number;
   // Signed travel not yet counted as a whole row.
   readonly remainder: number;
-  // Signed whole rows counted but not yet sent.
-  readonly owed: number;
+  // Rows counted but not yet sent, in order; a reversal appends and never nets.
+  readonly owed: readonly Run[];
 }
 
 type Phase =
@@ -166,8 +186,8 @@ type Phase =
   | {
       readonly kind: "pending";
       readonly ids: readonly number[];
+      // When the group reached its size, and each contact's position then.
       readonly t0: number;
-      // Each contact's position when the group reached its size.
       readonly base: readonly Point[];
       readonly rowPx: number | null;
     }
@@ -202,20 +222,17 @@ type Phase =
       readonly distance: number;
       readonly lift: number;
     }
-  | {
-      readonly kind: "stopped";
-      readonly id: number;
-      readonly t0: number;
-      readonly rowPx: number | null;
-    }
+  // Contacts down that are the browser's, or that a reset left ignored until they lift.
   | { readonly kind: "released" };
 
-// The compatibility mouse events of a stopping contact whose touchend could not be cancelled.
+// Where a suppressed contact's compatibility mouse events land: open while it is
+// down (`id`), then until `until` after its end; `stage` is how far its press got.
 interface CompatGuard {
+  readonly id: number | null;
   readonly x: number;
   readonly y: number;
   readonly until: number;
-  readonly pressed: boolean;
+  readonly stage: "none" | "down" | "up";
 }
 
 interface Bucket {
@@ -232,8 +249,14 @@ export interface GestureState {
   readonly listened: ReadonlySet<number>;
   readonly mode: TrackingMode;
   readonly known: boolean;
-  readonly guard: CompatGuard | null;
+  readonly guards: readonly CompatGuard[];
   readonly bucket: Bucket;
+  /**
+   * Bumped by every reset (session switch, modes change, hidden page). The
+   * adapter applies a step's reports only while the generation is still the
+   * step's, so a callback that reset the machine voids the rest of the step.
+   */
+  readonly generation: number;
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
   readonly cancelling: boolean;
@@ -254,8 +277,9 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     listened: new Set(),
     mode: "off",
     known: false,
-    guard: null,
+    guards: [],
     bucket: { tokens: TOUCH_PAYLOAD_BURST, at: null },
+    generation: 0,
     claimed: false,
     cancelling: false,
     frames: false,
@@ -269,6 +293,9 @@ interface Draft extends Mutable<Omit<GestureState, "contacts">> {
   fx: GestureEffect[];
 }
 
+const RELEASED: Phase = { kind: "released" };
+const IDLE: Phase = { kind: "idle" };
+
 /** One transition: the next state and the effects to apply, in order. */
 export function step(state: GestureState, event: GestureEvent): GestureStep {
   const d: Draft = { ...state, contacts: new Map(state.contacts), fx: [] };
@@ -281,7 +308,7 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       break;
     case "end":
     case "cancel":
-      onEnd(d, event.changed, event.type === "end", event.cancelable, event.t, event.active);
+      onEnd(d, event.changed, event.type === "end", event.cancelable, event, event.active);
       break;
     case "tracking":
       rekey(d, () => {
@@ -294,17 +321,13 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       });
       break;
     case "disarm":
-      endGesture(d);
-      break;
-    case "frame":
-      onFrame(d, event.t);
+      reset(d, "disarm", 0);
       break;
     case "hidden":
-      if (d.phase.kind === "fling") {
-        d.phase = { kind: "idle" };
-      } else if (d.phase.kind === "wheel-drag") {
-        d.phase = { ...d.phase, scroll: { ...d.phase.scroll, owed: 0 } };
-      }
+      reset(d, "hidden", event.t);
+      break;
+    case "frame":
+      onFrame(d, event);
       break;
     case "mouse":
       onMouse(d, event);
@@ -316,7 +339,7 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
   return finish(state, d, event.type === "frame");
 }
 
-// The modes the gesture's reports are built for; any change ends the gesture.
+// The modes the gesture's reports are built for; any change resets the machine.
 function key(d: Pick<GestureState, "mode" | "known">): TrackingMode {
   return d.known ? d.mode : "off";
 }
@@ -325,26 +348,35 @@ function rekey(d: Draft, update: () => void): void {
   const before = key(d);
   update();
   if (key(d) !== before) {
-    endGesture(d);
+    reset(d, "rekey", 0);
   }
 }
 
-// A stopping contact is kept: its end must still be cancelled or guarded.
-function endGesture(d: Draft): void {
-  switch (d.phase.kind) {
-    case "pending":
-    case "wheel-drag":
-    case "history-pan":
-      d.phase = { kind: "released" };
-      break;
-    case "fling":
-      d.phase = { kind: "idle" };
-      break;
-    case "idle":
-    case "stopped":
-    case "released":
-      break;
+// Ends whatever the gesture was doing. A finger still down is ignored until it
+// lifts; after a session switch it is suppressed too, since it was a touch on
+// the old session. A hidden page may never deliver the lifts, so its contacts
+// are forgotten and their guards close at `t`.
+function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
+  d.generation++;
+  if (kind === "disarm") {
+    for (const c of [...d.contacts.values()]) {
+      suppress(d, c);
+    }
+  } else if (kind === "hidden") {
+    d.contacts = new Map();
+    d.guards = d.guards.map((g) =>
+      g.id === null ? g : { ...g, id: null, until: t + COMPAT_MOUSE_MS },
+    );
   }
+  d.phase = d.contacts.size === 0 ? IDLE : RELEASED;
+}
+
+function suppress(d: Draft, c: Contact): void {
+  if (c.suppress) {
+    return;
+  }
+  d.contacts.set(c.id, { ...c, suppress: true });
+  d.guards = [...d.guards, { id: c.id, x: c.x, y: c.y, until: Infinity, stage: "none" }];
 }
 
 function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
@@ -353,13 +385,16 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
   for (const p of e.changed) {
     const stale = d.contacts.get(p.id);
     if (stale !== undefined) {
-      onEnd(d, [stale], false, false, e.t, []);
+      onEnd(d, [stale], false, false, e, []);
     }
   }
-  const live = new Set(e.active);
+  const live = new Map(e.active.map((p) => [p.id, p]));
   for (const c of [...d.contacts.values()]) {
-    if (!live.has(c.id)) {
-      onEnd(d, [c], false, false, e.t, []);
+    const p = live.get(c.id);
+    if (p === undefined) {
+      onEnd(d, [c], false, false, e, []);
+    } else {
+      d.contacts.set(c.id, { ...c, x: p.x, y: p.y });
     }
   }
   for (const p of e.changed) {
@@ -371,9 +406,9 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
       x: p.x,
       y: p.y,
       anchor: p.anchor,
+      suppress: false,
     });
   }
-  const first = e.changed[0];
   switch (d.phase.kind) {
     case "idle":
       d.claimed = false;
@@ -383,21 +418,28 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
       const ids = [...d.contacts.keys()];
       d.phase =
         d.phase.ids.length === 1 && ids.length === 2 && d.history
-          ? { kind: "pending", ids, t0: d.phase.t0, base: ids.map(at(d)), rowPx: d.phase.rowPx }
-          : { kind: "released" };
+          ? { kind: "pending", ids, t0: e.t, base: ids.map(at(d)), rowPx: d.phase.rowPx }
+          : RELEASED;
       break;
     }
     case "wheel-drag":
     case "history-pan":
-      d.phase = { kind: "released" };
+      d.phase = RELEASED;
       break;
     case "fling":
-      if (first !== undefined) {
-        d.phase = { kind: "stopped", id: first.id, t0: e.t, rowPx: e.rowPx };
+      // The stopping touch never clicks, and is then a gesture of its own, as a
+      // native scroller's catch is (Android ScrollView, mIsBeingDragged on ACTION_DOWN during a fling).
+      if (e.changed.length > 0) {
         d.claimed = true;
+        for (const p of e.changed) {
+          const c = d.contacts.get(p.id);
+          if (c !== undefined) {
+            suppress(d, c);
+          }
+        }
+        admit(d, e.t, e.rowPx);
       }
       break;
-    case "stopped":
     case "released":
       break;
   }
@@ -406,7 +448,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
 function admit(d: Draft, t: number, rowPx: number | null): void {
   const ids = [...d.contacts.keys()];
   if (key(d) === "off" || ids.length === 0 || ids.length > 2 || (ids.length === 2 && !d.history)) {
-    d.phase = ids.length === 0 ? { kind: "idle" } : { kind: "released" };
+    d.phase = ids.length === 0 ? IDLE : RELEASED;
     return;
   }
   d.phase = { kind: "pending", ids, t0: t, base: ids.map(at(d)), rowPx };
@@ -424,7 +466,7 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
   for (const c of [...d.contacts.values()]) {
     const p = seen.get(c.id);
     if (p === undefined) {
-      onEnd(d, [c], false, false, e.t, []);
+      onEnd(d, [c], false, false, e, []);
     } else {
       d.contacts.set(c.id, { ...c, x: p.x, y: p.y });
     }
@@ -433,30 +475,27 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
   switch (phase.kind) {
     case "pending":
       if (!e.cancelable) {
-        d.phase = { kind: "released" };
+        d.phase = RELEASED;
       } else if (phase.ids.length === 1) {
-        movePendingOne(d, phase, e.t);
+        movePendingOne(d, phase, e);
       } else {
-        movePendingTwo(d, phase, e.t);
+        movePendingTwo(d, phase, e);
       }
       break;
     case "wheel-drag":
       if (!e.cancelable) {
-        d.phase = { kind: "released" };
+        d.phase = RELEASED;
       } else {
         d.fx.push({ type: "prevent" });
-        dragTo(d, phase, e.t);
+        dragTo(d, phase, e);
       }
       break;
     case "history-pan":
       if (!e.cancelable) {
-        d.phase = { kind: "released" };
+        d.phase = RELEASED;
       } else {
         movePan(d, phase, e.t);
       }
-      break;
-    case "stopped":
-      moveStopped(d, phase, e);
       break;
     case "idle":
     case "fling":
@@ -466,8 +505,10 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
 }
 
 type PendingPhase = Extract<Phase, { kind: "pending" }>;
+type DragPhase = Extract<Phase, { kind: "wheel-drag" }>;
+type PanPhase = Extract<Phase, { kind: "history-pan" }>;
 
-function movePendingOne(d: Draft, p: PendingPhase, t: number): void {
+function movePendingOne(d: Draft, p: PendingPhase, clock: Clock): void {
   const c = contact(d, p.ids[0]);
   const base = p.base[0];
   if (c === undefined || base === undefined) {
@@ -478,35 +519,31 @@ function movePendingOne(d: Draft, p: PendingPhase, t: number): void {
   // Uncancelled moves inside the slop keep a jittery tap's click; the distance
   // is radial, as the platform's own scroll start is.
   if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) {
-    if (t - p.t0 >= LONG_PRESS_MS) {
-      d.phase = { kind: "released" };
+    if (clock.t - p.t0 >= LONG_PRESS_MS) {
+      d.phase = RELEASED;
     }
     return;
   }
-  if (t - p.t0 >= LONG_PRESS_MS || Math.abs(dx) > Math.abs(dy)) {
-    d.phase = { kind: "released" };
+  if (clock.t - p.t0 >= LONG_PRESS_MS || Math.abs(dx) > Math.abs(dy) || c.anchor === null) {
+    d.phase = RELEASED;
     return;
   }
-  claimDrag(d, c, p.rowPx, p.t0, t);
-}
-
-function claimDrag(d: Draft, c: Contact, rowPx: number | null, t0: number, t: number): void {
-  if (c.anchor === null || rowPx === null) {
-    d.phase = { kind: "released" };
+  if (p.rowPx === null) {
+    d.phase = RELEASED;
     return;
   }
   d.claimed = true;
   d.fx.push({ type: "prevent" });
-  const drag: Extract<Phase, { kind: "wheel-drag" }> = {
+  const drag: DragPhase = {
     kind: "wheel-drag",
     id: c.id,
-    scroll: { anchor: c.anchor, rowPx, travel: 0, remainder: 0, owed: 0 },
-    samples: [{ t: t0, travel: 0 }],
+    scroll: { anchor: c.anchor, rowPx: p.rowPx, travel: 0, remainder: 0, owed: [] },
+    samples: [{ t: p.t0, travel: 0 }],
   };
-  dragTo(d, drag, t);
+  dragTo(d, drag, clock);
 }
 
-function dragTo(d: Draft, drag: Extract<Phase, { kind: "wheel-drag" }>, t: number): void {
+function dragTo(d: Draft, drag: DragPhase, clock: Clock): void {
   const c = contact(d, drag.id);
   if (c === undefined) {
     return;
@@ -514,12 +551,12 @@ function dragTo(d: Draft, drag: Extract<Phase, { kind: "wheel-drag" }>, t: numbe
   const travel = c.y0 - c.y;
   d.phase = {
     ...drag,
-    samples: sampled(drag.samples, t, travel),
-    scroll: drain(d, scrollTo(drag.scroll, travel), t),
+    samples: sampled(drag.samples, clock.t, travel),
+    scroll: drain(d, scrollTo(drag.scroll, travel), clock),
   };
 }
 
-function movePendingTwo(d: Draft, p: PendingPhase, t: number): void {
+function movePendingTwo(d: Draft, p: PendingPhase, clock: Clock): void {
   const [ia, ib] = p.ids;
   const [a0, b0] = p.base;
   const a = contact(d, ia);
@@ -535,11 +572,11 @@ function movePendingTwo(d: Draft, p: PendingPhase, t: number): void {
     return;
   }
   if (shape !== "pan") {
-    d.phase = { kind: "released" };
+    d.phase = RELEASED;
     return;
   }
   d.claimed = true;
-  const pan: Extract<Phase, { kind: "history-pan" }> = {
+  const pan: PanPhase = {
     kind: "history-pan",
     ids: [ia, ib],
     base: [a0, b0],
@@ -550,10 +587,17 @@ function movePendingTwo(d: Draft, p: PendingPhase, t: number): void {
     lifted: null,
     rest: null,
   };
-  movePan(d, pan, t);
+  movePan(d, pan, clock.t);
 }
 
-function movePan(d: Draft, p: Extract<Phase, { kind: "history-pan" }>, t: number): void {
+// A claimed pan holds only while the pair still pans: a pinch or twist past its
+// threshold, or a move that is no pan, is the browser's from there on.
+function stillPans(p: PanPhase, a: Point, b: Point): boolean {
+  const shape = classifyTwoFinger(p.base[0], p.base[1], a, b, true);
+  return shape === "pan" || shape === "undecided";
+}
+
+function movePan(d: Draft, p: PanPhase, t: number): void {
   const a = contact(d, p.ids[0]);
   const b = contact(d, p.ids[1]);
   if (p.rest !== null) {
@@ -563,7 +607,7 @@ function movePan(d: Draft, p: Extract<Phase, { kind: "history-pan" }>, t: number
       resting !== undefined &&
       Math.hypot(resting.x - p.rest.x, resting.y - p.rest.y) >= TOUCH_SLOP_PX
     ) {
-      d.phase = { kind: "released" };
+      d.phase = RELEASED;
       return;
     }
     d.fx.push({ type: "prevent" });
@@ -572,9 +616,8 @@ function movePan(d: Draft, p: Extract<Phase, { kind: "history-pan" }>, t: number
   if (a === undefined || b === undefined) {
     return;
   }
-  const shape = classifyTwoFinger(p.base[0], p.base[1], a, b);
-  if (shape === "pinch" || shape === "rotation") {
-    d.phase = { kind: "released" };
+  if (!stillPans(p, a, b)) {
+    d.phase = RELEASED;
     return;
   }
   d.fx.push({ type: "prevent" });
@@ -582,34 +625,13 @@ function movePan(d: Draft, p: Extract<Phase, { kind: "history-pan" }>, t: number
   d.phase = panTo(d, { ...p, samples: sampled(p.samples, t, travel) }, travel);
 }
 
-function moveStopped(
-  d: Draft,
-  s: Extract<Phase, { kind: "stopped" }>,
-  e: Extract<GestureEvent, { type: "move" }>,
-): void {
-  const c = contact(d, s.id);
-  if (c === undefined || !e.cancelable) {
-    return;
-  }
-  const dx = c.x - c.x0;
-  const dy = c.y - c.y0;
-  // The stopping touch may go on to drag, as a native scroller's catch does
-  // (Android ScrollView, mIsBeingDragged on ACTION_DOWN during a fling).
-  const drags = Math.hypot(dx, dy) >= TOUCH_SLOP_PX && Math.abs(dy) >= Math.abs(dx);
-  if (drags && key(d) !== "off" && c.anchor !== null && s.rowPx !== null) {
-    claimDrag(d, c, s.rowPx, s.t0, e.t);
-  } else {
-    d.fx.push({ type: "prevent" });
-  }
-}
-
 function onEnd(
   d: Draft,
   changed: readonly { readonly id: number; readonly x: number; readonly y: number }[],
   ended: boolean,
   cancelable: boolean,
-  t: number,
-  active: readonly number[],
+  clock: Clock,
+  active: readonly TouchPoint[],
 ): void {
   const gone = new Set<number>();
   for (const p of changed) {
@@ -622,32 +644,37 @@ function onEnd(
   if (gone.size === 0) {
     return;
   }
+  for (const p of active) {
+    const c = d.contacts.get(p.id);
+    if (c !== undefined && !gone.has(p.id)) {
+      d.contacts.set(p.id, { ...c, x: p.x, y: p.y });
+    }
+  }
   const phase = d.phase;
+  for (const id of gone) {
+    const c = d.contacts.get(id);
+    if (c?.suppress === true) {
+      settleGuard(d, c, ended && cancelable, clock.t);
+    } else if (ended && phase.kind === "pending") {
+      // A tap left as a click brings its own compatibility events, after any
+      // earlier touch's: a guard waiting past it would take this tap's.
+      d.guards = d.guards.filter((g) => g.id !== null);
+    }
+  }
   switch (phase.kind) {
     case "pending":
       if (phase.ids.some((id) => gone.has(id))) {
-        d.phase = { kind: "released" };
+        d.phase = RELEASED;
       }
       break;
     case "wheel-drag":
       if (gone.has(phase.id)) {
-        d.phase = ended ? liftDrag(d, phase, t) : { kind: "idle" };
+        d.phase = ended ? liftDrag(d, phase, clock) : IDLE;
       }
       break;
     case "history-pan":
       if (phase.ids.some((id) => gone.has(id))) {
-        d.phase = ended ? liftPan(d, phase, gone, active, t) : { kind: "released" };
-      }
-      break;
-    case "stopped":
-      if (gone.has(phase.id)) {
-        const stopper = d.contacts.get(phase.id);
-        if (ended && cancelable) {
-          d.fx.push({ type: "prevent" });
-        } else if (ended && stopper !== undefined) {
-          d.guard = { x: stopper.x, y: stopper.y, until: t + COMPAT_MOUSE_MS, pressed: false };
-        }
-        d.phase = { kind: "released" };
+        d.phase = ended ? liftPan(d, phase, gone, active, clock.t) : RELEASED;
       }
       break;
     case "idle":
@@ -659,21 +686,43 @@ function onEnd(
     d.contacts.delete(id);
   }
   if (d.contacts.size === 0 && d.phase.kind === "released") {
-    d.phase = { kind: "idle" };
+    d.phase = IDLE;
   }
+}
+
+// A cancelled touchend fires no compatibility events (Touch Events,
+// https://w3c.github.io/touch-events/#mouse-events), so its guard goes; any
+// other end leaves the guard at the lift point for the compatibility window.
+function settleGuard(d: Draft, c: Contact, prevented: boolean, t: number): void {
+  if (prevented && !d.fx.some((f) => f.type === "prevent")) {
+    d.fx.push({ type: "prevent" });
+  }
+  d.guards = d.guards.flatMap((g) => {
+    if (g.id !== c.id) {
+      return [g];
+    }
+    return prevented ? [] : [{ ...g, id: null, x: c.x, y: c.y, until: t + COMPAT_MOUSE_MS }];
+  });
 }
 
 // The lift's travel counts and momentum starts where the finger left, but the
 // lift is no velocity sample: Android's VelocityTracker ignores ACTION_UP's position.
-function liftDrag(d: Draft, drag: Extract<Phase, { kind: "wheel-drag" }>, t: number): Phase {
+function liftDrag(d: Draft, drag: DragPhase, clock: Clock): Phase {
   const c = contact(d, drag.id);
   const travel = c === undefined ? drag.scroll.travel : c.y0 - c.y;
-  const scroll = drain(d, scrollTo(drag.scroll, travel), t);
-  const v = launchVelocity(drag.samples, t, travel);
-  if (v === 0 && scroll.owed === 0) {
-    return { kind: "idle" };
+  const scroll = drain(d, scrollTo(drag.scroll, travel), clock);
+  const v = launchVelocity(drag.samples, clock.t, travel);
+  if (v === 0 && scroll.owed.length === 0) {
+    return IDLE;
   }
-  return { kind: "fling", scroll, from: travel, applied: 0, distance: v * FLING_TAU_MS, lift: t };
+  return {
+    kind: "fling",
+    scroll,
+    from: travel,
+    applied: 0,
+    distance: v * FLING_TAU_MS,
+    lift: clock.t,
+  };
 }
 
 // A fling waits for the last finger's lift, so it never coasts under a finger
@@ -682,9 +731,9 @@ function liftDrag(d: Draft, drag: Extract<Phase, { kind: "wheel-drag" }>, t: num
 // first one's while it waits for the second.
 function liftPan(
   d: Draft,
-  p: Extract<Phase, { kind: "history-pan" }>,
+  p: PanPhase,
   gone: ReadonlySet<number>,
-  active: readonly number[],
+  active: readonly TouchPoint[],
   t: number,
 ): Phase {
   const ea = contact(d, p.ids[0]) ?? p.lifted;
@@ -693,8 +742,10 @@ function liftPan(
     // The finger left down ends here; past the slop it was no longer resting.
     const last = contact(d, p.ids[0]) ?? contact(d, p.ids[1]);
     if (last !== undefined && Math.hypot(last.x - p.rest.x, last.y - p.rest.y) >= TOUCH_SLOP_PX) {
-      return { kind: "released" };
+      return RELEASED;
     }
+  } else if (ea !== null && eb !== null && !stillPans(p, ea, eb)) {
+    return RELEASED;
   }
   const settled = ea !== null && eb !== null ? panTo(d, p, panTravel(p.base, ea, eb)) : p;
   const down = p.ids.find((id) => !gone.has(id) && d.contacts.has(id));
@@ -707,12 +758,12 @@ function liftPan(
     return {
       ...settled,
       lifted: l === undefined ? null : { x: l.x, y: l.y },
-      rest: r !== undefined && active.includes(down) ? { x: r.x, y: r.y } : null,
+      rest: r !== undefined && active.some((q) => q.id === down) ? { x: r.x, y: r.y } : null,
     };
   }
   const v = settled.stuck ? 0 : launchVelocity(settled.samples, t, settled.travel);
   if (v === 0) {
-    return { kind: "idle" };
+    return IDLE;
   }
   return {
     kind: "fling",
@@ -724,57 +775,55 @@ function liftPan(
   };
 }
 
-function onFrame(d: Draft, t: number): void {
+function onFrame(d: Draft, clock: Clock): void {
   const phase = d.phase;
   if (phase.kind === "wheel-drag") {
-    d.phase = { ...phase, scroll: drain(d, phase.scroll, t) };
+    d.phase = { ...phase, scroll: drain(d, phase.scroll, clock) };
     return;
   }
   if (phase.kind !== "fling") {
     return;
   }
-  const coast = phase.distance * (1 - Math.exp(-Math.max(0, t - phase.lift) / FLING_TAU_MS));
+  const coast = phase.distance * (1 - Math.exp(-Math.max(0, clock.t - phase.lift) / FLING_TAU_MS));
   const left = Math.abs(phase.distance - coast);
   if (phase.scroll !== null) {
-    const scroll = drain(d, scrollTo(phase.scroll, phase.from + coast), t);
+    const scroll = drain(d, scrollTo(phase.scroll, phase.from + coast), clock);
     d.phase =
-      left < phase.scroll.rowPx / 2 && scroll.owed === 0 ? { kind: "idle" } : { ...phase, scroll };
+      left < phase.scroll.rowPx / 2 && scroll.owed.length === 0 ? IDLE : { ...phase, scroll };
     return;
   }
   const whole = Math.trunc(phase.from + coast - phase.applied);
   if (whole !== 0) {
     d.fx.push({ type: "history", deltaPx: whole });
   }
-  d.phase = left < 0.5 ? { kind: "idle" } : { ...phase, applied: phase.applied + whole };
+  d.phase = left < 0.5 ? IDLE : { ...phase, applied: phase.applied + whole };
 }
 
 function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
   if (e.source === "physical") {
     if (d.phase.kind === "fling" && (e.kind === "down" || e.kind === "wheel")) {
-      d.phase = { kind: "idle" };
+      d.phase = IDLE;
     }
     return;
   }
-  const g = d.guard;
-  if (g === null || e.kind === "wheel") {
+  const guards = d.guards.filter((g) => e.t <= g.until);
+  const i = guards.findIndex(
+    (g) =>
+      Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
+      (e.kind !== "up" || g.stage === "down"),
+  );
+  const g = guards[i];
+  if (g === undefined || e.kind === "wheel") {
+    d.guards = guards;
     return;
   }
-  const near = e.t <= g.until && Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX;
-  if (e.kind === "down") {
-    if (near) {
-      d.guard = { ...g, pressed: true };
-      d.fx.push({ type: "suppress" });
-    } else {
-      d.guard = null;
-    }
-  } else if (e.kind === "up") {
-    if (g.pressed) {
-      d.guard = null;
-      d.fx.push({ type: "suppress" });
-    }
-  } else if (near) {
-    d.fx.push({ type: "suppress" });
+  d.fx.push({ type: "suppress" });
+  if (e.kind === "click") {
+    guards.splice(i, 1);
+  } else if (e.kind !== "move") {
+    guards[i] = { ...g, stage: e.kind };
   }
+  d.guards = guards;
 }
 
 function onHistory(d: Draft, room: number): void {
@@ -782,15 +831,25 @@ function onHistory(d: Draft, room: number): void {
   if (d.phase.kind === "history-pan") {
     d.phase = { ...d.phase, stuck };
   } else if (d.phase.kind === "fling" && d.phase.scroll === null && stuck) {
-    d.phase = { kind: "idle" };
+    d.phase = IDLE;
   }
 }
 
 // Diffs what the new phase holds against what the old state held, so a
-// listener, the move listener and the frame request each follow the phase.
+// listener, the cancelling listeners and the frame request each follow the phase.
 function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   const fx = d.fx;
-  const want = new Set([...listenedBy(d.phase)].filter((id) => d.contacts.has(id)));
+  // An open guard is wherever its finger is, since its lift may go unheard.
+  d.guards = d.guards.map((g) => {
+    const c = g.id === null ? undefined : d.contacts.get(g.id);
+    return c === undefined ? g : { ...g, x: c.x, y: c.y };
+  });
+  const want = new Set(
+    [
+      ...listenedBy(d.phase),
+      ...[...d.contacts.values()].filter((c) => c.suppress).map((c) => c.id),
+    ].filter((id) => d.contacts.has(id)),
+  );
   // An identifier restarted on another node needs that node's path.
   const moved = (id: number) => prev.contacts.get(id)?.target !== d.contacts.get(id)?.target;
   const kept = new Set([...prev.listened].filter((id) => want.has(id) && !moved(id)));
@@ -804,12 +863,12 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
       fx.push({ type: "listen", id, target: d.contacts.get(id)?.target ?? null });
     }
   }
-  const cancelling = key(d) !== "off" || d.phase.kind === "stopped";
+  const cancelling = key(d) !== "off" || [...d.contacts.values()].some((c) => c.suppress);
   if (cancelling !== prev.cancelling) {
     fx.push({ type: "cancelling", on: cancelling });
   }
   const frames =
-    d.phase.kind === "fling" || (d.phase.kind === "wheel-drag" && d.phase.scroll.owed !== 0);
+    d.phase.kind === "fling" || (d.phase.kind === "wheel-drag" && d.phase.scroll.owed.length > 0);
   if (frames ? !prev.frames || frameTick : prev.frames) {
     fx.push({ type: "frames", on: frames });
   }
@@ -820,12 +879,10 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
 function listenedBy(phase: Phase): readonly number[] {
   switch (phase.kind) {
     case "pending":
-      return phase.ids;
-    case "wheel-drag":
-    case "stopped":
-      return [phase.id];
     case "history-pan":
       return phase.ids;
+    case "wheel-drag":
+      return [phase.id];
     case "idle":
     case "fling":
     case "released":
@@ -837,49 +894,62 @@ function contact(d: Draft, id: number | undefined): Contact | undefined {
   return id === undefined ? undefined : d.contacts.get(id);
 }
 
-// Moves the swipe to `travel` and counts each whole row of the signed
-// remainder as owed, so a jitter across a row boundary owes nothing.
+// Moves the swipe to `travel` and queues each whole row of the signed
+// remainder, so a jitter across a row boundary owes nothing.
 function scrollTo(s: WheelScroll, travel: number): WheelScroll {
   const remainder = s.remainder + travel - s.travel;
   const steps = Math.trunc(remainder / s.rowPx);
   if (steps === 0 || !Number.isSafeInteger(steps)) {
     return { ...s, travel, remainder };
   }
-  return { ...s, travel, remainder: remainder - steps * s.rowPx, owed: s.owed + steps };
+  const button: Run["button"] = steps > 0 ? 65 : 64;
+  const last = s.owed.at(-1);
+  const owed =
+    last?.button === button
+      ? [...s.owed.slice(0, -1), { button, count: last.count + Math.abs(steps) }]
+      : [...s.owed, { button, count: Math.abs(steps) }];
+  return { ...s, travel, remainder: remainder - steps * s.rowPx, owed };
 }
 
-// Sends the owed rows the payload bucket admits at `t`, as one wheel effect.
-function drain(d: Draft, s: WheelScroll, t: number): WheelScroll {
-  if (s.owed === 0) {
+// Sends the owed runs, in order, as far as the payload allowance admits at `now`.
+function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
+  if (s.owed.length === 0) {
     return s;
   }
   const b = d.bucket;
-  const tokens =
+  const now = b.at === null ? clock.now : Math.max(b.at, clock.now);
+  let tokens =
     b.at === null
       ? TOUCH_PAYLOAD_BURST
-      : Math.min(TOUCH_PAYLOAD_BURST, b.tokens + Math.max(0, t - b.at) * TOUCH_PAYLOADS_PER_MS);
-  const per = Math.max(1, s.anchor.perPayload);
-  const count = Math.min(Math.abs(s.owed), Math.floor(tokens) * per);
-  d.bucket = { tokens: tokens - Math.ceil(count / per), at: t };
-  if (count === 0) {
-    return s;
+      : Math.min(TOUCH_PAYLOAD_BURST, b.tokens + (now - b.at) * TOUCH_PAYLOADS_PER_MS);
+  const per = clock.batch ? Math.max(1, s.anchor.perPayload) : 1;
+  const owed = [...s.owed];
+  for (let run = owed[0]; run !== undefined; run = owed[0]) {
+    const count = Math.min(run.count, Math.floor(tokens) * per);
+    if (count === 0) {
+      break;
+    }
+    tokens -= Math.ceil(count / per);
+    d.fx.push({
+      type: "wheel",
+      button: run.button,
+      col: s.anchor.col,
+      row: s.anchor.row,
+      count,
+      batch: clock.batch,
+    });
+    if (count < run.count) {
+      owed[0] = { ...run, count: run.count - count };
+      break;
+    }
+    owed.shift();
   }
-  d.fx.push({
-    type: "wheel",
-    button: s.owed > 0 ? 65 : 64,
-    col: s.anchor.col,
-    row: s.anchor.row,
-    count,
-  });
-  return { ...s, owed: s.owed - Math.sign(s.owed) * count };
+  d.bucket = { tokens, at: now };
+  return { ...s, owed };
 }
 
 // Hands the history the whole pixels of `travel` not yet applied.
-function panTo(
-  d: Draft,
-  p: Extract<Phase, { kind: "history-pan" }>,
-  travel: number,
-): Extract<Phase, { kind: "history-pan" }> {
+function panTo(d: Draft, p: PanPhase, travel: number): PanPhase {
   const whole = Math.trunc(travel - p.applied);
   if (whole === 0) {
     return { ...p, travel };
@@ -894,22 +964,28 @@ function panTravel(base: readonly [Point, Point], a: Point, b: Point): number {
 
 /**
  * What a two-finger movement from `a0`/`b0` to `a`/`b` is. A spread change past
- * the span slop is a pinch whatever else moves. Until each finger passed the
- * touch slop it is undecided, so a lagging finger is not read as a twist. Then
- * an angle change past the rotate slop is a rotation, and a pan needs both
- * fingers mostly vertical and the same way, with a midpoint travel larger than
- * both the spread change and the rotation's arc. Anything else is the browser's.
+ * the span slop is a pinch. Until each finger passed the touch slop it is
+ * undecided, so a lagging finger is no twist; a `claimed` pan has its angle
+ * judged before that wait. An angle change past the rotate slop is a rotation;
+ * a pan moves both fingers mostly vertically the same way, its midpoint farther
+ * than the spread change and the rotation's arc. Anything else is "other".
  */
 export function classifyTwoFinger(
   a0: Point,
   b0: Point,
   a: Point,
   b: Point,
+  claimed = false,
 ): "undecided" | "pan" | "pinch" | "rotation" | "other" {
   const span0 = Math.hypot(b0.x - a0.x, b0.y - a0.y);
   const spread = Math.abs(Math.hypot(b.x - a.x, b.y - a.y) - span0);
   if (spread > SPAN_SLOP_PX) {
     return "pinch";
+  }
+  const turned = Math.atan2(b.y - a.y, b.x - a.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x);
+  const turn = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned)));
+  if (claimed && turn > ROTATE_SLOP_RAD) {
+    return "rotation";
   }
   const ax = a.x - a0.x;
   const ay = a.y - a0.y;
@@ -918,8 +994,6 @@ export function classifyTwoFinger(
   if (Math.hypot(ax, ay) < TOUCH_SLOP_PX || Math.hypot(bx, by) < TOUCH_SLOP_PX) {
     return "undecided";
   }
-  const turned = Math.atan2(b.y - a.y, b.x - a.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x);
-  const turn = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned)));
   if (turn > ROTATE_SLOP_RAD) {
     return "rotation";
   }

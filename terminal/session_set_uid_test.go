@@ -112,7 +112,7 @@ func TestCaptureSessionSet_uidChangedSinceAcceptance(t *testing.T) {
 	withProcessUID(t, 1000)
 	now := time.Now()
 	accepted := newTestRecords(t, nil)
-	accepted.apply([]string{resumeBody(accepted.token, 7, now.Unix(), resumeArgv("prog", "a"))}, now)
+	accepted.apply([]string{resumeBody(accepted.token, 7, now.Unix(), resumeArgv("prog", "a"))}, now, true)
 	restored := newTestRecords(t, &ProgramResume{Argv: []string{"prog", "r"}})
 	for _, tt := range []struct {
 		name    string

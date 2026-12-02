@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -389,6 +390,40 @@ printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"`
 	awaitExited(t, h)
 	assertResume(t, h, ProgramResume{Argv: []string{"prog"}, PID: headPID(h)})
 	awaitResume(t, h, "dropped after the grace", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+// TestProgramResume_readInFlightAtClose: a clear the reader already read
+// when Close runs still applies, so the close cannot keep the cleared record.
+func TestProgramResume_readInFlightAtClose(t *testing.T) {
+	var armed atomic.Bool
+	var h *Handler
+	hold := func() {
+		if armed.CompareAndSwap(true, false) {
+			h.Close()
+		}
+	}
+	testPTYReadHold.Store(&hold)
+	t.Cleanup(func() { testPTYReadHold.Store(nil) })
+	script := `report() {
+body=$(printf 'pid=%s:time=%s:%s' "$$" "$(date +%s)" "$1")
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum | cut -c1-64)
+printf '\033]7577;%s:mac=%s\007' "$body" "$mac"
+}
+report "argv=$(printf prog | base64)"
+while [ ! -e go ]; do sleep 0.05; done
+report clear=1
+exec sleep 60`
+	var dir string
+	h, dir = startResumeSession(t, script)
+	awaitResume(t, h, "stored", func(_ ProgramResume, ok bool) bool { return ok })
+	armed.Store(true)
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awaitResume(t, h, "cleared by the read in flight at the close", func(_ ProgramResume, ok bool) bool { return !ok })
+	if armed.Load() {
+		t.Fatal("the clear was never read")
+	}
 }
 
 // TestProgramResume_closeKeepsTheRecord: a session the server closes keeps

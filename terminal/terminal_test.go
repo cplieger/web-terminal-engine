@@ -34,6 +34,9 @@ import (
 // diagnostic naming what it waited for; a bare sleep is never the fix.
 const waitPatience = 20 * time.Second
 
+// handlePTYData feeds data as a read begun at the call would.
+func (h *Handler) handlePTYData(data []byte) { h.handlePTYRead(data, h.resume.open()) }
+
 // shutdownOnCleanup ends h's session when t finishes and fails t if the
 // teardown overruns. Closing the socket does not end a session, so a test that
 // starts a child without this leaves it running past the test.

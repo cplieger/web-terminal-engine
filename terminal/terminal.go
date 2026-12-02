@@ -1377,12 +1377,15 @@ func (h *Handler) readLoop(ctx context.Context) {
 			return
 		default:
 		}
+		// Asked before the syscall: the reports of a read begun before Close
+		// still apply, however late the read returns.
+		open := h.resume.open()
 		n, err := h.ptmx.Read(buf)
 		if n > 0 {
 			if hold := testPTYReadHold.Load(); hold != nil {
 				(*hold)()
 			}
-			h.handlePTYData(buf[:n])
+			h.handlePTYRead(buf[:n], open)
 		}
 		if err != nil {
 			return
@@ -1390,9 +1393,10 @@ func (h *Handler) readLoop(ctx context.Context) {
 	}
 }
 
-// handlePTYData feeds raw PTY output to the screen under h.mu and hands any
-// query response to replyLoop, which owns PTY replies.
-func (h *Handler) handlePTYData(data []byte) {
+// handlePTYRead feeds raw PTY output to the screen under h.mu and hands any
+// query response to replyLoop, which owns PTY replies. open is whether the
+// read that returned data began before the session was closed.
+func (h *Handler) handlePTYRead(data []byte, open bool) {
 	h.lastActivity.Store(time.Now().UnixNano())
 	h.mu.Lock()
 	if !h.redrawSettleUntil.IsZero() {
@@ -1427,7 +1431,7 @@ func (h *Handler) handlePTYData(data []byte) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
-	resumeChanged := h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now())
+	resumeChanged := h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
 	h.mu.Unlock()
 	if resumeChanged {
 		h.resume.notify()

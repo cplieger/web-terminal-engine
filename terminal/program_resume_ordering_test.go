@@ -14,7 +14,7 @@ func TestProgramResume_ordering(t *testing.T) {
 	r := newTestRecords(t, nil)
 	now := time.Now()
 	at := now.Unix()
-	r.apply([]string{resumeBody(r.token, 10, at, resumeArgv("new"))}, now)
+	r.apply([]string{resumeBody(r.token, 10, at, resumeArgv("new"))}, now, r.open())
 	cases := []struct {
 		name string
 		body string
@@ -28,7 +28,7 @@ func TestProgramResume_ordering(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r.apply([]string{c.body}, now)
+			r.apply([]string{c.body}, now, r.open())
 			if got := recordArgv0(r, now); got != c.want {
 				t.Errorf("record = %q, want %q", got, c.want)
 			}
@@ -36,9 +36,9 @@ func TestProgramResume_ordering(t *testing.T) {
 	}
 	t.Run("a rejection does not move the order", func(t *testing.T) {
 		r := newTestRecords(t, nil)
-		r.apply([]string{resumeBody(r.token, 10, at-5, resumeArgv("a"))}, now)
-		r.apply([]string{resumeBody(r.token, 10, at, resumeArgv("./b"))}, now)
-		r.apply([]string{resumeBody(r.token, 10, at-3, resumeArgv("c"))}, now)
+		r.apply([]string{resumeBody(r.token, 10, at-5, resumeArgv("a"))}, now, r.open())
+		r.apply([]string{resumeBody(r.token, 10, at, resumeArgv("./b"))}, now, r.open())
+		r.apply([]string{resumeBody(r.token, 10, at-3, resumeArgv("c"))}, now, r.open())
 		if got := recordArgv0(r, now); got != "c" {
 			t.Errorf("record = %q, want c, later than the last accepted report", got)
 		}

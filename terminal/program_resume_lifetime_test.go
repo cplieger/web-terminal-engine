@@ -97,7 +97,7 @@ func TestProgramResume_lifetime(t *testing.T) {
 		}},
 		{name: "reported", argv0: "held", build: func(t *testing.T) *resumeRecords {
 			r := newTestRecords(t, nil)
-			r.apply([]string{resumeBody(r.token, head, base.Unix()-5, resumeArgv("held"))}, base)
+			r.apply([]string{resumeBody(r.token, head, base.Unix()-5, resumeArgv("held"))}, base, r.open())
 			return r
 		}},
 	}
@@ -124,7 +124,7 @@ func TestProgramResume_lifetime(t *testing.T) {
 					r.started(head)
 					now := st.enter(r)
 					before := recordArgv0(r, now)
-					changed := r.apply([]string{k.body(r.token)}, now)
+					changed := r.apply([]string{k.body(r.token)}, now, r.open())
 					want := st.want[k.name]
 					switch want {
 					case "start":

@@ -153,8 +153,9 @@ func WithProgramResumeChange(fn func()) Option {
 // as the spec allows a terminal that cannot look up processes. A pid in /proc
 // is no identity in a container (hidepid, another pid namespace, reuse), so
 // the record's lifetime is bound to the first process the session spawned
-// and reaps. Reports are applied under the handler's lock, in PTY order, the
-// lock Close freezes under, so every report is ordered against the close.
+// and reaps. Reports are applied under the handler's lock, in PTY order. A
+// read begun before Close froze the set applies its reports; a later one
+// applies none.
 type resumeRecords struct {
 	// frozenAt is when the session was closed: from then on no report
 	// applies and the first process's exit no longer ends the record.
@@ -232,6 +233,17 @@ func (r *resumeRecords) headExited(now time.Time) {
 	}
 }
 
+// open reports whether the session is not yet closed. The reader asks it
+// before each read and passes the answer to apply. A nil set is open.
+func (r *resumeRecords) open() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.frozenAt.IsZero()
+}
+
 // freeze records that the session was closed at now; the first call wins.
 func (r *resumeRecords) freeze(now time.Time) {
 	if r == nil {
@@ -258,14 +270,15 @@ func (r *resumeRecords) liveLocked(now time.Time) bool {
 
 // apply applies the report bodies the reader just took from the screen and
 // reports whether the record changed. The reader calls it under the handler's
-// lock; once the session was closed nothing applies.
-func (r *resumeRecords) apply(bodies []string, now time.Time) (changed bool) {
+// lock with open from before its read; reports of a read begun after the
+// close are ignored.
+func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool) {
 	if r == nil || len(bodies) == 0 {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.frozenAt.IsZero() {
+	if !open && !r.frozenAt.IsZero() {
 		r.log.Debug("terminal: program resume report not accepted",
 			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
 		return false

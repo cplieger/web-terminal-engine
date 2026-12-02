@@ -128,6 +128,8 @@ func TestParseProgramResumeVerdicts(t *testing.T) {
 		{"repeated unknown key", signed("pid=7:time=" + now + ":clear=1:x=1:x=2"), ProgramResumeRejected, 7},
 		{"mac before the last", signed("pid=7:time=" + now + ":mac=" + strings.Repeat("a", 64) + ":clear=1"), ProgramResumeRejected, 7},
 		{"repeated pid has no owner", signed("pid=7:pid=8:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
+		{"malformed pid after a valid one", signed("pid=7:pid=bad!:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
+		{"malformed pid before a valid one", signed("pid=bad!:pid=7:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
 		{"pair without =", signed("pid=7:time=" + now + ":clear=1:flag"), ProgramResumeRejected, 7},
 		{"empty pair", signed("pid=7::time=" + now + ":clear=1"), ProgramResumeRejected, 7},
 		{"uppercase key", signed("pid=7:time=" + now + ":clear=1:Key=1"), ProgramResumeRejected, 7},

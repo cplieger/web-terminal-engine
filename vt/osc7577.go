@@ -178,6 +178,12 @@ func (f *programResumeFields) fail(reason string) {
 // add records one key=value pair of the signed part.
 func (f *programResumeFields) add(pair string) {
 	key, value, ok := strings.Cut(pair, "=")
+	if key == "pid" {
+		// Counted before the value check, so a malformed second pid still
+		// leaves the report with no usable owner.
+		f.pid = value
+		f.pids++
+	}
 	if !ok || !isLowerWord(key) || !isProgramValue(value) {
 		f.fail("malformed pair")
 		return
@@ -190,9 +196,6 @@ func (f *programResumeFields) add(pair string) {
 	}
 	f.seen[key] = true
 	switch key {
-	case "pid":
-		f.pid = value
-		f.pids++
 	case "argv":
 		f.argv, f.hasArgv = value, true
 	case "cwd":

@@ -357,6 +357,8 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 			{"no pid", signResumeBody(tok, fmt.Sprintf("time=%d:clear=1", now))},
 			{"pid past int32", signResumeBody(tok, fmt.Sprintf("pid=2147483648:time=%d:clear=1", now))},
 			{"repeated pid", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=%d:time=%d:clear=1", want.PID, want.PID, now))},
+			{"malformed pid after the valid one", signResumeBody(tok, fmt.Sprintf("pid=%d:pid=bad!:time=%d:clear=1", want.PID, now))},
+			{"malformed pid before the valid one", signResumeBody(tok, fmt.Sprintf("pid=bad!:pid=%d:time=%d:clear=1", want.PID, now))},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {

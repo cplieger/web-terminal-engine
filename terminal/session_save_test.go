@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -681,6 +682,62 @@ func TestSessionSetSave_deferredEntry(t *testing.T) {
 	l.awaitSaved(t, "keeping the deferred entry beside a later session", kept(4))
 	if _, err := m.CreateWith(CreateSpec{Defer: true}); err == nil {
 		t.Error("CreateWith(Defer) = nil error, want it refused outside a restore")
+	}
+}
+
+// TestSessionSetSave_restoresOnce: a second RestoreSessionSet on a manager is
+// refused, so the first restore's deferred and unreached entries stay in
+// every save.
+func TestSessionSetSave_restoresOnce(t *testing.T) {
+	own := processUID()
+	for _, tc := range []struct {
+		name string
+		ctx  func() context.Context
+		spec func(i int) CreateSpec
+		want error
+	}{
+		{"after a restore that deferred an entry", t.Context, func(i int) CreateSpec { return CreateSpec{Alias: fmt.Sprintf("alias-%d", i), Defer: i == 1} }, nil},
+		{"after a restore that stopped early", func() context.Context {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			return ctx
+		}, func(i int) CreateSpec { return CreateSpec{Alias: fmt.Sprintf("alias-%d", i)} }, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSaveLog()
+			m := savingManager(t, l)
+			stored := SessionSet{
+				UID: &own, Version: SessionSetVersion,
+				Sessions: []SessionSetEntry{
+					{Alias: "alias-0"},
+					{Alias: "alias-1", PinnedTitle: "pin", ProgramResume: &ProgramResume{Argv: []string{"one"}}},
+				},
+			}
+			if _, err := m.RestoreSessionSet(tc.ctx(), &stored, func(_ context.Context, i int, _ SessionSetEntry) (CreateSpec, bool) {
+				return tc.spec(i), true
+			}); !errors.Is(err, tc.want) {
+				t.Fatalf("first RestoreSessionSet = %v, want %v", err, tc.want)
+			}
+			other := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "other"}}}
+			planned := false
+			if _, err := m.RestoreSessionSet(t.Context(), &other, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) {
+				planned = true
+				return CreateSpec{Alias: "other"}, true
+			}); !errors.Is(err, ErrRestoreDone) {
+				t.Errorf("second RestoreSessionSet = %v, want ErrRestoreDone", err)
+			}
+			if planned {
+				t.Error("the second RestoreSessionSet called its plan")
+			}
+			if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+				t.Fatal(err)
+			}
+			l.awaitSaved(t, "keeping the first restore's entry beside a later session", func(s SessionSet) bool {
+				return slices.ContainsFunc(s.Sessions, func(e SessionSetEntry) bool { return e.Alias == "alias-new" }) &&
+					holdsArgv(s, "alias-1", "one") &&
+					!slices.ContainsFunc(s.Sessions, func(e SessionSetEntry) bool { return e.Alias == "other" })
+			})
+		})
 	}
 }
 

@@ -86,6 +86,9 @@ var (
 	ErrInvalidSessionSet = errors.New("terminal: invalid session set")
 	// ErrRestoreRunning is returned by RestoreSessionSet while another call runs.
 	ErrRestoreRunning = errors.New("terminal: a session-set restore is already running")
+	// ErrRestoreDone is returned by RestoreSessionSet once an earlier call on
+	// the same manager has run: a manager restores one set.
+	ErrRestoreDone = errors.New("terminal: this manager already restored a session set")
 )
 
 // CaptureSessionSet snapshots the sessions, their order, the layout and each
@@ -460,8 +463,9 @@ type RestoreResult struct {
 // RestoreSessionSet re-creates set through plan, then applies the stored order
 // and layout unless a client set its own while the restore ran. It blocks until
 // done, while POST /api/sessions and GET /api/sessions/layout answer 503
-// (RestoringMessage). It returns ErrRestoreRunning while another call runs, and
-// ctx.Err() or ErrManagerClosed with the partial result when it stopped early.
+// (RestoringMessage). A manager restores once: it returns ErrRestoreRunning
+// while another call runs, ErrRestoreDone after one, and ctx.Err() or
+// ErrManagerClosed with the partial result when it stopped early.
 // set is only read. plan gets an entry's record only when set.UID is this
 // process's effective user id and before its Expires; an Exited entry left
 // without a record never reaches plan.
@@ -471,7 +475,11 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.mu.Unlock()
 		return RestoreResult{}, ErrRestoreRunning
 	}
-	m.restoring = true
+	if m.restoreStarted {
+		m.mu.Unlock()
+		return RestoreResult{}, ErrRestoreDone
+	}
+	m.restoring, m.restoreStarted = true, true
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	progress := newRestoreProgress(set, layoutGen)
 	m.restore = progress

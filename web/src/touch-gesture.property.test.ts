@@ -1,5 +1,6 @@
 // Generated touch, mode, session, frame and mouse sequences against the
-// gesture machine's safety rules, each checked at every step.
+// gesture machine's safety rules, each checked at every step, and against
+// its one liveness rule: a swipe under tracking is always taken.
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
@@ -13,13 +14,19 @@ import {
 } from "./touch-gesture.js";
 
 type Command =
-  | { readonly c: "down"; readonly id: number; readonly x: number; readonly y: number }
+  | {
+      readonly c: "down";
+      readonly id: number;
+      readonly node: number;
+      readonly x: number;
+      readonly y: number;
+    }
   | { readonly c: "move"; readonly dx: number; readonly dy: number; readonly cancelable: boolean }
   | { readonly c: "up"; readonly id: number; readonly cancelable: boolean; readonly seen: boolean }
   | { readonly c: "cancel"; readonly id: number }
   | { readonly c: "tracking"; readonly mode: TrackingMode }
   | { readonly c: "known"; readonly known: boolean }
-  | { readonly c: "session"; readonly attached: boolean }
+  | { readonly c: "disarm" }
   | { readonly c: "frame" }
   | { readonly c: "hidden" }
   | {
@@ -31,15 +38,20 @@ type Command =
   | { readonly c: "wait"; readonly ms: number }
   // A fast one-finger swipe that lifts at speed, and a tap: the generator's way to flings and their stops.
   | { readonly c: "flick"; readonly id: number; readonly dy: number }
-  | { readonly c: "tap"; readonly id: number; readonly cancelable: boolean };
+  | { readonly c: "tap"; readonly id: number; readonly cancelable: boolean }
+  // Every finger still down lifts where the terminal hears nothing.
+  | { readonly c: "lift all unseen" };
 
 const id = fc.integer({ min: 1, max: 3 });
+// The row nodes a touch can start on.
+const nodes: readonly EventTarget[] = [new EventTarget(), new EventTarget()];
 const command: fc.Arbitrary<Command> = fc.oneof(
   {
     weight: 4,
     arbitrary: fc.record({
       c: fc.constant("down" as const),
       id,
+      node: fc.integer({ min: 0, max: nodes.length - 1 }),
       x: fc.integer({ min: 0, max: 300 }),
       y: fc.integer({ min: 0, max: 300 }),
     }),
@@ -71,10 +83,7 @@ const command: fc.Arbitrary<Command> = fc.oneof(
     }),
   },
   { weight: 1, arbitrary: fc.record({ c: fc.constant("known" as const), known: fc.boolean() }) },
-  {
-    weight: 1,
-    arbitrary: fc.record({ c: fc.constant("session" as const), attached: fc.boolean() }),
-  },
+  { weight: 1, arbitrary: fc.constant({ c: "disarm" as const }) },
   { weight: 4, arbitrary: fc.constant({ c: "frame" as const }) },
   { weight: 1, arbitrary: fc.constant({ c: "hidden" as const }) },
   {
@@ -111,6 +120,7 @@ const sequences = fc.record({
 interface Finger {
   x: number;
   y: number;
+  readonly target: EventTarget | null;
 }
 
 /** One applied step, with the state it started from. */
@@ -140,7 +150,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
     if (cmd.c === "flick") {
       const move = { c: "move", dx: 0, dy: cmd.dy, cancelable: true } as const;
       return [
-        { c: "down", id: cmd.id, x: 150, y: 150 },
+        { c: "down", id: cmd.id, node: 0, x: 150, y: 150 },
         move,
         move,
         { c: "up", id: cmd.id, cancelable: true, seen: true },
@@ -148,7 +158,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
     }
     if (cmd.c === "tap") {
       return [
-        { c: "down", id: cmd.id, x: 40, y: 40 },
+        { c: "down", id: cmd.id, node: 1, x: 40, y: 40 },
         { c: "up", id: cmd.id, cancelable: cmd.cancelable, seen: true },
       ];
     }
@@ -156,13 +166,15 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
   });
   for (const cmd of expanded) {
     t += 4;
-    const points = () => [...fingers].map(([k, f]) => ({ id: k, x: f.x, y: f.y, target: null }));
+    const points = () =>
+      [...fingers].map(([k, f]) => ({ id: k, x: f.x, y: f.y, target: f.target }));
     switch (cmd.c) {
       case "down": {
         if (fingers.has(cmd.id)) {
           break;
         }
-        fingers.set(cmd.id, { x: cmd.x, y: cmd.y });
+        const target = nodes[cmd.node] ?? null;
+        fingers.set(cmd.id, { x: cmd.x, y: cmd.y, target });
         yield* apply({
           type: "start",
           t,
@@ -172,7 +184,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
               id: cmd.id,
               x: cmd.x,
               y: cmd.y,
-              target: null,
+              target,
               anchor: { col: 2, row: 5, perPayload: 4 },
             },
           ],
@@ -204,7 +216,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
             type: cmd.c === "up" ? "end" : "cancel",
             t,
             cancelable: cmd.c === "up" && cmd.cancelable,
-            changed: [{ id: cmd.id, x: f.x, y: f.y, target: null }],
+            changed: [{ id: cmd.id, x: f.x, y: f.y, target: f.target }],
             active: [...fingers.keys()],
           });
         }
@@ -216,8 +228,11 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       case "known":
         yield* apply({ type: "known", known: cmd.known });
         break;
-      case "session":
-        yield* apply({ type: "session", attached: cmd.attached });
+      case "disarm":
+        yield* apply({ type: "disarm" });
+        break;
+      case "lift all unseen":
+        fingers.clear();
         break;
       case "frame":
         yield* apply({ type: "frame", t });
@@ -241,7 +256,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
   }
 }
 
-const tracks = (s: GestureState) => s.known && s.attached && s.mode !== "off";
+const tracks = (s: GestureState) => s.known && s.mode !== "off";
 
 describe("touch gesture machine properties", () => {
   it("sends no wheel report while tracking is off", () => {
@@ -303,9 +318,13 @@ describe("touch gesture machine properties", () => {
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           const e = a.event;
-          // A start whose touch list holds none of the group's contacts is a new group.
+          // A start is a new group when each of the group's contacts is gone from
+          // its touch list or restarted by it.
           const over =
-            e.type === "start" && [...a.before.contacts.keys()].every((k) => !e.active.includes(k));
+            e.type === "start" &&
+            [...a.before.contacts.keys()].every(
+              (k) => !e.active.includes(k) || e.changed.some((p) => p.id === k),
+            );
           if (a.before.phase.kind !== "released" || over) {
             continue;
           }
@@ -344,6 +363,25 @@ describe("touch gesture machine properties", () => {
           }
           expect(cancelling).toBe(tracks(a.after) || a.after.phase.kind === "stopped");
         }
+      }),
+    );
+  });
+
+  it("takes a flick under tracking after any history of touches, modes and lifts", () => {
+    fc.assert(
+      fc.property(sequences, id, fc.constantFrom(-60, 60), ({ history, commands }, flickId, dy) => {
+        const applied = [
+          ...deliver(history, [
+            ...commands,
+            { c: "lift all unseen" },
+            { c: "known", known: true },
+            { c: "tracking", mode: "cells" },
+            { c: "flick", id: flickId, dy },
+          ]),
+        ];
+        const down = applied.findLastIndex((a) => a.event.type === "start");
+        const swipe = applied.slice(down, -1).flatMap((a) => a.effects);
+        expect(swipe.some((e) => e.type === "wheel")).toBe(true);
       }),
     );
   });

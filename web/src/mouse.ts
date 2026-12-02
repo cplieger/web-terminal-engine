@@ -152,8 +152,8 @@ export interface MouseController {
   /**
    * Whether the latest touch on the element was the terminal's: a swipe it
    * reported or scrolled, or a tap that stopped its fling. Holds from that touch
-   * until the next one starts, so a host's tap-to-focus can read it at
-   * `pointerup` or `click`.
+   * until a touch starts with no other finger of the terminal down, so a host's
+   * tap-to-focus can read it at `pointerup` or `click`.
    */
   touchClaimed(): boolean;
   /** Detaches every listener, cancels every frame, ends a touch gesture and forgets the held one. Idempotent. */
@@ -212,7 +212,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   let motionFrame: number | null = null;
   // The touch gesture (touch-gesture.ts). Only `dispatch` writes it.
   let gesture: GestureState = createGestureState({ history: scrollHistory !== null });
-  let touchClaim = false;
   let gestureFrame: number | null = null;
   // The pointerType of the element's last pointerdown, which tells a touch's
   // compatibility mouse events from a physical press where the browser has no
@@ -346,8 +345,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   function disarmGesture(): void {
     cancelPendingMotion();
     clearGesture();
-    dispatch({ type: "session", attached: false });
-    dispatch({ type: "session", attached: true });
+    dispatch({ type: "disarm" });
   }
 
   // pixelToCell returns the coordinate pair to report for a mouse event. Normally
@@ -644,9 +642,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
           e?.preventDefault();
           suppressed = true;
           break;
-        case "claim":
-          touchClaim = fx.claimed;
-          break;
         case "listen":
           if (attachedEl !== null) {
             contactPaths.listen(fx.id, fx.target, attachedEl);
@@ -843,7 +838,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     contactPaths.release();
     setFrames(false);
     gesture = createGestureState({ history: false });
-    touchClaim = false;
     handler = null;
     scrollHistory = null;
     shiftBypass = false;
@@ -870,7 +864,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     throw err;
   }
 
-  return { resyncGesture, disarmGesture, touchClaimed: () => touchClaim, dispose };
+  return { resyncGesture, disarmGesture, touchClaimed: () => gesture.claimed, dispose };
 }
 
 /** Whether a measurement can divide a pixel offset: finite and positive. */

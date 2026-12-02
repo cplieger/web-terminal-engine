@@ -8,12 +8,10 @@ import {
   COMPAT_MOUSE_MS,
   createGestureState,
   launchVelocity,
-  phaseOf,
   step,
   type GestureEffect,
   type GestureEvent,
   type GestureState,
-  type PhaseKind,
   type StartPoint,
   type TouchPoint,
 } from "./touch-gesture.js";
@@ -64,6 +62,8 @@ function move(t: number, points: readonly TouchPoint[], cancelable = true): Gest
   return { type: "move", t, cancelable, points };
 }
 
+type PhaseKind = GestureState["phase"]["kind"];
+
 const fixtures: Record<PhaseKind, () => Fixture> = {
   idle: () => ({ state: tracking(), t: 0 }),
   pending: () => ({ state: run(tracking(), [start(0, point(A, 100, 200))]), t: 0 }),
@@ -110,8 +110,7 @@ type EventName =
   | "tracking off"
   | "encoding change"
   | "modes unknown"
-  | "session detach"
-  | "session attach"
+  | "session switch"
   | "frame"
   | "hidden"
   | "physical mouse down"
@@ -158,8 +157,7 @@ const events: Record<EventName, (f: Fixture) => GestureEvent> = {
   "tracking off": () => ({ type: "tracking", mode: "off" }),
   "encoding change": () => ({ type: "tracking", mode: "pixels" }),
   "modes unknown": () => ({ type: "known", known: false }),
-  "session detach": () => ({ type: "session", attached: false }),
-  "session attach": () => ({ type: "session", attached: true }),
+  "session switch": () => ({ type: "disarm" }),
   frame: (f) => ({ type: "frame", t: f.t + 16 }),
   hidden: () => ({ type: "hidden" }),
   "physical mouse down": (f) => ({
@@ -187,8 +185,6 @@ function describeEffect(e: GestureEffect): string {
       return `wheel ${String(e.button)}x${String(e.count)}`;
     case "history":
       return `history ${String(e.deltaPx)}`;
-    case "claim":
-      return `claim ${String(e.claimed)}`;
     case "cancelling":
     case "frames":
       return `${e.type} ${String(e.on)}`;
@@ -217,8 +213,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["idle", ["cancelling false"]],
     "encoding change": none("idle"),
     "modes unknown": ["idle", ["cancelling false"]],
-    "session detach": ["idle", ["cancelling false"]],
-    "session attach": none("idle"),
+    "session switch": none("idle"),
     frame: none("idle"),
     hidden: none("idle"),
     "physical mouse down": none("idle"),
@@ -227,7 +222,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
   },
   pending: {
     start: ["pending", ["listen 4"]],
-    move: ["wheel-drag", ["prevent", "wheel 65x1", "claim true"]],
+    move: ["wheel-drag", ["prevent", "wheel 65x1"]],
     "move uncancelable": ["released", ["unlisten 1"]],
     end: ["idle", ["unlisten 1"]],
     "end uncancelable": ["idle", ["unlisten 1"]],
@@ -235,8 +230,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["released", ["unlisten 1", "cancelling false"]],
     "encoding change": ["released", ["unlisten 1"]],
     "modes unknown": ["released", ["unlisten 1", "cancelling false"]],
-    "session detach": ["released", ["unlisten 1", "cancelling false"]],
-    "session attach": none("pending"),
+    "session switch": ["released", ["unlisten 1"]],
     frame: none("pending"),
     hidden: none("pending"),
     "physical mouse down": none("pending"),
@@ -253,8 +247,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["released", ["unlisten 1", "cancelling false"]],
     "encoding change": ["released", ["unlisten 1"]],
     "modes unknown": ["released", ["unlisten 1", "cancelling false"]],
-    "session detach": ["released", ["unlisten 1", "cancelling false"]],
-    "session attach": none("wheel-drag"),
+    "session switch": ["released", ["unlisten 1"]],
     frame: none("wheel-drag"),
     hidden: none("wheel-drag"),
     "physical mouse down": none("wheel-drag"),
@@ -271,8 +264,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["released", ["unlisten 1", "unlisten 2", "cancelling false"]],
     "encoding change": ["released", ["unlisten 1", "unlisten 2"]],
     "modes unknown": ["released", ["unlisten 1", "unlisten 2", "cancelling false"]],
-    "session detach": ["released", ["unlisten 1", "unlisten 2", "cancelling false"]],
-    "session attach": none("history-pan"),
+    "session switch": ["released", ["unlisten 1", "unlisten 2"]],
     frame: none("history-pan"),
     hidden: none("history-pan"),
     "physical mouse down": none("history-pan"),
@@ -289,8 +281,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["idle", ["cancelling false", "frames false"]],
     "encoding change": ["idle", ["frames false"]],
     "modes unknown": ["idle", ["cancelling false", "frames false"]],
-    "session detach": ["idle", ["cancelling false", "frames false"]],
-    "session attach": none("fling"),
+    "session switch": ["idle", ["frames false"]],
     frame: ["fling", ["wheel 65x2", "frames true"]],
     hidden: ["idle", ["frames false"]],
     "physical mouse down": ["idle", ["frames false"]],
@@ -307,8 +298,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": none("stopped"),
     "encoding change": none("stopped"),
     "modes unknown": none("stopped"),
-    "session detach": none("stopped"),
-    "session attach": none("stopped"),
+    "session switch": none("stopped"),
     frame: none("stopped"),
     hidden: none("stopped"),
     "physical mouse down": none("stopped"),
@@ -325,8 +315,7 @@ const table: Record<PhaseKind, Record<EventName, Row>> = {
     "tracking off": ["released", ["cancelling false"]],
     "encoding change": none("released"),
     "modes unknown": ["released", ["cancelling false"]],
-    "session detach": ["released", ["cancelling false"]],
-    "session attach": none("released"),
+    "session switch": none("released"),
     frame: none("released"),
     hidden: none("released"),
     "physical mouse down": none("released"),
@@ -340,7 +329,7 @@ const eventNames = Object.keys(events) as EventName[];
 
 describe("touch gesture machine: every phase against every event", () => {
   it.each(phases)("the %s fixture is in its phase", (phase) => {
-    expect(phaseOf(fixtures[phase]().state)).toBe(phase);
+    expect(fixtures[phase]().state.phase.kind).toBe(phase);
   });
 
   const rows = phases.flatMap((phase) =>
@@ -348,13 +337,13 @@ describe("touch gesture machine: every phase against every event", () => {
   );
 
   it("covers the whole product", () => {
-    expect(rows).toHaveLength(7 * 16);
+    expect(rows).toHaveLength(7 * 15);
   });
 
   it.each(rows)("%s + %s -> %s %j", (phase, name, next, effects) => {
     const f = fixtures[phase]();
     const r = step(f.state, events[name](f));
-    expect([phaseOf(r.state), r.effects.map(describeEffect)]).toEqual([next, effects]);
+    expect([r.state.phase.kind, r.effects.map(describeEffect)]).toEqual([next, effects]);
   });
 });
 

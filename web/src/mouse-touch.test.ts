@@ -1431,6 +1431,54 @@ describe("whether the latest touch was the terminal's", () => {
   });
 });
 
+// An identifier is unique only while its touch is down, and a browser may
+// give every first finger the same one
+// (https://w3c.github.io/touch-events/#dom-touch-identifier).
+describe("a touch that reuses the identifier of a lift the terminal never heard", () => {
+  function rows(): { term: HTMLElement; rowA: HTMLElement; rowB: HTMLElement } {
+    const term = document.createElement("div");
+    const rowA = document.createElement("span");
+    const rowB = document.createElement("span");
+    term.append(rowA, rowB);
+    return { term, rowA, rowB };
+  }
+
+  it("a tap at the shell, then tracking turning on: a swipe on the same row sends its reports", () => {
+    const { term, rowA } = rows();
+    const { sent } = setup(term);
+    start(rowA, { x: 16, y: 200 }, 1000);
+    end(rowA, { x: 16, y: 200 }, 1050);
+    track();
+    start(rowA, { x: 16, y: 200 }, 2000);
+    expect(move(rowA, { x: 16, y: 200 - 2 * CELL_H }, 2016).defaultPrevented).toBe(true);
+    expect(sent).toEqual([wheel(65, 3, 13), wheel(65, 3, 13)]);
+  });
+
+  it("a tap at the shell, then tracking turning on: a swipe on another row sends its reports", () => {
+    const { term, rowA, rowB } = rows();
+    const { sent } = setup(term);
+    start(rowA, { x: 16, y: 200 }, 1000);
+    end(rowA, { x: 16, y: 200 }, 1050);
+    track();
+    start(rowB, { x: 16, y: 200 }, 2000);
+    expect(move(rowB, { x: 16, y: 200 - 2 * CELL_H }, 2016).defaultPrevented).toBe(true);
+    expect(sent).toEqual([wheel(65, 3, 13), wheel(65, 3, 13)]);
+  });
+
+  it("a swipe whose tracking turned off before its lift leaves the next tap unclaimed", () => {
+    track();
+    const { term, rowA } = rows();
+    const { mouse } = setup(term);
+    start(rowA, { x: 16, y: 200 }, 1000);
+    move(rowA, { x: 16, y: 200 - 2 * CELL_H }, 1016);
+    modes.applySnapshot(POWER_ON_MODES);
+    end(rowA, { x: 16, y: 200 - 2 * CELL_H }, 1050);
+    start(rowA, { x: 16, y: 200 }, 2000);
+    end(rowA, { x: 16, y: 200 }, 2050);
+    expect(mouse.touchClaimed()).toBe(false);
+  });
+});
+
 describe("a fling's stopping touch held across a session switch", () => {
   it("its cancelable touchend is still cancelled", () => {
     track();

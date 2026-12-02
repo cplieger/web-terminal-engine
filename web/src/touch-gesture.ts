@@ -91,7 +91,8 @@ export type GestureEvent =
     }
   | { readonly type: "tracking"; readonly mode: TrackingMode }
   | { readonly type: "known"; readonly known: boolean }
-  | { readonly type: "session"; readonly attached: boolean }
+  /** The terminal now shows another session: a gesture in flight ends unreported. */
+  | { readonly type: "disarm" }
   | { readonly type: "frame"; readonly t: number }
   | { readonly type: "hidden" }
   | {
@@ -121,17 +122,12 @@ export type GestureEffect =
   | { readonly type: "prevent" }
   /** preventDefault the mouse event being handled and report nothing for it. */
   | { readonly type: "suppress" }
-  /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
-  | { readonly type: "claim"; readonly claimed: boolean }
   | { readonly type: "listen"; readonly id: number; readonly target: EventTarget | null }
   | { readonly type: "unlisten"; readonly id: number }
   /** Hold the terminal's non-passive touchmove listener, or drop it. */
   | { readonly type: "cancelling"; readonly on: boolean }
   /** Want the next animation frame, or no more frames. */
   | { readonly type: "frames"; readonly on: boolean };
-
-export type PhaseKind =
-  "idle" | "pending" | "wheel-drag" | "history-pan" | "fling" | "stopped" | "released";
 
 interface Point {
   readonly x: number;
@@ -236,9 +232,9 @@ export interface GestureState {
   readonly listened: ReadonlySet<number>;
   readonly mode: TrackingMode;
   readonly known: boolean;
-  readonly attached: boolean;
   readonly guard: CompatGuard | null;
   readonly bucket: Bucket;
+  /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
   readonly cancelling: boolean;
   readonly frames: boolean;
@@ -249,7 +245,7 @@ export interface GestureStep {
   readonly effects: readonly GestureEffect[];
 }
 
-/** The idle machine: tracking off, modes unknown, a session attached. */
+/** The idle machine: tracking off, modes unknown. */
 export function createGestureState(opts: { readonly history: boolean }): GestureState {
   return {
     history: opts.history,
@@ -258,7 +254,6 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     listened: new Set(),
     mode: "off",
     known: false,
-    attached: true,
     guard: null,
     bucket: { tokens: TOUCH_PAYLOAD_BURST, at: null },
     claimed: false,
@@ -298,10 +293,8 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
         d.known = event.known;
       });
       break;
-    case "session":
-      rekey(d, () => {
-        d.attached = event.attached;
-      });
+    case "disarm":
+      endGesture(d);
       break;
     case "frame":
       onFrame(d, event.t);
@@ -323,22 +316,21 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
   return finish(state, d, event.type === "frame");
 }
 
-/** The phase's kind, for a reader outside the machine. */
-export function phaseOf(state: GestureState): PhaseKind {
-  return state.phase.kind;
-}
-
 // The modes the gesture's reports are built for; any change ends the gesture.
-function key(d: Pick<GestureState, "mode" | "known" | "attached">): TrackingMode {
-  return d.known && d.attached ? d.mode : "off";
+function key(d: Pick<GestureState, "mode" | "known">): TrackingMode {
+  return d.known ? d.mode : "off";
 }
 
 function rekey(d: Draft, update: () => void): void {
   const before = key(d);
   update();
-  if (key(d) === before) {
-    return;
+  if (key(d) !== before) {
+    endGesture(d);
   }
+}
+
+// A stopping contact is kept: its end must still be cancelled or guarded.
+function endGesture(d: Draft): void {
   switch (d.phase.kind) {
     case "pending":
     case "wheel-drag":
@@ -356,7 +348,15 @@ function rekey(d: Draft, update: () => void): void {
 }
 
 function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
-  const live = new Set([...e.active, ...e.changed.map((p) => p.id)]);
+  // A started touch is new: a contact with its identifier lifted unseen
+  // (https://w3c.github.io/touch-events/#dom-touch-identifier).
+  for (const p of e.changed) {
+    const stale = d.contacts.get(p.id);
+    if (stale !== undefined) {
+      onEnd(d, [stale], false, false, e.t, []);
+    }
+  }
+  const live = new Set(e.active);
   for (const c of [...d.contacts.values()]) {
     if (!live.has(c.id)) {
       onEnd(d, [c], false, false, e.t, []);
@@ -791,18 +791,18 @@ function onHistory(d: Draft, room: number): void {
 function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   const fx = d.fx;
   const want = new Set([...listenedBy(d.phase)].filter((id) => d.contacts.has(id)));
+  // An identifier restarted on another node needs that node's path.
+  const moved = (id: number) => prev.contacts.get(id)?.target !== d.contacts.get(id)?.target;
+  const kept = new Set([...prev.listened].filter((id) => want.has(id) && !moved(id)));
   for (const id of prev.listened) {
-    if (!want.has(id)) {
+    if (!kept.has(id)) {
       fx.push({ type: "unlisten", id });
     }
   }
   for (const id of want) {
-    if (!prev.listened.has(id)) {
+    if (!kept.has(id)) {
       fx.push({ type: "listen", id, target: d.contacts.get(id)?.target ?? null });
     }
-  }
-  if (d.claimed !== prev.claimed) {
-    fx.push({ type: "claim", claimed: d.claimed });
   }
   const cancelling = key(d) !== "off" || d.phase.kind === "stopped";
   if (cancelling !== prev.cancelling) {

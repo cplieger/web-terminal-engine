@@ -5,7 +5,7 @@
 // intent on the container's window disengages before any event arrives, and is
 // undone when no movement follows; while a touch or scrollbar press is down the
 // bottom pin holds off.
-import { createTouchPath, TOUCH_SLOP_PX } from "./touch-path.js";
+import { createContactPaths, TOUCH_SLOP_PX } from "./touch-path.js";
 
 const BOTTOM_TOLERANCE_PX = 24;
 // Absorbs fractional-layout rounding on a clamp or an echo; far below any real
@@ -96,7 +96,7 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   let touchStartY = 0;
   let quietTimer: number | undefined;
   // The container itself never follows: its events reach the window listeners.
-  const touchPath = createTouchPath(onDetachedTouch, { passive: true });
+  const touchPath = createContactPaths(onDetachedTouch, { passive: true });
   let onFollowChange: ((scrolledUp: boolean) => void) | null = opts.onUserScrollChange ?? null;
   let onPosition: (() => void) | null = opts.onScrollPosition ?? null;
 
@@ -309,7 +309,11 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
       return;
     }
     if (scrollEl) {
-      touchPath.follow(e, scrollEl);
+      for (const t of e.changedTouches) {
+        if (inside(t.target)) {
+          touchPath.listen(t.identifier, t.target, scrollEl);
+        }
+      }
     }
     if (e.touches.length === 1) {
       touchStartY = e.touches[0]?.clientY ?? 0;

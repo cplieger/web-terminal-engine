@@ -22,6 +22,8 @@ func TestDECPSQueuesNotes(t *testing.T) {
 		{name: "silent rest", seq: "\x1b[0;8;0,~", want: []SoundNote{{0, 8, 0}}},
 		{name: "sub-parameter ignored", seq: "\x1b[3:2;5;13,~", want: []SoundNote{{3, 5, 13}}},
 		{name: "two sequences in order", seq: "\x1b[3;5;13,~\x1b[3;5;17,~", want: []SoundNote{{3, 5, 13}, {3, 5, 17}}},
+		{name: "? marker is not DECPS", seq: "\x1b[?3;5;13,~"},
+		{name: "> marker is not DECPS", seq: "\x1b[>3;5;13,~"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

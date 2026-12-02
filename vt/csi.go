@@ -232,8 +232,12 @@ var csiIntermediate = map[[2]byte]csiHandler{
 	// row count, so the requested value is tracked only (for the DECRQSS "*|"
 	// report), not applied as a resize.
 	{'*', '|'}: func(s *Screen) { s.linesPerScreen = s.paramVal(0, 0) },
-	// DECPS — play sound
-	{',', '~'}: func(s *Screen) { s.playSound() },
+	// DECPS — play sound. DECPS has no private-marker form.
+	{',', '~'}: func(s *Screen) {
+		if s.privateMarker == 0 {
+			s.playSound()
+		}
+	},
 }
 
 func (s *Screen) dispatchCSI(final byte) {

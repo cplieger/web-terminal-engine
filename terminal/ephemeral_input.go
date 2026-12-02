@@ -3,9 +3,9 @@ package terminal
 import "time"
 
 const (
-	// maxEphemeralInputBytes caps one ephemeral payload. An SGR-1006 mouse report
-	// is at most ~19 bytes, so 64 leaves headroom for a longer report form while
-	// staying too small to carry a payload that is not one report.
+	// maxEphemeralInputBytes caps one ephemeral payload: one mouse report or a
+	// short run of identical wheel reports (an SGR-1006 report is at most ~19
+	// bytes).
 	maxEphemeralInputBytes = 64
 
 	// ephemeralBurst/ephemeralRefill bound this UNCOUNTED write path, which the

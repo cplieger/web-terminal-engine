@@ -307,12 +307,16 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // touch its touchend. touchmove is held only while tracking can claim a
   // gesture: a non-passive touchmove makes every native touch scroll it covers
   // wait on the main thread (https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md).
-  // touchend is held also while a stopping touch is down, whatever the modes do.
-  // Attached on the mode change, never at a touchstart: a listener added
-  // mid-gesture may not cancel that gesture.
+  // touchend, and the touch path's listeners, are held also while a stopping
+  // touch is down. Attached on the mode change, never at a touchstart: a
+  // listener added mid-gesture may not cancel that gesture.
   function syncTouchListeners(): void {
     const move = followsModes && trackingActive();
-    setTouchListeners(move, move || flingStopper !== null);
+    const end = move || flingStopper !== null;
+    setTouchListeners(move, end);
+    if (!end) {
+      touchPath.release();
+    }
   }
 
   function setTouchListeners(move: boolean, end: boolean): void {
@@ -813,7 +817,11 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         return;
       }
       if (!isTwoFingerScroll(p.a0, p.b0, a, b)) {
-        pan = null;
+        // A finger still inside the slop has not shown its direction yet: it
+        // may lag the other by a frame, or jitter against it.
+        if (Math.min(distance(p.a0, a), distance(p.b0, b)) >= TOUCH_SLOP_PX) {
+          pan = null;
+        }
         return;
       }
       p.claimed = true;

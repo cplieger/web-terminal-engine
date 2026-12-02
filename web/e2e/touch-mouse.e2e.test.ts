@@ -453,17 +453,24 @@ test.describe("a program tracking the mouse on the normal screen", () => {
     baseURL = await startServer(["-lines", "200", "-mouse", "1000", "-log", log]);
   });
 
-  test.beforeEach(async ({ page }) => {
-    fs.writeFileSync(log, "");
-    await openTerminal(page, baseURL);
-    await page.waitForFunction(() => {
+  // The history has arrived and the view follows it to the bottom, so a
+  // test's scrollTop baseline is not taken before the output lands.
+  const settled = (page: Page): Promise<unknown> =>
+    page.waitForFunction(() => {
       const wrap = document.getElementById("wrap")!;
+      const range = wrap.scrollHeight - wrap.clientHeight;
       return (
         window.__engine!.modes.isKnown() &&
         window.__engine!.modes.getMouseMode() === 1000 &&
-        wrap.scrollHeight - wrap.clientHeight > 1000
+        range > 1000 &&
+        range - wrap.scrollTop <= 1
       );
     });
+
+  test.beforeEach(async ({ page }) => {
+    fs.writeFileSync(log, "");
+    await openTerminal(page, baseURL);
+    await settled(page);
   });
 
   test("a one-finger swipe sends wheel reports and leaves the history still", async ({ page }) => {
@@ -525,7 +532,7 @@ test.describe("a program tracking the mouse on the normal screen", () => {
   for (const touchAction of ["pan-x pan-y", "manipulation"]) {
     test(`a pinch with one finger still is left to the host (${touchAction})`, async ({ page }) => {
       await openTerminal(page, baseURL, touchAction);
-      await page.waitForFunction(() => window.__engine!.modes.getMouseMode() === 1000);
+      await settled(page);
       const before = await scrollTop(page);
       await pinch(page, true);
       await page.waitForTimeout(300);

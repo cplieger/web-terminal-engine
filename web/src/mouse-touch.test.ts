@@ -554,6 +554,53 @@ describe("a two-finger drag under mouse tracking scrolls the history", () => {
     expect(deltas).toEqual([]);
   });
 
+  it("takes the drag once a finger that rested for the first move follows", () => {
+    track();
+    const { term, sent, deltas } = historySetup();
+    const at = (ay: number, by: number): Pt[] => [
+      { x: 16, y: 400 + ay },
+      { x: 80, y: 420 + by },
+    ];
+    touchEvent("touchstart", term, at(0, 0), undefined, 1000);
+    const lead = touchEvent("touchmove", term, at(-8, 0), undefined, 1016);
+    const both = touchEvent("touchmove", term, at(-16, -8), undefined, 1032);
+    expect(lead.defaultPrevented).toBe(false);
+    expect(both.defaultPrevented).toBe(true);
+    // Midpoint 410 -> 398.
+    expect(deltas).toEqual([12]);
+    expect(sent).toEqual([]);
+  });
+
+  it("does not release the drag when the resting finger jitters the other way", () => {
+    track();
+    const { term, deltas } = historySetup();
+    const at = (ay: number, by: number): Pt[] => [
+      { x: 16, y: 400 + ay },
+      { x: 80, y: 420 + by },
+    ];
+    touchEvent("touchstart", term, at(0, 0), undefined, 1000);
+    const jitter = touchEvent("touchmove", term, at(-8, 0.2), undefined, 1016);
+    const both = touchEvent("touchmove", term, at(-20, -16), undefined, 1032);
+    expect(jitter.defaultPrevented).toBe(false);
+    expect(both.defaultPrevented).toBe(true);
+    expect(deltas).toEqual([18]);
+  });
+
+  it("releases for good once both fingers passed the slop moving apart", () => {
+    track();
+    const { term, deltas } = historySetup();
+    const at = (ay: number, by: number): Pt[] => [
+      { x: 16, y: 400 + ay },
+      { x: 80, y: 420 + by },
+    ];
+    touchEvent("touchstart", term, at(0, 0), undefined, 1000);
+    const apart = touchEvent("touchmove", term, at(-10, 10), undefined, 1016);
+    const later = touchEvent("touchmove", term, at(-30, -20), undefined, 1032);
+    expect(apart.defaultPrevented).toBe(false);
+    expect(later.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([]);
+  });
+
   it("waits for the slop before taking two fingers", () => {
     track();
     const { term, deltas } = historySetup();
@@ -800,6 +847,23 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
     expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend"]);
     modes.applySnapshot(POWER_ON_MODES);
     expect(removed).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("tracking turning off mid-touch", () => {
+  it("removes the touch path's listeners from a row node still under the finger", () => {
+    track();
+    const term = document.createElement("div");
+    const span = document.createElement("span");
+    term.append(span);
+    const added = vi.spyOn(span, "addEventListener");
+    const removed = vi.spyOn(span, "removeEventListener");
+    setup(term);
+    touchEvent("touchstart", span, [{ x: 16, y: 200 }]);
+    expect(added.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend", "touchcancel"]);
+    expect(removed).not.toHaveBeenCalled();
+    modes.applySnapshot(POWER_ON_MODES);
+    expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend", "touchcancel"]);
   });
 });
 

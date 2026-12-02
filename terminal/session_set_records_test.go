@@ -106,7 +106,7 @@ func TestCaptureSessionSet_cleanQuitInsideTheGrace(t *testing.T) {
 // that edits the record it was handed changes nothing it did not own.
 func TestSessionSet_callbacksGetTheirOwnRecord(t *testing.T) {
 	t.Run("capture", func(t *testing.T) {
-		rec := ProgramResume{Argv: []string{"prog", "s-1"}, PID: 9, uid: processUID()}
+		rec := ProgramResume{Argv: []string{"prog", "s-1"}, PID: 9, uid: ownUID()}
 		list := []SessionInfo{{ID: "id-0", Alias: "alias-0", ProgramResume: &rec}}
 		set := captureSessionSet(list, []bool{false}, PaneLayout{Left: new(list[0].ID), Selected: PaneLeft, Handle: 0.5},
 			func(info SessionInfo) string {

@@ -144,7 +144,7 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 // a server that changed its effective user id since must not label another
 // user's record as its own.
 func storable(rec *ProgramResume, own *int) bool {
-	return rec != nil && own != nil && rec.uid == *own
+	return rec != nil && rec.uid != nil && own != nil && *rec.uid == *own
 }
 
 // fitSessionSet drops resume tokens, then records, from the last entry

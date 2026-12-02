@@ -153,6 +153,21 @@ func TestCaptureSessionSet_uidChangedSinceAcceptance(t *testing.T) {
 	}
 }
 
+// A record that names no accepting user is stored by no server, root
+// included, while its tab stays.
+func TestCaptureSessionSet_recordWithNoAcceptingUser(t *testing.T) {
+	for _, uid := range []int{0, 1000} {
+		t.Run(fmt.Sprint("uid ", uid), func(t *testing.T) {
+			withProcessUID(t, uid)
+			list := []SessionInfo{{ID: "id-0", Alias: "alias-0", ProgramResume: &ProgramResume{Argv: []string{"prog", "a"}}}}
+			set := captureSessionSet(list, []bool{false}, PaneLayout{Left: new(list[0].ID)}, nil)
+			if len(set.Sessions) != 1 || set.Sessions[0].ProgramResume != nil {
+				t.Errorf("captured %+v, want the tab with no record", set.Sessions)
+			}
+		})
+	}
+}
+
 // A record no one may resume is not read: in another user's set, a set with
 // no user, or bytes the host does not trust, a malformed record costs no tab,
 // pin or pane, and a valid one is dropped. The process's own set still refuses

@@ -178,7 +178,7 @@ func (f *programResumeFields) fail(reason string) {
 // add records one key=value pair of the signed part.
 func (f *programResumeFields) add(pair string) {
 	key, value, ok := strings.Cut(pair, "=")
-	if key == "pid" {
+	if ok && key == "pid" {
 		// Counted before the value check, so a malformed second pid still
 		// leaves the report with no usable owner.
 		f.pid = value

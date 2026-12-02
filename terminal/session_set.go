@@ -220,21 +220,35 @@ type storedSessionSet struct {
 }
 
 type storedSessionEntry struct {
-	Alias         string          `json:"alias"`
-	PinnedTitle   string          `json:"pinnedTitle"`
-	Resume        string          `json:"resume"`
+	Alias         storedText      `json:"alias"`
+	PinnedTitle   storedText      `json:"pinnedTitle"`
+	Resume        storedText      `json:"resume"`
 	ProgramResume json.RawMessage `json:"programResume"`
 	Exited        bool            `json:"exited"`
 }
 
+// storedText is a kept string of a stored set. encoding/json would read bytes
+// that are not UTF-8 as U+FFFD and hand the host text, a token above all, it
+// never stored, so such a string refuses the set. A record's text is checked
+// only when the record is read, so a damaged record no one may resume cannot
+// cost the tabs.
+type storedText string
+
+func (t *storedText) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return nil
+	}
+	if !scalarJSONString(raw) {
+		return errStoredText
+	}
+	return json.Unmarshal(raw, (*string)(t))
+}
+
+var errStoredText = errors.New("not a string of Unicode scalar values")
+
 func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
 	if len(data) > MaxSessionSetBytes {
 		return SessionSet{}, fmt.Errorf("%w: larger than %d bytes", ErrInvalidSessionSet, MaxSessionSetBytes)
-	}
-	// encoding/json would decode invalid UTF-8 to U+FFFD and accept bytes no
-	// writer produced, handing the host a token it never stored.
-	if !utf8.Valid(data) {
-		return SessionSet{}, fmt.Errorf("%w: not valid UTF-8", ErrInvalidSessionSet)
 	}
 	var stored storedSessionSet
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -272,7 +286,7 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 	now := time.Now()
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
-		out[i] = SessionSetEntry{Alias: e.Alias, PinnedTitle: e.PinnedTitle, Resume: e.Resume, Exited: e.Exited}
+		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: string(e.PinnedTitle), Resume: string(e.Resume), Exited: e.Exited}
 		if !readRecords || e.ProgramResume == nil {
 			continue
 		}

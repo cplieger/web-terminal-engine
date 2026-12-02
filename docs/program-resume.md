@@ -38,6 +38,7 @@ Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is ear
 | A `need` naming a key the engine does not implement | Rejected |
 | More than 256 `argv` elements | Rejected |
 | A `pid` that is missing, malformed, repeated or above 2147483647 | Rejected |
+| A pair with no `=`, such as a bare `pid` beside `pid=7` | Rejected, and `pid=7` stays usable |
 
 The engine accepts an OSC payload of up to 4096 bytes (a full sequence of up to 4100 bytes) and up to 256 `argv` elements, above the protocol's floors of 2048 bytes for the full sequence and 64 elements.
 

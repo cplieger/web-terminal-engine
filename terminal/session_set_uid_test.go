@@ -169,14 +169,21 @@ func TestCaptureSessionSet_recordWithNoAcceptingUser(t *testing.T) {
 }
 
 // A record no one may resume is not read: in another user's set, a set with
-// no user, or bytes the host does not trust, a malformed record costs no tab,
-// pin or pane, and a valid one is dropped. The process's own set still refuses
-// a malformed record.
+// no user, or bytes the host does not trust, a malformed record, a null or a
+// byte that is not UTF-8 inside its argv, costs no tab, pin or pane, and a
+// valid one is dropped. The process's own set still refuses a malformed
+// record.
 func TestParseSessionSet_recordsNoOneMayResume(t *testing.T) {
+	for name, bad := range map[string]string{"null argv element": `null`, "argv byte not UTF-8": "\"s\xff1\""} {
+		t.Run(name, func(t *testing.T) { testRecordsNoOneMayResume(t, bad) })
+	}
+}
+
+func testRecordsNoOneMayResume(t *testing.T, bad string) {
 	withProcessUID(t, 1000)
 	set := func(uid string) []byte {
 		return []byte(`{"version":1` + uid + `,"sessions":[` +
-			`{"alias":"a","pinnedTitle":"pin a","programResume":{"argv":["prog",null]}},` +
+			`{"alias":"a","pinnedTitle":"pin a","programResume":{"argv":["prog",` + bad + `]}},` +
 			`{"alias":"b","pinnedTitle":"pin b","programResume":{"argv":["prog","s-1"]}}],` +
 			`"layout":{"left":1,"right":0,"selected":"right","handle":0.3,"open":true}}`)
 	}

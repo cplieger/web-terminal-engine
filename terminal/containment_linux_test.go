@@ -609,3 +609,11 @@ func TestReleaseFD_closesTheDescriptorOnce(t *testing.T) {
 	}
 	sc.releaseFD() // idempotent: must not close an unrelated descriptor
 }
+
+// The probe runs with an empty environment, so a binary at its path in an
+// embedding image never sees the server's secrets.
+func TestContainmentProbeHasAnEmptyEnvironment(t *testing.T) {
+	if env := containmentProbe(-1).Env; env == nil || len(env) != 0 {
+		t.Errorf("probe Env = %q (nil %v), want empty and not nil, which would inherit the server's", env, env == nil)
+	}
+}

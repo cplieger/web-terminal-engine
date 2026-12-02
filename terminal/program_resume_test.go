@@ -325,6 +325,16 @@ func TestProgramResume_restoredRecord(t *testing.T) {
 		h.handlePTYData(resumeReport(h.resume.token, 999999, time.Now().Unix(), "clear=1"))
 		assertNoResume(t, h)
 	})
+	t.Run("ended by a rejection naming a bare pid beside a usable one", func(t *testing.T) {
+		for name, pairs := range map[string]string{"after": "pid=%d:time=%d:clear=1:pid", "before": "pid:pid=%d:time=%d:clear=1"} {
+			t.Run(name, func(t *testing.T) {
+				h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
+				body := signResumeBody(h.resume.token, fmt.Sprintf(pairs, headPID(h), time.Now().Unix()))
+				h.handlePTYData([]byte("\x1b]7577;" + body + "\x1b\\"))
+				assertNoResume(t, h)
+			})
+		}
+	})
 	t.Run("kept through reports with no usable owner", func(t *testing.T) {
 		h, _ := startResumeSession(t, "exec sleep 60", WithRestoredProgram(saved))
 		want, pid := saved, headPID(h)

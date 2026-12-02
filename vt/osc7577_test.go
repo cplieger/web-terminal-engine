@@ -130,6 +130,8 @@ func TestParseProgramResumeVerdicts(t *testing.T) {
 		{"repeated pid has no owner", signed("pid=7:pid=8:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
 		{"malformed pid after a valid one", signed("pid=7:pid=bad!:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
 		{"malformed pid before a valid one", signed("pid=bad!:pid=7:time=" + now + ":clear=1"), ProgramResumeRejected, 0},
+		{"bare pid after a valid one", signed("pid=7:time=" + now + ":clear=1:pid"), ProgramResumeRejected, 7},
+		{"bare pid before a valid one", signed("pid:pid=7:time=" + now + ":clear=1"), ProgramResumeRejected, 7},
 		{"pair without =", signed("pid=7:time=" + now + ":clear=1:flag"), ProgramResumeRejected, 7},
 		{"empty pair", signed("pid=7::time=" + now + ":clear=1"), ProgramResumeRejected, 7},
 		{"uppercase key", signed("pid=7:time=" + now + ":clear=1:Key=1"), ProgramResumeRejected, 7},

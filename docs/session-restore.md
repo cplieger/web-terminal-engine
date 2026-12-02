@@ -26,19 +26,19 @@ While `RestoreSessionSet` runs, and after it stopped early, the saved set keeps 
 
 `Shutdown` makes the last save: the set as it stood at the call, with each session's record once every PTY read begun before its close has applied, so a clear the reader had already read is in it. It waits at most one second for the readers. A session whose reader is still busy then keeps its tab and its place in the layout, without its record, since that read may hold a clear. When the last save fails or outlasts `ctx`, `Shutdown`'s error wraps `ErrSaveUnfinished`. A successful `Shutdown` makes no save call after it returns.
 
-
 ## Reading it back
 
 Marshal the set with `encoding/json` and store it. A set that holds records is as sensitive as a shell startup file. Write it atomically with owner-only permissions: write a temporary file, sync it, rename it over the old file, then sync the directory. A crash then leaves the old set or the new one, never a partial file. Read it back with a bounded read, refusing a file over `MaxSessionSetBytes` before reading it whole. `ParseSessionSet(data)` reads it back and refuses the whole set, wrapping `ErrInvalidSessionSet`, when any of these rules fails:
 
-- The data is at most 1 MiB, is valid UTF-8, and is one JSON object with nothing after it. Unknown fields are ignored.
+- The data is at most 1 MiB and is one JSON object with nothing after it. Unknown fields are ignored.
+- Each alias, pinned title and resume token is a JSON string of valid UTF-8 with no unpaired surrogate escape such as `\ud800`. A record's text is checked only when the record is read, as below.
 - `version` is 1.
 - `uid` is absent or not negative.
 - There are at most 512 sessions.
 - Each alias is empty or valid, and no two are equal.
 - Each pinned title is already clean, as `SetSessionPinnedTitle` would store it.
 - Each resume token is at most 1024 bytes.
-- Each record's `argv` elements and `cwd` are JSON strings, with no `null` and no unpaired surrogate escape such as `\ud800`. Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
+- Each record's `argv` elements and `cwd` are JSON strings of valid UTF-8, with no `null` and no unpaired surrogate escape. Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
 - The layout's indices are in range and distinct, and its shape follows the [pane layout rules](sessions.md#pane-layout).
 
 The record rules apply only to a set whose `uid` is this process's effective user id. In any other set, including one with no `uid`, no record would be handed to `plan`, so `ParseSessionSet` drops every record unread, and a record nobody may resume cannot cost the tabs. `ParseUntrustedSessionSet(data)` does the same for bytes whose records the host does not trust, for example a file another account could have written; it keeps the tabs, their names and the layout.

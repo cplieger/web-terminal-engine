@@ -252,6 +252,9 @@ func TestParseSessionSet_refuses(t *testing.T) {
 		{"an unsanitized title", set(`{"alias":"a","pinnedTitle":"fix\u0007 build"}`, closedLeft)},
 		{"an oversize resume token", set(`{"alias":"a","resume":"`+strings.Repeat("r", MaxResumeTokenBytes+1)+`"}`, closedLeft)},
 		{"invalid UTF-8 in a resume token", set("{\"alias\":\"a\",\"resume\":\"r\xffr\"}", closedLeft)},
+		{"invalid UTF-8 in a pinned title", set("{\"alias\":\"a\",\"pinnedTitle\":\"fix\xff\"}", closedLeft)},
+		{"an unpaired surrogate escape in a resume token", set(`{"alias":"a","resume":"r\ud800r"}`, closedLeft)},
+		{"an unpaired surrogate escape in an alias", set(`{"alias":"a\udc00"}`, closedLeft)},
 		{"selected on an empty pane", set(entries(2), `{"left":null,"right":1,"selected":"left","handle":0.5,"open":true}`)},
 		{"an invalid selected", set(entries(1), `{"left":0,"selected":"middle","handle":0.5,"open":false}`)},
 	}

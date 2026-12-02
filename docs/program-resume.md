@@ -71,7 +71,7 @@ A host that runs a record owes the protocol these rules:
 
 - Pass each `argv` element to the program as one argument. Never build shell text from an element.
 - Look up a bare first element on the `PATH` of the environment the command starts in.
-- Resume a record only as the user the server ran as when it saved the record. `RestoreSessionSet` checks the set's `uid`, and a host that reads the file also checks that its own user owns it and that no other account can write it.
+- Resume a record only as the user the server ran as when it saved the record. `RestoreSessionSet` checks the set's `uid`, and a host that reads the file also checks that its own user owns it and that no other account can read or write it (mode 0600 or tighter).
 - Skip a record whose `cwd` no longer exists.
 - Do not retry a resume that failed. A session whose restored command exits on its own drops the record, so the next saved set no longer holds it.
 

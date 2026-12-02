@@ -44,9 +44,9 @@ const (
 	// mac or time check, so its sender is unknown.
 	ProgramResumeIgnored ProgramResumeVerdict = iota
 	// ProgramResumeRejected: the report passed the mac and time checks and
-	// is refused; the terminal removes the records of its PID, if any.
+	// is refused; a terminal removes what the report's pid owned, if any.
 	ProgramResumeRejected
-	// ProgramResumeAccepted: the report stores or clears its PID's record.
+	// ProgramResumeAccepted: the report stores or clears a record.
 	ProgramResumeAccepted
 )
 

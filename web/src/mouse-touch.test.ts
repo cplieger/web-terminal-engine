@@ -1527,3 +1527,362 @@ describe("a hover waiting for its frame", () => {
     expect(sent).toEqual([wheel(65, 3, 13), hover]);
   });
 });
+
+describe("a fling outlives no mode it was built for", () => {
+  const flips: [string, boolean, () => void][] = [
+    [
+      "tracking turns off and back on",
+      false,
+      () => {
+        modes.applySnapshot(POWER_ON_MODES);
+        track();
+      },
+    ],
+    [
+      "the modes become unknown and known again",
+      false,
+      () => {
+        modes.setKnown(false);
+        modes.setKnown(true);
+      },
+    ],
+    ["SGR-pixels becomes SGR", true, () => track(1002, false)],
+  ];
+  for (const [name, pixels, flip] of flips) {
+    it(`sends nothing more once ${name} before its next frame`, () => {
+      track(1002, pixels);
+      const { term, sent } = setup();
+      const { lift } = flick(term, 1000, 6, 2);
+      const atLift = sent.length;
+      flip();
+      runFrames(lift + 16, lift + 20 * TAU_MS);
+      expect(sent).toHaveLength(atLift);
+      expect(frames.size).toBe(0);
+    });
+  }
+});
+
+describe("the touch that stops a fling stays no click whatever happens while it is down", () => {
+  it("tracking turning off and back on: its cancelable touchend is still cancelled", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    modes.applySnapshot(POWER_ON_MODES);
+    track(1000);
+    expect(end(term, { x: 16, y: 200 }, lift + 40).defaultPrevented).toBe(true);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("tracking turning off and back on: its uncancelable touchend's mouse events are not reported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    modes.applySnapshot(POWER_ON_MODES);
+    track(1000);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    mouseAt("mousedown", term, 16, 200, lift + 45);
+    mouseAt("mouseup", term, 16, 200, lift + 46);
+    expect(sent).toHaveLength(atStop);
+  });
+
+  it("a second tap starting before its mouse events arrive leaves them unreported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    start(term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    start(term, { x: 200, y: 40 }, lift + 42);
+    mouseAt("mousedown", term, 16, 200, lift + 45);
+    mouseAt("mouseup", term, 16, 200, lift + 46);
+    expect(sent).toHaveLength(atStop);
+  });
+});
+
+describe("the browser taking a touch the terminal claimed", () => {
+  it("a swipe stops reporting at an uncancelable move and launches no fling", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+    expect(sent).toHaveLength(2);
+    const at = mkTouch(1, term, 16, 600 - 6 * CELL_H);
+    fire("touchmove", term, [at], [at], 1032, false);
+    end(term, { x: 16, y: 600 - 6 * CELL_H }, 1036);
+    runFrames(1052, 1036 + 20 * TAU_MS);
+    expect(sent).toHaveLength(2);
+    expect(frames.size).toBe(0);
+  });
+
+  it("the last finger of a two-finger drag taken after the first lifts launches no coast", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent("touchstart", term, pair(600), undefined, 1000);
+    for (let k = 1; k <= 6; k++) {
+      touchEvent("touchmove", term, pair(600 - 32 * k), undefined, 1000 + 16 * k);
+    }
+    touchEvent("touchend", term, [{ x: 80, y: 428, id: 2 }], [{ x: 16, y: 408 }], 1100);
+    const b = mkTouch(2, term, 80, 427);
+    fire("touchmove", term, [b], [b], 1104, false);
+    touchEvent("touchend", term, [], [{ x: 80, y: 427, id: 2 }], 1110);
+    runFrames(1126, 1110 + 20 * TAU_MS);
+    expect(frames.size).toBe(0);
+    expect(sum(deltas)).toBe(192);
+  });
+});
+
+describe("two fingers that twist or pinch stay the host's", () => {
+  it("a 30 degree twist whose midpoint moves down 10 px moves nothing and is not cancelled", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent(
+      "touchstart",
+      term,
+      [
+        { x: 100, y: 100 },
+        { x: 100, y: 180 },
+      ],
+      undefined,
+      1000,
+    );
+    const twist = touchEvent(
+      "touchmove",
+      term,
+      [
+        { x: 120, y: 115.4 },
+        { x: 80, y: 184.6 },
+      ],
+      undefined,
+      1016,
+    );
+    expect(twist.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([]);
+  });
+
+  it("side-by-side fingers moving down 1 px and 20 px, then 9 px and 40 px, move nothing", () => {
+    track();
+    const { term, deltas } = historySetup();
+    const at = (ay: number, by: number): Pt[] => [
+      { x: 0, y: 100 + ay },
+      { x: 100, y: 100 + by },
+    ];
+    touchEvent("touchstart", term, at(0, 0), undefined, 1000);
+    const lag = touchEvent("touchmove", term, at(1, 20), undefined, 1016);
+    const turn = touchEvent("touchmove", term, at(9, 40), undefined, 1032);
+    expect([lag.defaultPrevented, turn.defaultPrevented]).toEqual([false, false]);
+    expect(deltas).toEqual([]);
+  });
+
+  it("a claimed drag that turns into a twist stops there and coasts nothing", () => {
+    track();
+    const { term, deltas } = historySetup();
+    touchEvent(
+      "touchstart",
+      term,
+      [
+        { x: 100, y: 200 },
+        { x: 140, y: 200 },
+      ],
+      undefined,
+      1000,
+    );
+    const drag = touchEvent(
+      "touchmove",
+      term,
+      [
+        { x: 100, y: 170 },
+        { x: 140, y: 170 },
+      ],
+      undefined,
+      1016,
+    );
+    expect(drag.defaultPrevented).toBe(true);
+    // The pair turned 30 degrees about its midpoint (120, 165).
+    const cos = 20 * Math.cos(Math.PI / 6);
+    const twisted: Pt[] = [
+      { x: 120 - cos, y: 155 },
+      { x: 120 + cos, y: 175 },
+    ];
+    const twist = touchEvent("touchmove", term, twisted, undefined, 1032);
+    touchEvent("touchend", term, [], twisted, 1036);
+    expect(twist.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([30]);
+    expect(frames.size).toBe(0);
+  });
+});
+
+describe("a two-finger drag on distinct nodes", () => {
+  function spans(): {
+    term: HTMLElement;
+    spanA: HTMLElement;
+    spanB: HTMLElement;
+    deltas: number[];
+  } {
+    const term = document.createElement("div");
+    const spanA = document.createElement("span");
+    const spanB = document.createElement("span");
+    term.append(spanA, spanB);
+    const deltas: number[] = [];
+    setup(term, (d) => {
+      deltas.push(d);
+      return 1e6;
+    });
+    return { term, spanA, spanB, deltas };
+  }
+
+  it("started by one touchstart listing both keeps the repainted finger's moves and lift", () => {
+    track();
+    const { spanA, spanB, deltas } = spans();
+    const a = (y: number): Touch => mkTouch(1, spanA, 16, y);
+    const b = (y: number): Touch => mkTouch(2, spanB, 80, y);
+    fire("touchstart", spanA, [a(400), b(400)], [a(400), b(400)], 1000);
+    fire("touchmove", spanA, [a(380), b(380)], [a(380), b(380)], 1016);
+    spanB.replaceWith(document.createElement("span"));
+    const moved = fire("touchmove", spanB, [a(360), b(360)], [a(360), b(360)], 1032);
+    expect(moved.defaultPrevented).toBe(true);
+    expect(deltas).toEqual([20, 20]);
+    fire("touchend", spanB, [a(360)], [b(360)], 1200);
+    const left = fire("touchmove", spanA, [a(300)], [a(300)], 1216);
+    expect(left.defaultPrevented).toBe(false);
+    expect(deltas).toEqual([20, 20]);
+  });
+
+  function panOnSpans(): { spanA: HTMLElement; spanB: HTMLElement; deltas: number[] } {
+    const ctx = spans();
+    const { spanA, spanB } = ctx;
+    const a = (y: number): Touch => mkTouch(1, spanA, 16, y);
+    const b = (y: number): Touch => mkTouch(2, spanB, 80, y);
+    fire("touchstart", spanA, [a(600)], [a(600)], 1000);
+    fire("touchstart", spanB, [a(600), b(600)], [b(600)], 1000);
+    for (let k = 1; k <= 6; k++) {
+      const y = 600 - 32 * k;
+      fire("touchmove", spanA, [a(y), b(y)], [a(y), b(y)], 1000 + 16 * k);
+    }
+    return ctx;
+  }
+
+  it("ending on each finger's own node, both lifted, settles at both endpoints", () => {
+    track();
+    const { spanA, spanB, deltas } = panOnSpans();
+    fire("touchend", spanA, [], [mkTouch(1, spanA, 16, 400)], 1100);
+    fire("touchend", spanB, [], [mkTouch(2, spanB, 80, 400)], 1100);
+    expect(sum(deltas)).toBe(200);
+    expect(frames.size).toBe(1);
+  });
+
+  it("ending on each finger's own node, the second still down at the first end, settles at both endpoints", () => {
+    track();
+    const { spanA, spanB, deltas } = panOnSpans();
+    fire("touchend", spanA, [mkTouch(2, spanB, 80, 408)], [mkTouch(1, spanA, 16, 400)], 1100);
+    expect(sum(deltas)).toBe(196);
+    fire("touchend", spanB, [], [mkTouch(2, spanB, 80, 404)], 1104);
+    expect(sum(deltas)).toBe(198);
+    expect(frames.size).toBe(1);
+  });
+});
+
+describe("a fling's velocity is the finger's last vertical motion", () => {
+  it("a swipe that held still, then moved 1 px sideways before lifting, sends its rows and no fling", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 568 }, 1016);
+    move(term, { x: 17, y: 568 }, 1080);
+    end(term, { x: 17, y: 568 }, 1084);
+    runFrames(1100, 1084 + 20 * TAU_MS);
+    expect(sent).toEqual([wheel(65, 3, 38), wheel(65, 3, 38)]);
+    expect(frames.size).toBe(0);
+  });
+
+  it("a swipe that lifts two rows back down sends their wheel-up reports at the lift and no fling", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 568 }, 1016);
+    end(term, { x: 16, y: 600 }, 1020);
+    runFrames(1036, 1020 + 20 * TAU_MS);
+    const up = wheel(65, 3, 38);
+    const down = wheel(64, 3, 38);
+    expect(sent).toEqual([up, up, down, down]);
+    expect(frames.size).toBe(0);
+  });
+});
+
+describe("a two-finger drag that reaches the end of the history", () => {
+  it("arms no coast, and a tap at once after is a click", () => {
+    track(1000);
+    let room = 165;
+    const { term, sent } = setup(document.createElement("div"), (d) => {
+      room = Math.max(0, room - d);
+      return room;
+    });
+    const lift = panFlick(term);
+    expect(frames.size).toBe(0);
+    start(term, { x: 16, y: 32 }, lift + 10);
+    expect(end(term, { x: 16, y: 32 }, lift + 20).defaultPrevented).toBe(false);
+    mouseAt("mousedown", term, 16, 32, lift + 25);
+    mouseAt("mouseup", term, 16, 32, lift + 26);
+    expect(sent).toEqual([press(3, 3), release(3, 3)]);
+  });
+});
+
+describe("a fast swipe at 1 px rows", () => {
+  it("sends every row and coast report at its start cell, within the client's payload allowance", () => {
+    track();
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    const log: { t: number; payloads: number }[] = [];
+    let payloads = 0;
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => sent.push(d) > 0,
+        sendReportBatch: (d) => {
+          payloads++;
+          sent.push(...splitReports(d));
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 1000 }, 1000);
+    // 800 px in 100 ms: the 8 px/ms launch cap, which coasts 8 * 325 px.
+    for (let k = 1; k <= 10; k++) {
+      move(term, { x: 16, y: 1000 - 80 * k }, 1000 + 10 * k);
+      log.push({ t: 1000 + 10 * k, payloads });
+    }
+    end(term, { x: 16, y: 200 }, 1104);
+    for (let ts = 1120; ts <= 1104 + 20 * TAU_MS; ts += 16) {
+      frame(ts);
+      log.push({ t: ts, payloads });
+    }
+    expect(frames.size).toBe(0);
+    expect(Math.abs(sent.length - (800 + 8 * TAU_MS))).toBeLessThanOrEqual(1);
+    expect(new Set(sent)).toEqual(new Set([wheel(65, 3, 1001)]));
+    // Half the server's ephemeral budget: a burst of 120, then 0.25 a millisecond.
+    for (const { t, payloads: n } of log) {
+      expect(n).toBeLessThanOrEqual(120 + 0.25 * (t - 1010));
+    }
+  });
+});
+
+describe("a hover waiting for its frame beside a fling", () => {
+  it("is dropped by the fling's next reports, never sent after them", () => {
+    track(1003);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    const atLift = sent.length;
+    term.dispatchEvent(new MouseEvent("mousemove", { clientX: 80, clientY: 40, bubbles: true }));
+    frame(lift + 16);
+    expect(sent.length).toBeGreaterThan(atLift);
+    expect(sent.slice(atLift).every((s) => s.startsWith(`${ESC}[<65;`))).toBe(true);
+  });
+});

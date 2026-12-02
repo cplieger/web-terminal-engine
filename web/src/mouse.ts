@@ -817,6 +817,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         t: e.timeStamp,
         cancelable: e.cancelable,
         changed: contactsIn(e.changedTouches),
+        active: contactsIn(e.touches).map((p) => p.id),
       },
       e,
     );

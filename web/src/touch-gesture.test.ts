@@ -81,7 +81,7 @@ const fixtures: Record<PhaseKind, () => Fixture> = {
   fling: () => ({
     state: run(fixtures["wheel-drag"]().state, [
       move(32, [point(A, 100, 120)]),
-      { type: "end", t: 40, cancelable: true, changed: [point(A, 100, 120)] },
+      { type: "end", t: 40, cancelable: true, changed: [point(A, 100, 120)], active: [] },
     ]),
     t: 40,
   }),
@@ -134,14 +134,27 @@ const events: Record<EventName, (f: Fixture) => GestureEvent> = {
       contactsOf(f.state).map((p) => ({ ...p, y: p.y - 20 })),
       false,
     ),
-  end: (f) => ({ type: "end", t: f.t + 16, cancelable: true, changed: contactsOf(f.state) }),
+  end: (f) => ({
+    type: "end",
+    t: f.t + 16,
+    cancelable: true,
+    changed: contactsOf(f.state),
+    active: [],
+  }),
   "end uncancelable": (f) => ({
     type: "end",
     t: f.t + 16,
     cancelable: false,
     changed: contactsOf(f.state),
+    active: [],
   }),
-  cancel: (f) => ({ type: "cancel", t: f.t + 16, cancelable: false, changed: contactsOf(f.state) }),
+  cancel: (f) => ({
+    type: "cancel",
+    t: f.t + 16,
+    cancelable: false,
+    changed: contactsOf(f.state),
+    active: [],
+  }),
   "tracking off": () => ({ type: "tracking", mode: "off" }),
   "encoding change": () => ({ type: "tracking", mode: "pixels" }),
   "modes unknown": () => ({ type: "known", known: false }),

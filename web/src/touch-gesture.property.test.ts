@@ -205,6 +205,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
             t,
             cancelable: cmd.c === "up" && cmd.cancelable,
             changed: [{ id: cmd.id, x: f.x, y: f.y, target: null }],
+            active: [...fingers.keys()],
           });
         }
         break;

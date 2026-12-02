@@ -86,6 +86,8 @@ export type GestureEvent =
       readonly t: number;
       readonly cancelable: boolean;
       readonly changed: readonly TouchPoint[];
+      /** The contacts still down (TouchEvent.touches). */
+      readonly active: readonly number[];
     }
   | { readonly type: "tracking"; readonly mode: TrackingMode }
   | { readonly type: "known"; readonly known: boolean }
@@ -189,7 +191,10 @@ type Phase =
       readonly samples: readonly Sample[];
       // The last history step left no room in its direction.
       readonly stuck: boolean;
-      // Where the resting finger was when the other lifted; null while both are down.
+      // The endpoint of the finger that lifted first; null while both are down.
+      readonly lifted: Point | null;
+      // Where the other finger was then, if it stayed down; null when it lifts
+      // in the same instant and its own end, on its own node, is still to come.
       readonly rest: Point | null;
     }
   | {
@@ -281,7 +286,7 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       break;
     case "end":
     case "cancel":
-      onEnd(d, event.changed, event.type === "end", event.cancelable, event.t);
+      onEnd(d, event.changed, event.type === "end", event.cancelable, event.t, event.active);
       break;
     case "tracking":
       rekey(d, () => {
@@ -354,7 +359,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
   const live = new Set([...e.active, ...e.changed.map((p) => p.id)]);
   for (const c of [...d.contacts.values()]) {
     if (!live.has(c.id)) {
-      onEnd(d, [c], false, false, e.t);
+      onEnd(d, [c], false, false, e.t, []);
     }
   }
   for (const p of e.changed) {
@@ -419,7 +424,7 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
   for (const c of [...d.contacts.values()]) {
     const p = seen.get(c.id);
     if (p === undefined) {
-      onEnd(d, [c], false, false, e.t);
+      onEnd(d, [c], false, false, e.t, []);
     } else {
       d.contacts.set(c.id, { ...c, x: p.x, y: p.y });
     }
@@ -542,6 +547,7 @@ function movePendingTwo(d: Draft, p: PendingPhase, t: number): void {
     applied: 0,
     samples: [{ t: p.t0, travel: 0 }],
     stuck: false,
+    lifted: null,
     rest: null,
   };
   movePan(d, pan, t);
@@ -603,6 +609,7 @@ function onEnd(
   ended: boolean,
   cancelable: boolean,
   t: number,
+  active: readonly number[],
 ): void {
   const gone = new Set<number>();
   for (const p of changed) {
@@ -629,7 +636,7 @@ function onEnd(
       break;
     case "history-pan":
       if (phase.ids.some((id) => gone.has(id))) {
-        d.phase = ended ? liftPan(d, phase, gone, t) : { kind: "released" };
+        d.phase = ended ? liftPan(d, phase, gone, active, t) : { kind: "released" };
       }
       break;
     case "stopped":
@@ -670,24 +677,38 @@ function liftDrag(d: Draft, drag: Extract<Phase, { kind: "wheel-drag" }>, t: num
 }
 
 // A fling waits for the last finger's lift, so it never coasts under a finger
-// still resting on the screen.
+// still resting on the screen. The settled travel is the midpoint of both
+// fingers' endpoints, so a pair whose ends arrive on separate nodes keeps the
+// first one's while it waits for the second.
 function liftPan(
   d: Draft,
   p: Extract<Phase, { kind: "history-pan" }>,
   gone: ReadonlySet<number>,
+  active: readonly number[],
   t: number,
 ): Phase {
-  const a = contact(d, p.ids[0]);
-  const b = contact(d, p.ids[1]);
-  const settled =
-    p.rest === null && a !== undefined && b !== undefined
-      ? panTo(d, p, panTravel(p.base, a, b))
-      : p;
-  const last = p.rest !== null || p.ids.every((id) => gone.has(id));
-  if (!last) {
-    const resting = p.ids.find((id) => !gone.has(id));
-    const r = resting === undefined ? undefined : contact(d, resting);
-    return { ...settled, rest: r === undefined ? null : { x: r.x, y: r.y } };
+  const ea = contact(d, p.ids[0]) ?? p.lifted;
+  const eb = contact(d, p.ids[1]) ?? p.lifted;
+  if (p.rest !== null) {
+    // The finger left down ends here; past the slop it was no longer resting.
+    const last = contact(d, p.ids[0]) ?? contact(d, p.ids[1]);
+    if (last !== undefined && Math.hypot(last.x - p.rest.x, last.y - p.rest.y) >= TOUCH_SLOP_PX) {
+      return { kind: "released" };
+    }
+  }
+  const settled = ea !== null && eb !== null ? panTo(d, p, panTravel(p.base, ea, eb)) : p;
+  const down = p.ids.find((id) => !gone.has(id) && d.contacts.has(id));
+  if (down !== undefined) {
+    const l = contact(
+      d,
+      p.ids.find((id) => gone.has(id)),
+    );
+    const r = contact(d, down);
+    return {
+      ...settled,
+      lifted: l === undefined ? null : { x: l.x, y: l.y },
+      rest: r !== undefined && active.includes(down) ? { x: r.x, y: r.y } : null,
+    };
   }
   const v = settled.stuck ? 0 : launchVelocity(settled.samples, t, settled.travel);
   if (v === 0) {

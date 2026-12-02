@@ -404,9 +404,10 @@ func TestSessionSetSave_duringRestore(t *testing.T) {
 	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
 		t.Fatal(err)
 	}
-	l.awaitSaved(t, "keeping the entries after the restore stopped", func(s SessionSet) bool {
+	l.awaitSaved(t, "keeping the entries and the stored layout after the restore stopped", func(s SessionSet) bool {
 		return len(s.Sessions) == 4 && holdsArgv(s, "alias-1", "one") && holdsArgv(s, "alias-2", "two") &&
-			s.Sessions[3].Alias == "alias-new"
+			s.Sessions[3].Alias == "alias-new" &&
+			s.Layout.Left != nil && *s.Layout.Left == 0 && s.Layout.Right != nil && *s.Layout.Right == 2
 	})
 }
 
@@ -638,5 +639,46 @@ func TestSessionSetSave_deferredEntry(t *testing.T) {
 	l.awaitSaved(t, "keeping the deferred entry beside a later session", kept(4))
 	if _, err := m.CreateWith(CreateSpec{Defer: true}); err == nil {
 		t.Error("CreateWith(Defer) = nil error, want it refused outside a restore")
+	}
+}
+
+// TestSessionSetSave_deferredEntryKeepsItsPane: a deferred entry keeps its
+// pane in the saved layout, beside a created entry and when every entry was
+// deferred.
+func TestSessionSetSave_deferredEntryKeepsItsPane(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deferred []bool
+	}{
+		{"beside a created entry", []bool{true, false}},
+		{"every entry deferred", []bool{true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSaveLog()
+			m := savingManager(t, l)
+			own := processUID()
+			stored := SessionSet{
+				UID: &own, Version: SessionSetVersion,
+				Sessions: []SessionSetEntry{
+					{Alias: "alias-0", ProgramResume: &ProgramResume{Argv: []string{"zero"}}},
+					{Alias: "alias-1"},
+				},
+				Layout: SessionSetLayout{Left: new(0), Right: new(1), Selected: PaneRight, Handle: 0.3, Open: true},
+			}
+			res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+				return CreateSpec{Alias: e.Alias, Defer: tc.deferred[i]}, true
+			})
+			if err != nil || res.Deferred == 0 {
+				t.Fatalf("RestoreSessionSet = %+v, %v; want a deferred entry", res, err)
+			}
+			if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+				t.Fatal(err)
+			}
+			l.awaitSaved(t, "keeping the stored two-pane layout over the deferred entry", func(s SessionSet) bool {
+				return len(s.Sessions) == 3 && s.Sessions[0].Alias == "alias-0" && holdsArgv(s, "alias-0", "zero") &&
+					s.Sessions[1].Alias == "alias-1" && s.Layout.Open && s.Layout.Handle == 0.3 &&
+					s.Layout.Left != nil && *s.Layout.Left == 0 && s.Layout.Right != nil && *s.Layout.Right == 1
+			})
+		})
 	}
 }

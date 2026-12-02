@@ -491,9 +491,8 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	m.applyRestoredLocked(set.Layout, progress.created, orderGen, layoutGen)
 	switch {
 	case stop != nil:
-		progress.stopped = true
+		// The progress stays: its unreached entries are saved for the next start.
 	case res.Deferred > 0:
-		progress.stopped = true
 		if len(res.Restored) > 0 {
 			clear(progress.failed)
 		}

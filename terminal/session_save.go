@@ -289,9 +289,6 @@ type restoreProgress struct {
 	// on without a session is still saved.
 	next      int
 	layoutGen uint64
-	// stopped is set when the restore returned early; its unreached entries
-	// stay saved, for the next start.
-	stopped bool
 }
 
 func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
@@ -343,8 +340,8 @@ type restoreSnapshot struct {
 	deferred []bool
 	layout   SessionSetLayout
 	next     int
-	// storedLayout is whether the stored layout still applies: the restore
-	// runs and no client set one since it began.
+	// storedLayout is whether the stored layout still applies: no client
+	// set one since the restore began.
 	storedLayout bool
 	records      bool
 }
@@ -358,7 +355,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 	return &restoreSnapshot{
 		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
 		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
-		storedLayout: !p.stopped && m.layoutGen == p.layoutGen,
+		storedLayout: m.layoutGen == p.layoutGen,
 		records:      ownsSet(p.uid),
 	}
 }

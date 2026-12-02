@@ -50,8 +50,9 @@ func (r ProgramResume) clone() ProgramResume {
 }
 
 // UnmarshalJSON refuses an argv element or cwd that is not a JSON string of
-// Unicode scalar values. encoding/json would read a null as "" and an
-// unpaired surrogate escape as U+FFFD, a command no writer stored.
+// Unicode scalar values. encoding/json would read a null as "", and a byte
+// that is not UTF-8 or an unpaired surrogate escape as U+FFFD, a command no
+// writer stored.
 func (r *ProgramResume) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Cwd  json.RawMessage   `json:"cwd"`
@@ -83,9 +84,9 @@ func (r *ProgramResume) UnmarshalJSON(data []byte) error {
 var errResumeText = errors.New("program resume argv or cwd is not a string of Unicode scalar values")
 
 // scalarJSONString reports whether raw, one well-formed JSON value, is a
-// string whose \u escapes all decode to Unicode scalar values.
+// UTF-8 string whose \u escapes all decode to Unicode scalar values.
 func scalarJSONString(raw json.RawMessage) bool {
-	if len(raw) < 2 || raw[0] != '"' {
+	if len(raw) < 2 || raw[0] != '"' || !utf8.Valid(raw) {
 		return false
 	}
 	s := string(raw[1 : len(raw)-1])

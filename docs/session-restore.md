@@ -14,7 +14,18 @@ The `resume` callback returns a token per session, for example the conversation 
 
 The sessions, their order and the layout come from one moment, so a tab opened during the capture is either fully in the set or fully out of it. A session that exited normally, or ended before its process started, is left out, unless it still holds a record inside the one-second exit grace, and a crashed one is kept. Only the first 512 sessions in the display order are kept. A token over 1024 bytes or not valid UTF-8 is dropped. When the set would still encode to more than 1 MiB, tokens are dropped from the last session backwards until it fits, then records the same way.
 
-For the last save before the process exits, call `(*SessionManager).ShutdownCapture(ctx, resume)` in place of `Shutdown`. It captures the same set, ends every session, and waits until each PTY read that began before the close has applied its reports, so a clear or a replacement the reader had already read is in the set. A `CaptureSessionSet` followed by `Shutdown` can miss it. The set is returned even when the teardown overran `ctx`.
+## Saving the set
+
+A host that keeps the set saved passes `WithSessionSetSave(save, resume)` to `NewSessionManager`. One worker goroutine captures the set, as `CaptureSessionSet(resume)` would, after each change and calls `save` with it, one call at a time. A change is a session created, closed or reaped, a new order, layout, alias or pinned title, a session's process exiting, and a record stored, removed or ending at its grace. The worker never runs on a session's reader, so a slow or stuck `save` delays no terminal output.
+
+A record change is published only once a save holding it returned nil: until then `ProgramResume`, `List` and `CaptureSessionSet` show the record as last saved. A failed save is logged and retried every second. `save` gets a context the manager cancels when `Shutdown` returns.
+
+While `RestoreSessionSet` runs, and after it stopped early, the saved set keeps every stored entry it has not yet created at its stored position, record included, under the stored layout unless a client set its own. A host therefore saves from the start, during the restore too, and a crash in the middle of a restore loses no tab.
+
+`DELETE /api/sessions/{id}` answers 204 once a set without the session is saved, waiting at most five seconds for a failing store.
+
+`Shutdown` makes the last save: the set as it stood at the call, with each session's record once every PTY read begun before its close has applied, so a clear the reader had already read is in it. It waits at most one second for the readers. A session whose reader is still busy then keeps its tab and its place in the layout, without its record, since that read may hold a clear. When the last save fails or outlasts `ctx`, `Shutdown`'s error wraps `ErrSaveUnfinished`. A successful `Shutdown` makes no save call after it returns.
+
 
 ## Reading it back
 

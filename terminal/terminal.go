@@ -209,8 +209,6 @@ type handlerConfig struct {
 	logger        *slog.Logger
 	originPolicy  *OriginPolicy
 	onProcessExit func(error)
-	// programResumeChange is WithProgramResumeChange's fn, nil without one.
-	programResumeChange func()
 	// errs writes the origin refusal; a manager that builds the handler
 	// replaces the default with its own.
 	errs  httpserver.ErrorResponder
@@ -485,7 +483,10 @@ type Handler struct {
 	// by that goroutine.
 	reap *sessionReap
 	// resume is nil unless WithProgramResume(true) took effect.
-	resume     *resumeRecords
+	resume *resumeRecords
+	// setChanged is the saving manager's change signal, nil outside one; set
+	// before the session starts.
+	setChanged func() uint64
 	procExitCh chan struct{}
 	// done closes once every goroutine this handler started, teardown included,
 	// has returned. It is derived from h.wg, never closed by hand, so it cannot
@@ -622,6 +623,14 @@ func NewHandler(command []string, opts ...Option) *Handler {
 	}
 }
 
+// noteSetChange tells a saving manager the session's exit may change the
+// saved set.
+func (h *Handler) noteSetChange() {
+	if h.setChanged != nil {
+		h.setChanged()
+	}
+}
+
 // markDirty pokes the flush scheduler: some state that could produce a frame
 // changed (PTY output, resize, resume, input needing an ack sweep). Non-
 // blocking — the 1-buffered channel coalesces any number of pokes into one
@@ -714,16 +723,17 @@ func (h *Handler) wait(ctx context.Context) error {
 	return waitClosed(ctx, done)
 }
 
-// waitRead blocks until readLoop has returned, or ctx expires: after Close,
-// every report of a read begun before it has then applied. Returns at once for
-// a handler that never started.
-func (h *Handler) waitRead(ctx context.Context) {
+// waitRead blocks until readLoop has returned, or ctx expires, which it
+// returns: after Close, every report of a read begun before it has then
+// applied. Returns nil at once for a handler that never started.
+func (h *Handler) waitRead(ctx context.Context) error {
 	h.mu.Lock()
 	done := h.readDone
 	h.mu.Unlock()
-	if done != nil {
-		_ = waitClosed(ctx, done)
+	if done == nil {
+		return nil
 	}
+	return waitClosed(ctx, done)
 }
 
 // waitClosed blocks until done closes or ctx expires, preferring done when both
@@ -988,6 +998,7 @@ func (h *Handler) finishEndBeforeStart(cause error) {
 	h.resume.headExited(time.Now())
 	close(h.procExitCh)
 	h.markProgramExited()
+	h.noteSetChange()
 	if h.cfg.onProcessExit != nil {
 		// Runs on a client's read loop or the fallback timer, which a callback
 		// panic must not take down, as the process monitor does not.
@@ -1261,6 +1272,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 			// After the close, and statusRaw.read snapshots before exitOutcome,
 			// so a sweep that reads the dropped records also reads the exit.
 			h.markProgramExited()
+			h.noteSetChange()
 			cancel() // stop readLoop/flushLoop on child exit
 			// Free the PTY master fd immediately on natural exit; otherwise an
 			// exited-but-undeleted session holds it until Close/reap (reaper
@@ -1446,11 +1458,8 @@ func (h *Handler) handlePTYRead(data []byte, open bool) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
-	resumeChanged := h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
+	h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
 	h.mu.Unlock()
-	if resumeChanged {
-		h.resume.notify()
-	}
 	// PTY output is the primary dirty source: wake the flush scheduler.
 	h.markDirty()
 	if reply {

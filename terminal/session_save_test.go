@@ -1,0 +1,529 @@
+//go:build linux
+
+package terminal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// saveLog is a WithSessionSetSave store: it records each set it saved, can
+// fail, and can hold a save until released.
+type saveLog struct {
+	gate    atomic.Pointer[chan struct{}]
+	calls   chan time.Time
+	sets    []SessionSet
+	mu      sync.Mutex
+	fail    atomic.Bool
+	ignores bool // a held save ignores its context
+}
+
+func newSaveLog() *saveLog { return &saveLog{calls: make(chan time.Time, 256)} }
+
+func (l *saveLog) save(ctx context.Context, set SessionSet) error {
+	select {
+	case l.calls <- time.Now():
+	default:
+	}
+	if g := l.gate.Load(); g != nil {
+		if l.ignores {
+			<-*g
+		} else {
+			select {
+			case <-*g:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	if l.fail.Load() {
+		return errors.New("disk full")
+	}
+	l.mu.Lock()
+	l.sets = append(l.sets, set)
+	l.mu.Unlock()
+	return nil
+}
+
+// hold makes the next saves wait until the returned func is called.
+func (l *saveLog) hold(t *testing.T) (release func()) {
+	t.Helper()
+	g := make(chan struct{})
+	l.gate.Store(&g)
+	var once sync.Once
+	release = func() { once.Do(func() { l.gate.Store(nil); close(g) }) }
+	t.Cleanup(release)
+	return release
+}
+
+func (l *saveLog) last() (SessionSet, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.sets) == 0 {
+		return SessionSet{}, false
+	}
+	return l.sets[len(l.sets)-1], true
+}
+
+// awaitSaved polls until the last saved set satisfies ok.
+func (l *saveLog) awaitSaved(t *testing.T, what string, ok func(SessionSet) bool) SessionSet {
+	t.Helper()
+	deadline := time.Now().Add(waitPatience)
+	for {
+		set, saved := l.last()
+		if saved && ok(set) {
+			return set
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no save %s within %v; last %+v", what, waitPatience, set)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// awaitCall waits for the next save call to start.
+func (l *saveLog) awaitCall(t *testing.T, what string) {
+	t.Helper()
+	select {
+	case <-l.calls:
+	case <-time.After(waitPatience):
+		t.Fatalf("no save call %s within %v", what, waitPatience)
+	}
+}
+
+func setSaveRetry(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := saveRetry
+	saveRetry = d
+	t.Cleanup(func() { saveRetry = old })
+}
+
+func recordOf(set SessionSet, alias string) (*ProgramResume, bool) {
+	for _, e := range set.Sessions {
+		if e.Alias == alias {
+			return e.ProgramResume, true
+		}
+	}
+	return nil, false
+}
+
+func holdsArgv(set SessionSet, alias, argv0 string) bool {
+	rec, ok := recordOf(set, alias)
+	return ok && rec != nil && len(rec.Argv) > 0 && rec.Argv[0] == argv0
+}
+
+func savingManager(t *testing.T, l *saveLog) *SessionManager {
+	t.Helper()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	return m
+}
+
+// scriptedSession creates a session running script with program resume on.
+func scriptedSession(t *testing.T, m *SessionManager, alias, script string) (*Handler, string) {
+	t.Helper()
+	dir := t.TempDir()
+	info, err := m.CreateWith(CreateSpec{Alias: alias, Build: func(id SessionID) *Handler {
+		h := NewHandler([]string{"/bin/sh", "-c", script},
+			WithLogger(nil), WithWorkDir(dir), WithProgramResume(true), WithContainment(nil, id))
+		shutdownOnCleanup(t, h)
+		return h
+	}})
+	if err != nil {
+		t.Fatalf("CreateWith: %v", err)
+	}
+	return handlerOf(t, m, info.ID), dir
+}
+
+const reportFn = `report() {
+body=$(printf 'pid=%s:time=%s:%s' "$$" "$(date +%s)" "$1")
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum | cut -c1-64)
+printf '\033]7577;%s:mac=%s\007' "$body" "$mac"
+}
+`
+
+// TestSessionSetSave_publishesOnlyWhatIsSaved: a record change is visible
+// only once a save holding it returned nil; a failed save is retried.
+func TestSessionSetSave_publishesOnlyWhatIsSaved(t *testing.T) {
+	setSaveRetry(t, 50*time.Millisecond)
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	h := handlerOf(t, m, id)
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
+
+	l.fail.Store(true)
+	h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), "clear=1"))
+	l.awaitCall(t, "after the clear")
+	l.awaitCall(t, "retrying the failed save")
+	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
+	if rec := listedInfo(t, m, id).ProgramResume; rec == nil {
+		t.Fatal("List dropped the record before any save of the clear returned nil")
+	}
+
+	release := l.hold(t)
+	l.fail.Store(false)
+	l.awaitCall(t, "the retry that will succeed")
+	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
+	release()
+	l.awaitSaved(t, "without the record", func(s SessionSet) bool {
+		rec, ok := recordOf(s, "alias-r")
+		return ok && rec == nil
+	})
+	awaitResume(t, h, "dropped once saved", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+// TestSessionSetSave_slowSaveKeepsTheReaderDraining: a save that outlasts
+// exitDrainBound delays no output: the program's last output and its clear
+// reach the screen and the record, and the last save holds no record.
+func TestSessionSetSave_slowSaveKeepsTheReaderDraining(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+while [ ! -e go ]; do sleep 0.05; done
+report 'clear=1'
+sleep 0.2
+printf 'TAIL-OUTPUT'
+exit 0`)
+	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+	release := l.hold(t)
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitCall(t, "for the clear")
+	time.Sleep(exitDrainBound + time.Second)
+	awaitExited(t, h)
+	if !screenContains(h, "TAIL-OUTPUT") {
+		t.Fatal("the output written while the save ran was lost")
+	}
+	release()
+	l.awaitSaved(t, "without the record", func(s SessionSet) bool {
+		rec, _ := recordOf(s, "alias-r")
+		return rec == nil
+	})
+}
+
+// TestSessionSetSave_blockedSaveThroughShutdown: a save that never returns
+// leaves other sessions' output flowing, and Shutdown still returns inside
+// its budget, reporting the unfinished save.
+func TestSessionSetSave_blockedSaveThroughShutdown(t *testing.T) {
+	l := newSaveLog()
+	l.ignores = true
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	reportedSession(t, m, "alias-r", "a")
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	release := l.hold(t)
+	other := reportedSession(t, m, "alias-other", "b")
+	l.awaitCall(t, "stuck on the second session")
+	oh := handlerOf(t, m, other)
+	oh.handlePTYData([]byte("STILL-FLOWING"))
+	if !screenContains(oh, "STILL-FLOWING") {
+		t.Fatal("output stalled behind the stuck save")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := m.Shutdown(ctx)
+	if !errors.Is(err, ErrSaveUnfinished) {
+		t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Fatalf("Shutdown took %v past its 3s budget", took)
+	}
+	release()
+}
+
+// TestSessionSetSave_noSaveAfterShutdown: a first process that exits inside
+// the grace just before Shutdown makes no save call after Shutdown returns.
+func TestSessionSetSave_noSaveAfterShutdown(t *testing.T) {
+	setResumeGrace(t, 150*time.Millisecond)
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	h, _ := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+sleep 0.2
+exit 0`)
+	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+	awaitExited(t, h)
+	if err := m.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	returned := time.Now()
+	time.Sleep(3 * programResumeGrace)
+	for {
+		select {
+		case at := <-l.calls:
+			if at.After(returned) {
+				t.Fatalf("a save started %v after Shutdown returned", at.Sub(returned))
+			}
+			continue
+		default:
+		}
+		break
+	}
+}
+
+// TestSessionSetSave_shutdownWithAReaderStillHeld: a reader that has taken a
+// clear but not applied it when the drain bound runs out keeps its tab and
+// layout in the last save, without the record it may have cleared.
+func TestSessionSetSave_shutdownWithAReaderStillHeld(t *testing.T) {
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+while [ ! -e go ]; do sleep 0.05; done
+report 'clear=1'
+exec sleep 60`)
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+	held, unblock := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	hold := func() { once.Do(func() { close(held); <-unblock }) }
+	testPTYReadHold.Store(&hold)
+	t.Cleanup(func() { testPTYReadHold.Store(nil); close(unblock) })
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-held:
+	case <-time.After(waitPatience):
+		t.Fatal("the clear was never read")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := m.Shutdown(ctx); errors.Is(err, ErrSaveUnfinished) {
+		t.Fatalf("Shutdown = %v; the last save must finish", err)
+	}
+	set, _ := l.last()
+	data, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, err := ParseSessionSet(data)
+	if err != nil {
+		t.Fatalf("ParseSessionSet(last save): %v", err)
+	}
+	rec, kept := recordOf(boot, "alias-r")
+	if !kept || rec != nil {
+		t.Fatalf("next boot: tab kept=%v record=%+v; want the tab without its record", kept, rec)
+	}
+	if boot.Layout.Left == nil || boot.Sessions[*boot.Layout.Left].Alias != "alias-r" {
+		t.Fatalf("next boot layout = %+v over %+v; want the held tab still shown", boot.Layout, boot.Sessions)
+	}
+	_ = h
+}
+
+// TestSessionSetSave_deleteAnswersOnceSaved: DELETE answers 204 only once a
+// set without the session is saved.
+func TestSessionSetSave_deleteAnswersOnceSaved(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	release := l.hold(t)
+	done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+		req.SetPathValue("id", string(id))
+		rec := httptest.NewRecorder()
+		m.handleDelete(rec, req)
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("DELETE answered %d before the save without the session returned", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != http.StatusNoContent {
+			t.Fatalf("DELETE = %d, want 204", code)
+		}
+	case <-time.After(waitPatience):
+		t.Fatal("DELETE never answered")
+	}
+	if set, _ := l.last(); slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.Alias == "alias-r" }) {
+		t.Fatalf("the save before the 204 still holds the deleted tab: %+v", set.Sessions)
+	}
+}
+
+// TestSessionSetSave_duringRestore: a save while RestoreSessionSet runs, and
+// after it stopped early, keeps every entry it has not reached at its stored
+// position, record included, under the stored layout.
+func TestSessionSetSave_duringRestore(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{
+			{Alias: "alias-0"},
+			{Alias: "alias-1", ProgramResume: &ProgramResume{Argv: []string{"one"}}},
+			{Alias: "alias-2", ProgramResume: &ProgramResume{Argv: []string{"two"}}},
+		},
+		Layout: SessionSetLayout{Left: new(0), Right: new(2), Selected: PaneRight, Handle: 0.5, Open: true},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	reached := make(chan struct{})
+	plan := func(ctx context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		if i == 1 {
+			close(reached)
+			<-ctx.Done()
+			return CreateSpec{}, false
+		}
+		return CreateSpec{Alias: e.Alias}, true
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.RestoreSessionSet(ctx, &stored, plan)
+		done <- err
+	}()
+	<-reached
+	want := func(s SessionSet) bool {
+		return len(s.Sessions) == 3 && s.Sessions[0].Alias == "alias-0" &&
+			holdsArgv(s, "alias-1", "one") && holdsArgv(s, "alias-2", "two") &&
+			s.Layout.Right != nil && *s.Layout.Right == 2 && s.Layout.Left != nil && *s.Layout.Left == 0
+	}
+	l.awaitSaved(t, "keeping the unreached entries during the restore", want)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("RestoreSessionSet = %v, want context.Canceled", err)
+	}
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "keeping the entries after the restore stopped", func(s SessionSet) bool {
+		return len(s.Sessions) == 4 && holdsArgv(s, "alias-1", "one") && holdsArgv(s, "alias-2", "two") &&
+			s.Sessions[3].Alias == "alias-new"
+	})
+}
+
+// TestSessionSetSave_everyChangeIsSaved: each record change, and the end of
+// a record at its grace, reaches the store without a poll.
+func TestSessionSetSave_everyChangeIsSaved(t *testing.T) {
+	setResumeGrace(t, 200*time.Millisecond)
+	t.Run("applied reports", func(t *testing.T) {
+		l := newSaveLog()
+		m := savingManager(t, l)
+		id := reportedSession(t, m, "alias-r", "a")
+		h := handlerOf(t, m, id)
+		l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), resumeArgv("b")))
+		l.awaitSaved(t, "holding b", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "b") })
+		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), "clear=1"))
+		l.awaitSaved(t, "after the clear", func(s SessionSet) bool {
+			rec, ok := recordOf(s, "alias-r")
+			return ok && rec == nil
+		})
+	})
+	t.Run("the first process's exit ends the record", func(t *testing.T) {
+		l := newSaveLog()
+		m := savingManager(t, l)
+		scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+sleep 0.5
+exit 3`)
+		l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+		l.awaitSaved(t, "once the grace passed", func(s SessionSet) bool {
+			rec, ok := recordOf(s, "alias-r")
+			return ok && rec == nil
+		})
+	})
+}
+
+// TestSessionSetSave_shutdownReadInFlight: a report the reader already read
+// when Shutdown starts, but has not yet applied, is in the last save.
+func TestSessionSetSave_shutdownReadInFlight(t *testing.T) {
+	cases := []struct {
+		name   string
+		second string
+		want   *ProgramResume
+	}{
+		{"a clear", "clear=1", nil},
+		{"a replacement", resumeArgv("next"), &ProgramResume{Argv: []string{"next"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSaveLog()
+			m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+			h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+while [ ! -e go ]; do sleep 0.05; done
+report '`+tc.second+`'
+exec sleep 60`)
+			if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
+				t.Fatalf("CreateWith: %v", err)
+			}
+			l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+			done := make(chan error, 1)
+			var armed atomic.Bool
+			hold := func() {
+				if !armed.CompareAndSwap(true, false) {
+					return
+				}
+				go func() { done <- m.Shutdown(context.Background()) }()
+				for deadline := time.Now().Add(waitPatience); h.resume.open() && time.Now().Before(deadline); {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			testPTYReadHold.Store(&hold)
+			t.Cleanup(func() { testPTYReadHold.Store(nil) })
+			armed.Store(true)
+			if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Shutdown: %v", err)
+				}
+			case <-time.After(2 * waitPatience):
+				t.Fatal("Shutdown never ran: the second report was never read")
+			}
+			got, _ := l.last()
+			want := []SessionSetEntry{{Alias: "alias-r", ProgramResume: tc.want}, {Alias: "alias-plain"}}
+			if !slices.EqualFunc(got.Sessions, want, sameSetEntry) {
+				t.Fatalf("last save = %+v, want %+v", got.Sessions, want)
+			}
+		})
+	}
+}
+
+// TestSessionSetSave_shutdownSavesTheSetAsCaptured: the last save is the set
+// CaptureSessionSet took just before, and the manager is shut down.
+func TestSessionSetSave_shutdownSavesTheSetAsCaptured(t *testing.T) {
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	reportedSession(t, m, "alias-r", "prog", "--session", "s-1")
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
+		t.Fatalf("CreateWith: %v", err)
+	}
+	before := l.awaitSaved(t, "holding both", func(s SessionSet) bool {
+		return len(s.Sessions) == 2 && holdsArgv(s, "alias-r", "prog")
+	})
+	if cap := m.CaptureSessionSet(nil); !sameSessionSet(cap, before) {
+		t.Fatalf("CaptureSessionSet = %+v, want the saved %+v", cap, before)
+	}
+	if err := m.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if got, _ := l.last(); !sameSessionSet(got, before) {
+		t.Fatalf("last save = %+v, want %+v", got, before)
+	}
+	if list := m.List(); len(list) != 0 {
+		t.Errorf("List after Shutdown = %d sessions, want 0", len(list))
+	}
+	if _, err := m.CreateWith(CreateSpec{}); err == nil {
+		t.Error("CreateWith after Shutdown succeeded, want ErrManagerClosed")
+	}
+}

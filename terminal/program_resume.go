@@ -136,18 +136,6 @@ func WithProgramResume(on bool) Option {
 	return func(c *handlerConfig) { c.programResume = on }
 }
 
-// WithProgramResumeChange calls fn each time the session's record may have
-// changed: after the reports of one PTY read stored or removed it, and once
-// the grace after the first process's exit has passed. fn runs with no engine
-// lock held, on the PTY reader, which reads nothing more until fn returns, or
-// on a timer goroutine. A host may save the record from fn (ProgramResume,
-// CaptureSessionSet), so the change is saved before the session's next output
-// is read; fn must not wait for a session to close. It may run more than once
-// per change, and has no effect without WithProgramResume(true).
-func WithProgramResumeChange(fn func()) Option {
-	return func(c *handlerConfig) { c.programResumeChange = fn }
-}
-
 // resumeRecords is a session's OSC 7577 state: one record, last write wins,
 // as the spec allows a terminal that cannot look up processes. A pid in /proc
 // is no identity in a container (hidepid, another pid namespace, reuse), so
@@ -164,14 +152,23 @@ type resumeRecords struct {
 	exitedAt time.Time
 	log      *slog.Logger
 	rec      *ProgramResume
-	// changed is WithProgramResumeChange's fn, nil without one.
-	changed func()
+	// pub is the record last saved, which a saving manager's readers see
+	// (durable); pubSeq is the seq it was captured at.
+	pub *ProgramResume
+	// wake is the saving manager's change signal, nil without one. It never
+	// blocks, so it is called under mu.
+	wake    func() uint64
+	expiry  *time.Timer
 	token   string
 	session SessionID
 	// lastTime is the time of the last accepted report: the spec's per-pid
 	// ordering rule, kept session-wide because every pid names one record.
 	lastTime int64
-	mu       sync.Mutex
+	// seq counts changes to rec and to its liveness.
+	seq     uint64
+	pubSeq  uint64
+	mu      sync.Mutex
+	durable bool
 }
 
 // newResumeRecords returns the session's record set, or nil when cfg leaves
@@ -184,7 +181,6 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		log:     cfg.logger,
 		token:   rand.Text(),
 		session: cfg.containmentID,
-		changed: cfg.programResumeChange,
 	}
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) {
 		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd, uid: ownUID()}
@@ -214,9 +210,67 @@ func (r *resumeRecords) headExited(now time.Time) {
 		return
 	}
 	r.exitedAt = now
-	if r.changed != nil {
+	if r.wake != nil {
 		// liveLocked keeps a record at exactly the grace, so fire just past it.
-		time.AfterFunc(time.Until(now.Add(programResumeGrace))+time.Millisecond, r.changed)
+		r.expiry = time.AfterFunc(time.Until(now.Add(programResumeGrace))+time.Millisecond, r.expired)
+	}
+}
+
+// expired marks the record's end at the grace as a change, unless the
+// session was closed first: freeze stops the timer, and the check under mu
+// covers a timer that fired as freeze ran.
+func (r *resumeRecords) expired() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frozenAt.IsZero() {
+		r.seq++
+		r.wake()
+	}
+}
+
+// attachSaver makes r report its changes through wake and publish only what
+// a save committed. The record it holds now, a restored one, came from the
+// stored set and counts as saved. Called before the session starts.
+func (r *resumeRecords) attachSaver(wake func() uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wake, r.durable = wake, true
+	if r.rec != nil {
+		pub := r.rec.clone()
+		r.pub = &pub
+	}
+}
+
+// applied returns a copy of the record a save would store at now, nil when
+// none, and the seq it reflects.
+func (r *resumeRecords) applied(now time.Time) (rec *ProgramResume, seq uint64) {
+	if r == nil {
+		return nil, 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rec == nil || !r.liveLocked(now) {
+		return nil, r.seq
+	}
+	copied := r.rec.clone()
+	return &copied, r.seq
+}
+
+// publish makes rec, captured at seq, the record readers see, unless a later
+// capture was already published.
+func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if seq < r.pubSeq {
+		return
+	}
+	r.pubSeq, r.pub = seq, nil
+	if rec != nil {
+		pub := rec.clone()
+		r.pub = &pub
 	}
 }
 
@@ -240,6 +294,9 @@ func (r *resumeRecords) freeze(now time.Time) {
 	defer r.mu.Unlock()
 	if r.frozenAt.IsZero() {
 		r.frozenAt = now
+	}
+	if r.expiry != nil {
+		r.expiry.Stop()
 	}
 }
 
@@ -278,14 +335,13 @@ func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (change
 				"session", LogID(r.session), "reason", reason)
 		}
 	}
-	return changed
-}
-
-// notify calls the change callback; the caller holds no lock.
-func (r *resumeRecords) notify() {
-	if r != nil && r.changed != nil {
-		r.changed()
+	if changed {
+		r.seq++
+		if r.wake != nil {
+			r.wake()
+		}
 	}
+	return changed
 }
 
 // applyLocked applies one report and returns why it was not accepted, or "",
@@ -326,6 +382,12 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.durable {
+		if r.pub == nil {
+			return ProgramResume{}, false
+		}
+		return r.pub.clone(), true
+	}
 	if r.rec == nil || !r.liveLocked(now) {
 		return ProgramResume{}, false
 	}
@@ -334,7 +396,8 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 
 // ProgramResume returns the session's OSC 7577 record, a copy the caller
 // owns; false when the session holds none or was built without
-// WithProgramResume(true). docs/program-resume.md describes how long a record
+// WithProgramResume(true). In a manager with WithSessionSetSave it is the
+// record last saved. docs/program-resume.md describes how long a record
 // lasts.
 func (h *Handler) ProgramResume() (ProgramResume, bool) {
 	return h.resume.chosen(time.Now())

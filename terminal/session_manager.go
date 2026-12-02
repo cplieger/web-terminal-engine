@@ -154,6 +154,8 @@ type managerConfig struct {
 	errs         httpserver.ErrorResponder
 	classifier   func(string) (string, bool)
 	activity     func(SessionID) SessionActivity
+	save         func(context.Context, SessionSet) error
+	saveResume   func(SessionInfo) string
 	idleWindow   time.Duration
 }
 
@@ -270,6 +272,11 @@ type SessionManager struct {
 	activity     func(SessionID) SessionActivity
 	reaperCancel context.CancelFunc
 	sweepCancel  context.CancelFunc
+	// saver is nil without WithSessionSetSave.
+	saver *sessionSaver
+	// restore is the running or early-stopped RestoreSessionSet's progress,
+	// nil otherwise. Guarded by mu.
+	restore *restoreProgress
 	// loopsDone closes once reapLoop and sweepLoop have both returned, so
 	// Shutdown can wait for the manager's OWN goroutines and not only for its
 	// sessions'. Derived from m.wg by an observer started in NewSessionManager
@@ -331,6 +338,10 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		idleSince:    time.Now(),
 		layout:       defaultPaneLayout(),
 		idleWindow:   cfg.idleWindow,
+		saver:        newSessionSaver(&cfg),
+	}
+	if m.saver != nil {
+		go m.saver.run(m.saveCapture)
 	}
 	if m.idleWindow > 0 {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -356,7 +367,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 // Create starts a new session (eagerly spawning its process at a default size)
 // and returns its id. After Shutdown it returns ErrManagerClosed.
 func (m *SessionManager) Create() (SessionID, error) {
-	info, err := m.createWith(CreateSpec{}, false)
+	info, err := m.createWith(CreateSpec{}, false, nil)
 	return info.ID, err
 }
 
@@ -381,7 +392,7 @@ type CreateSpec struct {
 // place before the session is first listed or streamed. After Shutdown it
 // returns ErrManagerClosed and starts nothing.
 func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
-	return m.createWith(spec, false)
+	return m.createWith(spec, false, nil)
 }
 
 // createStartedHook runs between the start and the insert; a test seam for a
@@ -405,6 +416,10 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 	// The manager owns the WebSocket route, so its refusal writer answers a
 	// session handler's origin refusal too. Set before the handler serves.
 	h.cfg.errs = m.errs
+	if m.saver != nil {
+		h.setChanged = m.saver.changed
+		h.resume.attachSaver(m.saver.changed)
+	}
 	return id, h
 }
 
@@ -414,8 +429,9 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 // stream, and a zero Order put the newest tab at the FRONT of a strip until the
 // next status event. A Go create has no client to size it and starts the process
 // at once at 80x24; a REST create (deferred) starts it at its first client's
-// first resize (Handler.deferStart).
-func (m *SessionManager) createWith(spec CreateSpec, deferred bool) (SessionInfo, error) {
+// first resize (Handler.deferStart). onInsert, when not nil, runs under m.mu
+// as the session is inserted.
+func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID)) (SessionInfo, error) {
 	id, h := m.buildHandler(spec.Build)
 	if h == nil {
 		return SessionInfo{}, ErrManagerClosed
@@ -470,7 +486,11 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool) (SessionInfo
 		m.layout.Selected = PaneLeft
 	}
 	n := len(m.sessions)
+	if onInsert != nil {
+		onInsert(id)
+	}
 	m.mu.Unlock()
+	m.saver.changed()
 	if deferred {
 		h.deferStart()
 	}
@@ -588,6 +608,7 @@ func (m *SessionManager) SetSessionOrder(ids []SessionID) bool {
 	// let a later write through that same slice reorder the manager's state.
 	m.order = slices.Clone(ids)
 	m.orderGen++
+	m.saver.changed()
 	return true
 }
 
@@ -700,6 +721,7 @@ func (m *SessionManager) SetPaneLayout(l PaneLayout) (verdict LayoutVerdict, rea
 	}
 	m.layout = clonePaneLayout(l)
 	m.layoutGen++
+	m.saver.changed()
 	return LayoutOK, ""
 }
 
@@ -842,6 +864,12 @@ func finishList(items []listItem, cleanExit *[]bool) []SessionInfo {
 
 // Close terminates a session and removes it. Returns false if the id is unknown.
 func (m *SessionManager) Close(id SessionID) bool {
+	ok, _ := m.closeSession(id)
+	return ok
+}
+
+// closeSession is Close that also returns the change's save gen.
+func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	if ok {
@@ -851,11 +879,12 @@ func (m *SessionManager) Close(id SessionID) bool {
 	}
 	m.mu.Unlock()
 	if !ok {
-		return false
+		return false, 0
 	}
+	gen = m.saver.changed()
 	s.handler.Close()
 	m.logger.Info("session: closed", "session", LogID(id))
-	return true
+	return true, gen
 }
 
 // SetSessionTitle sets a per-session client-derived automatic title, shown as
@@ -892,6 +921,7 @@ func (m *SessionManager) SetSessionAlias(id SessionID, alias string) bool {
 		return false
 	}
 	s.alias = alias
+	m.saver.changed()
 	return true
 }
 
@@ -906,6 +936,7 @@ func (m *SessionManager) ResetSessionAlias(id SessionID) bool {
 		return false
 	}
 	s.alias = m.mintAliasLocked()
+	m.saver.changed()
 	return true
 }
 
@@ -969,6 +1000,7 @@ func (m *SessionManager) SetSessionPinnedTitle(id SessionID, title string) bool 
 		return false
 	}
 	s.pinnedTitle = sanitizeTitle(title, maxPinnedTitleRunes)
+	m.saver.changed()
 	return true
 }
 
@@ -1017,58 +1049,62 @@ func (m *SessionManager) WithdrawStatusLatch(id SessionID, want string, seq uint
 	return true
 }
 
-// Shutdown stops the manager's loops, ends every session, and waits for their
-// teardown to finish, bounded by ctx. It returns an error wrapping ctx.Err() when
-// the budget expired with teardowns outstanding, naming how many, and nil when
-// everything finished.
-//
-// A manager is SINGLE-USE: nothing restarts its loops, and every later Create
-// or CreateWith returns ErrManagerClosed. Sessions are all signalled before any
-// is waited on, so their containGrace windows overlap inside one budget.
+// Shutdown ends every session and waits for their teardown, bounded by ctx;
+// its error wraps ctx.Err() and names the unfinished teardowns. With
+// WithSessionSetSave it first saves the set as it stood at the call, records
+// read before each close included, and wraps ErrSaveUnfinished when that save
+// failed or outlasted ctx; no save starts after a nil return. A manager is
+// single-use: later creates return ErrManagerClosed. Sessions are all
+// signalled before any is waited on, so their teardown windows overlap.
 func (m *SessionManager) Shutdown(ctx context.Context) error {
-	_, err := m.shutdown(ctx, false, nil)
-	return err
-}
-
-// ShutdownCapture is Shutdown that also returns the session set it ends, as
-// CaptureSessionSet would capture it: the sessions, order and layout Shutdown
-// removed, and each session's record once every PTY read begun before its
-// close has applied. A host saving the set calls it in place of a last
-// CaptureSessionSet before Shutdown, which misses a clear the reader took
-// but had not yet applied. The set is returned even with an error.
-func (m *SessionManager) ShutdownCapture(ctx context.Context, resume func(SessionInfo) string) (SessionSet, error) {
-	return m.shutdown(ctx, true, resume)
-}
-
-func (m *SessionManager) shutdown(ctx context.Context, capture bool, resume func(SessionInfo) string) (SessionSet, error) {
 	m.mu.Lock()
 	var items []listItem
 	var layout PaneLayout
-	if capture {
+	var pending *restoreSnapshot
+	if m.saver != nil {
 		items = m.listItemsLocked(&layout)
+		pending = m.pendingRestoreLocked()
 	}
 	victims, loopsDone := m.closeLocked()
 	m.mu.Unlock()
 	var list []SessionInfo
 	var cleanExit []bool
-	if capture {
+	if m.saver != nil {
 		// Before the close, whose kill would read as every session's clean exit.
 		list = finishList(items, &cleanExit)
 	}
 	for _, s := range victims {
 		s.handler.Close()
 	}
-	var set SessionSet
-	if capture {
-		for _, s := range victims {
-			s.handler.waitRead(ctx) // an expiry still captures; awaitTeardown reports it
-		}
-		for i := range items {
-			list[i].ProgramResume = items[i].handler.programResumeInfo()
-		}
-		set = captureSessionSet(list, cleanExit, layout, resume)
+	var saveErr error
+	if m.saver != nil {
+		undrained := m.awaitReads(ctx, victims)
+		saveErr = m.saver.finishWith(ctx, m.saveJobOf(list, cleanExit, items, layout, pending, undrained))
 	}
-	return set, awaitTeardown(ctx, victims, loopsDone)
+	return errors.Join(saveErr, awaitTeardown(ctx, victims, loopsDone))
+}
+
+// shutdownDrainBound caps Shutdown's wait for the readers of its sessions, so
+// a reader that never returns leaves the rest of the budget to the last save.
+const shutdownDrainBound = time.Second
+
+// awaitReads waits, within shutdownDrainBound, for every victim's reader to
+// apply the reads begun before its close, and returns the handlers whose
+// reader did not.
+func (m *SessionManager) awaitReads(ctx context.Context, victims []*session) map[*Handler]bool {
+	ctx, cancel := context.WithTimeout(ctx, shutdownDrainBound)
+	defer cancel()
+	var undrained map[*Handler]bool
+	for _, s := range victims {
+		if s.handler.waitRead(ctx) != nil {
+			if undrained == nil {
+				undrained = make(map[*Handler]bool)
+			}
+			undrained[s.handler] = true
+			m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(s.id))
+		}
+	}
+	return undrained
 }
 
 // closeLocked stops the manager's loops, empties the session set and marks
@@ -1176,7 +1212,7 @@ func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A deferred create starts no process, so ErrManagerClosed is its only error.
-	info, err := m.createWith(CreateSpec{}, true)
+	info, err := m.createWith(CreateSpec{}, true, nil)
 	if err != nil {
 		m.errs(w, r, http.StatusServiceUnavailable, codeSessionShuttingDown, "server shutting down")
 		return
@@ -1284,7 +1320,8 @@ func (m *SessionManager) handleSetLayout(w http.ResponseWriter, r *http.Request)
 }
 
 func (m *SessionManager) handleDelete(w http.ResponseWriter, r *http.Request) {
-	if m.Close(SessionID(r.PathValue("id"))) {
+	if ok, gen := m.closeSession(SessionID(r.PathValue("id"))); ok {
+		m.saver.awaitSaved(r.Context(), gen)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1571,6 +1608,7 @@ func (m *SessionManager) maybeReap() {
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.mu.Unlock()
+	m.saver.changed()
 	for _, s := range victims {
 		s.handler.Close()
 		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))

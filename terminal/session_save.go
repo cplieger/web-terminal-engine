@@ -1,0 +1,416 @@
+package terminal
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// WithSessionSetSave has the manager keep its session set saved through save.
+// One worker goroutine captures the set, as CaptureSessionSet(resume) would,
+// after each change and calls save with it, one call at a time and never on a
+// session's reader, so a slow or stuck save delays no terminal output. A
+// change is a session created, closed or reaped; a new order, layout, alias
+// or pinned title; a session's process exiting; and an OSC 7577 record stored,
+// removed or ending.
+//
+// A record change is published (Handler.ProgramResume, List,
+// CaptureSessionSet) only once a save holding it returned nil, so the host
+// never shows a record its storage does not hold. A failed save is logged and
+// retried every second. save gets the manager's context, cancelled when
+// Shutdown returns; it may call List but not Shutdown. While RestoreSessionSet
+// runs, and after it stopped early, the saved set keeps every stored entry it
+// has not created at its stored position. A DELETE /api/sessions/{id} answers
+// once the set without the session is saved, waiting at most five seconds.
+// Shutdown makes the last save; see its doc.
+func WithSessionSetSave(save func(context.Context, SessionSet) error, resume func(SessionInfo) string) ManagerOption {
+	return func(c *managerConfig) { c.save, c.saveResume = save, resume }
+}
+
+// ErrSaveUnfinished is wrapped by Shutdown's error when its last save of the
+// session set did not return nil within the budget: the stored set may then be
+// the one before the shutdown, or older.
+var ErrSaveUnfinished = errors.New("terminal: the session set's last save did not finish")
+
+// saveRetry is how long the worker waits before retrying a failed save, and
+// saveAckBound how long a DELETE waits for the save without its session. Vars
+// so tests can shorten them.
+var (
+	saveRetry    = time.Second
+	saveAckBound = 5 * time.Second
+)
+
+// sessionSaver is a manager's WithSessionSetSave worker state.
+type sessionSaver struct {
+	ctx     context.Context
+	save    func(context.Context, SessionSet) error
+	resume  func(SessionInfo) string
+	logger  *slog.Logger
+	cancel  context.CancelFunc
+	wake    chan struct{}
+	final   chan saveJob
+	done    chan struct{}
+	savedCh chan struct{}
+	last    []byte
+	// gen counts changes; saved is the highest gen a successful save covered.
+	gen     atomic.Uint64
+	saved   uint64
+	mu      sync.Mutex
+	finish  sync.Once
+	failing bool
+}
+
+// saveJob is one capture's set and the records to publish once it is saved;
+// skip is a capture taken after Shutdown emptied the manager.
+type saveJob struct {
+	result chan error
+	pubs   []publishedRecord
+	set    SessionSet
+	skip   bool
+}
+
+// publishedRecord is one session's applied record as a capture read it.
+type publishedRecord struct {
+	r   *resumeRecords
+	rec *ProgramResume
+	seq uint64
+}
+
+func newSessionSaver(cfg *managerConfig) *sessionSaver {
+	if cfg.save == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &sessionSaver{
+		ctx: ctx, cancel: cancel, save: cfg.save, resume: cfg.saveResume, logger: cfg.logger,
+		wake: make(chan struct{}, 1), final: make(chan saveJob, 1),
+		done: make(chan struct{}), savedCh: make(chan struct{}),
+	}
+}
+
+// changed records a change and wakes the worker without blocking; it returns
+// the change's gen, 0 without a saver. It takes no lock, so it is safe under
+// any engine lock.
+func (s *sessionSaver) changed() uint64 {
+	if s == nil {
+		return 0
+	}
+	gen := s.gen.Add(1)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return gen
+}
+
+// run is the worker: it saves after each wake until Shutdown hands it the
+// last set, saves that and returns.
+func (s *sessionSaver) run(capture func() *saveJob) {
+	defer close(s.done)
+	var retry <-chan time.Time
+	for {
+		select {
+		case job := <-s.final:
+			if err := s.ctx.Err(); err != nil {
+				job.result <- err
+				return
+			}
+			job.result <- s.commit(s.gen.Load(), &job)
+			return
+		case <-s.wake:
+		case <-retry:
+		}
+		retry = nil
+		if s.ctx.Err() != nil {
+			return
+		}
+		gen := s.gen.Load() // before the capture, so the capture holds every change up to gen
+		if job := capture(); !job.skip && s.commit(gen, job) != nil {
+			retry = time.After(saveRetry)
+		}
+	}
+}
+
+// commit saves job's set unless it equals the last one saved, then publishes
+// its records and marks gen saved.
+func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
+	data, err := json.Marshal(job.set)
+	if err == nil && !bytes.Equal(data, s.last) {
+		err = s.save(s.ctx, job.set)
+	}
+	if err != nil {
+		level := slog.LevelWarn
+		if s.failing {
+			level = slog.LevelDebug
+		}
+		s.failing = true
+		s.logger.Log(s.ctx, level, "terminal: session set save failed; retrying", "error", err)
+		return err
+	}
+	if s.failing {
+		s.failing = false
+		s.logger.Info("terminal: session set saved again")
+	}
+	s.last = data
+	for _, p := range job.pubs {
+		p.r.publish(p.seq, p.rec)
+	}
+	s.mu.Lock()
+	s.saved = max(s.saved, gen)
+	close(s.savedCh)
+	s.savedCh = make(chan struct{})
+	s.mu.Unlock()
+	return nil
+}
+
+// awaitSaved blocks until a save covering gen returned nil, ctx expires or
+// saveAckBound passes.
+func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) {
+	if s == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, saveAckBound)
+	defer cancel()
+	for {
+		s.mu.Lock()
+		saved, ch := s.saved, s.savedCh
+		s.mu.Unlock()
+		if saved >= gen {
+			return
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// finishWith hands the worker the final set and waits for its save, bounded by
+// ctx; only the first call saves. The manager's context is cancelled on
+// return, which aborts a save still running.
+func (s *sessionSaver) finishWith(ctx context.Context, job *saveJob) error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	s.finish.Do(func() {
+		defer s.cancel()
+		result := make(chan error, 1)
+		job.result = result
+		s.final <- *job
+		select {
+		case e := <-result:
+			if e != nil {
+				err = fmt.Errorf("%w: %w", ErrSaveUnfinished, e)
+			}
+		case <-ctx.Done():
+			err = fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+		}
+	})
+	return err
+}
+
+// saveCapture is the worker's capture: the live set, each session with the
+// record it applied, merged with a restore's unreached entries.
+func (m *SessionManager) saveCapture() *saveJob {
+	var layout PaneLayout
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return &saveJob{skip: true}
+	}
+	items := m.listItemsLocked(&layout)
+	pending := m.pendingRestoreLocked()
+	m.mu.Unlock()
+	var cleanExit []bool
+	list := finishList(items, &cleanExit)
+	return m.saveJobOf(list, cleanExit, items, layout, pending, nil)
+}
+
+// saveJobOf builds the job for list, finishList's result over items. Each
+// record is read after the exit finishList read, so a session seen exited
+// contributes the record its drained PTY left. A session in undrained keeps
+// its tab but stores no record: a read it had taken may hold a clear.
+func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items []listItem, layout PaneLayout, pending *restoreSnapshot, undrained map[*Handler]bool) *saveJob {
+	now := time.Now()
+	var pubs []publishedRecord
+	for i := range items {
+		if undrained[items[i].handler] {
+			list[i].ProgramResume = nil
+			cleanExit[i] = false
+			continue
+		}
+		r := items[i].handler.resume
+		rec, seq := r.applied(now)
+		list[i].ProgramResume = rec
+		if r != nil {
+			pubs = append(pubs, publishedRecord{r: r, rec: rec, seq: seq})
+		}
+	}
+	set, ids := buildSessionSet(list, cleanExit, layout, m.saver.resume)
+	if pending != nil {
+		pending.merge(&set, ids)
+	}
+	fitSessionSet(&set)
+	return &saveJob{set: set, pubs: pubs}
+}
+
+// restoreProgress is a RestoreSessionSet's state for the save capture.
+// Guarded by the manager's mu.
+type restoreProgress struct {
+	entries []SessionSetEntry
+	// created holds, per stored index, the session that replaced the entry.
+	created []*SessionID
+	uid     *int
+	layout  SessionSetLayout
+	// next is the first index the restore has not passed; an entry from it
+	// on without a session is still saved.
+	next      int
+	layoutGen uint64
+	// stopped is set when the restore returned early; its unreached entries
+	// stay saved, for the next start.
+	stopped bool
+}
+
+func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
+	entries := slices.Clone(set.Sessions)
+	for i := range entries {
+		if rec := entries[i].ProgramResume; rec != nil {
+			own := rec.clone()
+			entries[i].ProgramResume = &own
+		}
+	}
+	return &restoreProgress{
+		entries: entries, created: make([]*SessionID, len(entries)),
+		uid: set.UID, layout: set.Layout, layoutGen: layoutGen,
+	}
+}
+
+// passRestoreEntry records that the restore passed entry i without a session.
+func (m *SessionManager) passRestoreEntry(p *restoreProgress, i int) {
+	m.mu.Lock()
+	p.next = i + 1
+	m.mu.Unlock()
+	m.saver.changed()
+}
+
+// restoreSnapshot is a restoreProgress copy a capture merges outside mu.
+type restoreSnapshot struct {
+	entries []SessionSetEntry
+	created []*SessionID
+	layout  SessionSetLayout
+	next    int
+	// storedLayout is whether the stored layout still applies: the restore
+	// runs and no client set one since it began.
+	storedLayout bool
+	records      bool
+}
+
+// pendingRestoreLocked snapshots m.restore, nil when none. Caller holds m.mu.
+func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
+	p := m.restore
+	if p == nil {
+		return nil
+	}
+	return &restoreSnapshot{
+		entries: p.entries, created: slices.Clone(p.created), layout: p.layout, next: p.next,
+		storedLayout: !p.stopped && m.layoutGen == p.layoutGen,
+		records:      ownsSet(p.uid),
+	}
+}
+
+// merge places live, built with ids, into the stored order: each stored entry
+// becomes the live session that replaced it, or stays as stored when the
+// restore has not reached it, and the other live sessions follow.
+func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
+	pos := make(map[SessionID]int, len(ids))
+	for j, id := range ids {
+		pos[id] = j
+	}
+	storedAt, liveAt := unplaced(len(p.entries)), unplaced(len(ids))
+	out := make([]SessionSetEntry, 0, len(p.entries)+len(ids))
+	for i := range p.entries {
+		j, ok := -1, false
+		if id := p.created[i]; id != nil {
+			j, ok = pos[*id]
+		}
+		switch {
+		case ok:
+			storedAt[i], liveAt[j] = len(out), len(out)
+			out = append(out, live.Sessions[j])
+		case p.created[i] == nil && i >= p.next:
+			storedAt[i] = len(out)
+			out = append(out, p.pendingEntry(i))
+		}
+	}
+	for j := range ids {
+		if liveAt[j] < 0 {
+			liveAt[j] = len(out)
+			out = append(out, live.Sessions[j])
+		}
+	}
+	out = out[:min(len(out), MaxSessionSetSessions)]
+	dropDuplicateAliases(out)
+	at, l := liveAt, live.Layout
+	if p.storedLayout {
+		at, l = storedAt, p.layout
+	}
+	live.Sessions = out
+	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
+}
+
+// pendingEntry is stored entry i as a save keeps it: its record only when the
+// stored set was this user's.
+func (p *restoreSnapshot) pendingEntry(i int) SessionSetEntry {
+	e := p.entries[i]
+	e.ProgramResume = nil
+	if rec := p.entries[i].ProgramResume; rec != nil && p.records {
+		own := rec.clone()
+		e.ProgramResume = &own
+	}
+	return e
+}
+
+func unplaced(n int) []int {
+	at := make([]int, n)
+	for i := range at {
+		at[i] = -1
+	}
+	return at
+}
+
+// remapLayout moves l's indices through at; a side at does not place within
+// n becomes an empty pane.
+func remapLayout(l SessionSetLayout, at []int, n int) SessionSetLayout {
+	side := func(i *int) *int {
+		if i == nil || *i < 0 || *i >= len(at) || at[*i] < 0 || at[*i] >= n {
+			return nil
+		}
+		return new(at[*i])
+	}
+	l.Left, l.Right = side(l.Left), side(l.Right)
+	return l
+}
+
+// dropDuplicateAliases clears an alias an earlier entry holds, which
+// ParseSessionSet would refuse: a session opened before the restore may hold
+// a stored entry's name.
+func dropDuplicateAliases(entries []SessionSetEntry) {
+	seen := make(map[string]struct{}, len(entries))
+	for i := range entries {
+		if a := entries[i].Alias; a != "" {
+			if _, dup := seen[a]; dup {
+				entries[i].Alias = ""
+			}
+			seen[a] = struct{}{}
+		}
+	}
+}

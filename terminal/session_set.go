@@ -101,6 +101,14 @@ func (m *SessionManager) CaptureSessionSet(resume func(SessionInfo) string) Sess
 // captureSessionSet builds the set from list; cleanExit[i] drops list[i]
 // unless it holds a storable record.
 func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, resume func(SessionInfo) string) SessionSet {
+	set, _ := buildSessionSet(list, cleanExit, layout, resume)
+	fitSessionSet(&set)
+	return set
+}
+
+// buildSessionSet is captureSessionSet before the size fit; ids are the kept
+// sessions' in entry order.
+func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, resume func(SessionInfo) string) (SessionSet, []SessionID) {
 	own := ownUID()
 	kept := make([]SessionInfo, 0, len(list))
 	for i := range list {
@@ -135,8 +143,7 @@ func captureSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, 
 		Sessions: entries,
 		Layout:   normalizeSetLayout(indexLayout(layout, ids), len(ids)),
 	}
-	fitSessionSet(&set)
-	return set
+	return set, ids
 }
 
 // storable reports whether rec was accepted under own, the capture's user:
@@ -434,6 +441,8 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	}
 	m.restoring = true
 	orderGen, layoutGen := m.orderGen, m.layoutGen
+	progress := newRestoreProgress(set, layoutGen)
+	m.restore = progress
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -445,40 +454,58 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	if !sameUser && (set.UID != nil || slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil })) {
 		m.logger.Info("session restore: the set was saved under another user; no record is resumed")
 	}
-	var res RestoreResult
-	created := make([]*SessionID, len(set.Sessions))
-	var stop error
-	for i, entry := range set.Sessions {
-		if stop = ctx.Err(); stop != nil {
-			res.Skipped += len(set.Sessions) - i
-			break
-		}
-		spec, ok := plan(ctx, i, entryForPlan(entry, sameUser))
-		if !ok {
-			res.Skipped++
-			continue
-		}
-		info, err := m.CreateWith(spec)
-		if errors.Is(err, ErrManagerClosed) {
-			stop = err
-			res.Skipped += len(set.Sessions) - i
-			break
-		}
-		if err != nil {
-			m.logger.Warn("session restore: create failed", "index", i, "error", err)
-			res.Failed++
-			continue
-		}
-		created[i] = &info.ID
-		res.Restored = append(res.Restored, RestoredSession{Index: i, Info: info})
-	}
+	res, stop := m.restoreEntries(ctx, set, plan, progress, sameUser)
 
 	m.mu.Lock()
-	m.applyRestoredLocked(set.Layout, created, orderGen, layoutGen)
+	m.applyRestoredLocked(set.Layout, progress.created, orderGen, layoutGen)
+	if stop == nil {
+		m.restore = nil
+	} else {
+		progress.stopped = true
+	}
 	m.mu.Unlock()
+	m.saver.changed()
 	m.logger.Info("session restore: done",
 		"restored", len(res.Restored), "skipped", res.Skipped, "failed", res.Failed)
 	return res, stop
+}
+
+// restoreEntries creates set's sessions through plan in index order, until
+// ctx or a manager shutdown stops it.
+func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, plan RestorePlan, progress *restoreProgress, sameUser bool) (res RestoreResult, stop error) {
+	for i, entry := range set.Sessions {
+		if stop = ctx.Err(); stop != nil {
+			res.Skipped += len(set.Sessions) - i
+			return res, stop
+		}
+		spec, ok := plan(ctx, i, entryForPlan(entry, sameUser))
+		if !ok && ctx.Err() != nil {
+			// A plan cut short by ctx did not decide the entry: it stays saved.
+			res.Skipped += len(set.Sessions) - i
+			return res, ctx.Err()
+		}
+		if !ok {
+			m.passRestoreEntry(progress, i)
+			res.Skipped++
+			continue
+		}
+		info, err := m.createWith(spec, false, func(id SessionID) {
+			progress.created[i] = &id
+			progress.next = i + 1
+		})
+		switch {
+		case errors.Is(err, ErrManagerClosed):
+			res.Skipped += len(set.Sessions) - i
+			return res, err
+		case err != nil:
+			m.passRestoreEntry(progress, i)
+			m.logger.Warn("session restore: create failed", "index", i, "error", err)
+			res.Failed++
+		default:
+			res.Restored = append(res.Restored, RestoredSession{Index: i, Info: info})
+		}
+	}
+	return res, nil
 }
 
 // entryForPlan is e with its own copy of the record, or none when the record

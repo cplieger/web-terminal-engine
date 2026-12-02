@@ -20,7 +20,7 @@ A host that keeps the set saved passes `WithSessionSetSave(save, resume)` to `Ne
 
 A record change is published only once a save holding it returned nil: until then `ProgramResume`, `List` and `CaptureSessionSet` show the record as last saved. A failed save is logged and retried every second. `save` gets a context the manager cancels when `Shutdown` returns.
 
-While `RestoreSessionSet` runs, and after it stopped early, the saved set keeps every stored entry it has not yet created at its stored position, record included, under the stored layout unless a client set its own. A host therefore saves from the start, during the restore too, and a crash in the middle of a restore loses no tab.
+While `RestoreSessionSet` runs, and after it stopped early, the saved set keeps every stored entry it has not yet created at its stored position, record included, under the stored layout unless a client set its own. An entry whose create failed is kept the same way while the restore runs, and after it when no entry could be created, so a failure that is gone at the next start costs no tab. A host that reads a set before the manager exists passes it as `WithPendingRestore(&set)` too, and every save made before `RestoreSessionSet` starts keeps it whole. A host therefore saves from the start, during the restore too, and a crash in the middle of a restore loses no tab.
 
 `DELETE /api/sessions/{id}` answers 204 once a set without the session is saved, waiting at most five seconds for a failing store.
 

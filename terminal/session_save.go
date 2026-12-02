@@ -25,6 +25,14 @@ func WithSessionSetSave(save func(context.Context, SessionSet) error, resume fun
 	return func(c *managerConfig) { c.save, c.saveResume = save, resume }
 }
 
+// WithPendingRestore tells a saving manager that set will be restored: until
+// RestoreSessionSet runs, every save keeps set's entries as stored, so a save
+// made before the restore starts cannot replace them with an empty set. Pass
+// the same set to RestoreSessionSet. Ignored without WithSessionSetSave.
+func WithPendingRestore(set *SessionSet) ManagerOption {
+	return func(c *managerConfig) { c.pending = set }
+}
+
 // ErrSaveUnfinished is wrapped by Shutdown's error when its last save of the
 // session set did not return nil within the budget: the stored set may then be
 // the one before the shutdown, or older.
@@ -261,8 +269,11 @@ type restoreProgress struct {
 	entries []SessionSetEntry
 	// created holds, per stored index, the session that replaced the entry.
 	created []*SessionID
-	uid     *int
-	layout  SessionSetLayout
+	// failed marks the entries whose create failed; they stay saved while
+	// the progress lives.
+	failed []bool
+	uid    *int
+	layout SessionSetLayout
 	// next is the first index the restore has not passed; an entry from it
 	// on without a session is still saved.
 	next      int
@@ -281,7 +292,7 @@ func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
 		}
 	}
 	return &restoreProgress{
-		entries: entries, created: make([]*SessionID, len(entries)),
+		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
 		uid: set.UID, layout: set.Layout, layoutGen: layoutGen,
 	}
 }
@@ -294,10 +305,21 @@ func (m *SessionManager) passRestoreEntry(p *restoreProgress, i int) {
 	m.saver.changed()
 }
 
+// failRestoreEntry records that entry i's create failed: the entry stays
+// saved, for a next start, while the progress lives.
+func (m *SessionManager) failRestoreEntry(p *restoreProgress, i int) {
+	m.mu.Lock()
+	p.next = i + 1
+	p.failed[i] = true
+	m.mu.Unlock()
+	m.saver.changed()
+}
+
 // restoreSnapshot is a restoreProgress copy a capture merges outside mu.
 type restoreSnapshot struct {
 	entries []SessionSetEntry
 	created []*SessionID
+	failed  []bool
 	layout  SessionSetLayout
 	next    int
 	// storedLayout is whether the stored layout still applies: the restore
@@ -313,7 +335,8 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 		return nil
 	}
 	return &restoreSnapshot{
-		entries: p.entries, created: slices.Clone(p.created), layout: p.layout, next: p.next,
+		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
+		layout: p.layout, next: p.next,
 		storedLayout: !p.stopped && m.layoutGen == p.layoutGen,
 		records:      ownsSet(p.uid),
 	}
@@ -321,7 +344,8 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 
 // merge places live, built with ids, into the stored order: each stored entry
 // becomes the live session that replaced it, or stays as stored when the
-// restore has not reached it, and the other live sessions follow.
+// restore has not reached it or failed to create it, and the other live
+// sessions follow.
 func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 	pos := make(map[SessionID]int, len(ids))
 	for j, id := range ids {
@@ -338,7 +362,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 		case ok:
 			storedAt[i], liveAt[j] = len(out), len(out)
 			out = append(out, live.Sessions[j])
-		case p.created[i] == nil && i >= p.next:
+		case p.created[i] == nil && (i >= p.next || p.failed[i]):
 			storedAt[i] = len(out)
 			out = append(out, p.pendingEntry(i))
 		}

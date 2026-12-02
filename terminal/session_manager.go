@@ -156,6 +156,7 @@ type managerConfig struct {
 	activity     func(SessionID) SessionActivity
 	save         func(context.Context, SessionSet) error
 	saveResume   func(SessionInfo) string
+	pending      *SessionSet
 	idleWindow   time.Duration
 }
 
@@ -341,6 +342,9 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		saver:        newSessionSaver(&cfg),
 	}
 	if m.saver != nil {
+		if cfg.pending != nil {
+			m.restore = newRestoreProgress(cfg.pending, m.layoutGen)
+		}
 		go m.saver.run(m.saveCapture)
 	}
 	if m.idleWindow > 0 {

@@ -527,3 +527,47 @@ func TestSessionSetSave_shutdownSavesTheSetAsCaptured(t *testing.T) {
 		t.Error("CreateWith after Shutdown succeeded, want ErrManagerClosed")
 	}
 }
+
+// TestSessionSetSave_pendingRestore: a save before the restore starts keeps
+// the stored set, and an entry whose create failed stays saved when the
+// restore created nothing.
+func TestSessionSetSave_pendingRestore(t *testing.T) {
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{
+			{Alias: "alias-0", ProgramResume: &ProgramResume{Argv: []string{"zero"}}},
+			{Alias: "alias-1"},
+		},
+		Layout: SessionSetLayout{Left: new(1), Right: new(0), Selected: PaneRight, Handle: 0.4, Open: true},
+	}
+	whole := func(s SessionSet) bool {
+		return len(s.Sessions) == 2 && holdsArgv(s, "alias-0", "zero") && s.Sessions[1].Alias == "alias-1" &&
+			s.Layout.Left != nil && *s.Layout.Left == 1 && s.Layout.Right != nil && *s.Layout.Right == 0
+	}
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&stored))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "the stored entries beside a session opened before the restore", func(s SessionSet) bool {
+		return len(s.Sessions) == 3 && holdsArgv(s, "alias-0", "zero") && s.Sessions[2].Alias == "alias-new"
+	})
+	m.Close(m.List()[0].ID)
+
+	failing := func(SessionID) *Handler { return NewHandler(missingCmd, WithLogger(nil)) }
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Build: failing}, true
+	})
+	if err != nil || res.Failed != 2 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 2 failed", res, err)
+	}
+	l.awaitSaved(t, "the stored set after no entry could be created", whole)
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-later"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "the failed entries beside a later session", func(s SessionSet) bool {
+		return len(s.Sessions) == 3 && holdsArgv(s, "alias-0", "zero") && s.Sessions[2].Alias == "alias-later"
+	})
+}

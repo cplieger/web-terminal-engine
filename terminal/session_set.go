@@ -488,10 +488,11 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 
 	m.mu.Lock()
 	m.applyRestoredLocked(set.Layout, progress.created, orderGen, layoutGen)
-	if stop == nil {
-		m.restore = nil
-	} else {
+	switch {
+	case stop != nil:
 		progress.stopped = true
+	case len(res.Restored) > 0 || res.Failed == 0:
+		m.restore = nil
 	}
 	m.mu.Unlock()
 	m.saver.changed()
@@ -534,7 +535,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, pl
 			res.Skipped += len(set.Sessions) - i
 			return res, err
 		case err != nil:
-			m.passRestoreEntry(progress, i)
+			m.failRestoreEntry(progress, i)
 			m.logger.Warn("session restore: create failed", "index", i, "error", err)
 			res.Failed++
 		default:

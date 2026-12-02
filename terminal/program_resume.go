@@ -230,7 +230,7 @@ func (r *resumeRecords) headExited(now time.Time) {
 	}
 	r.exitedAt = now
 	if r.changed != nil {
-		// shownLocked keeps a record at exactly the grace, so fire just past it.
+		// liveLocked keeps a record at exactly the grace, so fire just past it.
 		time.AfterFunc(time.Until(now.Add(programResumeGrace))+time.Millisecond, r.changed)
 	}
 }

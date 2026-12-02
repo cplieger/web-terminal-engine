@@ -156,9 +156,10 @@ interface Replay {
   readonly sent: readonly Sent[];
   // Each suppressed finger's cancelable end that reached the terminal, and whether it was cancelled.
   readonly suppressedEnds: readonly boolean[];
-  // The bytes and click cancellation of each compatibility trio, with what the history expects.
+  // The bytes and click cancellation of each compatibility trio, with what the
+  // history expects: "free" is a tap under tracking off, which stays the page's.
   readonly trios: readonly {
-    readonly expect: "nothing" | "click" | "either";
+    readonly expect: "nothing" | "click" | "free" | "either";
     readonly buttons: number;
     readonly clickPrevented: boolean;
   }[];
@@ -293,7 +294,7 @@ function replay(
     const click = mouseEvent("click", f.x, f.y, true);
     const buttons = sent.slice(at).reduce((n, s) => n + (s.bytes.match(BUTTON)?.length ?? 0), 0);
     trios.push({
-      expect: f.suppressed ? "nothing" : expectClick ? "click" : "either",
+      expect: f.suppressed ? "nothing" : expectClick ? "click" : tracking() ? "either" : "free",
       buttons,
       clickPrevented: click.defaultPrevented,
     });
@@ -506,9 +507,10 @@ describe("the mouse controller over generated touch input", () => {
     expect(seen).toBeGreaterThan(0);
   });
 
-  it("turns a stopping or outlived touch's compatibility events into nothing, and a plain tap's into one click", () => {
+  it("turns a stopping or outlived touch's compatibility events into nothing, a plain tap's into one click, and leaves an untracked tap's alone", () => {
     let suppressed = 0;
     let clicks = 0;
+    let free = 0;
     fc.assert(
       fc.property(sequences, ({ history, batch, caps, commands }) => {
         for (const trio of replay(history, batch, caps, commands).trios) {
@@ -518,11 +520,14 @@ describe("the mouse controller over generated touch input", () => {
           } else if (trio.expect === "click") {
             clicks++;
             expect([trio.buttons, trio.clickPrevented]).toEqual([2, false]);
+          } else if (trio.expect === "free") {
+            free++;
+            expect([trio.buttons, trio.clickPrevented]).toEqual([0, false]);
           }
         }
       }),
     );
-    expect([suppressed > 0, clicks > 0]).toEqual([true, true]);
+    expect([suppressed > 0, clicks > 0, free > 0]).toEqual([true, true, true]);
   });
 
   it("holds no row listener and no frame once every lift is known and the motion ran out", () => {

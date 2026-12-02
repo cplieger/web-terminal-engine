@@ -120,7 +120,7 @@ const BUTTONS_BIT = [1, 4, 2, 8, 16] as const;
 export interface MouseControllerOptions extends MouseInputHandler {
   /**
    * The mode readers the listeners gate on. Touch input needs `subscribe`,
-   * which the controller follows to hold its cancelling touch listeners only
+   * which the controller follows to hold its cancelling touchmove listener only
    * while tracking is on; without it the controller handles mouse and wheel only.
    */
   modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown"> &
@@ -220,18 +220,24 @@ export function createMouseController(
   let disposed = false;
   // Touch input needs the modes to be followed (MouseControllerOptions.modes).
   const touch = modes.subscribe !== undefined;
-  // The element's latest non-touch pointer event, until a mouse event matches
-  // it. Where the browser has no `sourceCapabilities` (Safari, Firefox:
+  // The element's latest mouse pointer event, until a mouse event matches it.
+  // Where the browser has no `sourceCapabilities` (Safari, Firefox:
   // https://developer.mozilla.org/docs/Web/API/UIEvent/sourceCapabilities), a
   // physical mouse event follows its own pointer event at its own point
-  // (https://w3c.github.io/pointerevents/#compatibility-mapping-with-mouse-events),
-  // and a touch's compatibility event follows none.
+  // (https://w3c.github.io/pointerevents/#compatibility-mapping-with-mouse-events).
+  // A pen counts as touch: Safari delivers it as touch events
+  // (https://developer.mozilla.org/docs/Web/API/Touch/touchType).
   let physicalPointer: { readonly x: number; readonly y: number } | null = null;
   let lastUpFromTouch = false;
   // The last delivered-motion key's modes, so any change of them is a boundary.
   let motionModes = "";
   const termEl = opts.termElement();
   const doc = termEl.ownerDocument;
+  // An event's timeStamp counts from its own document's time origin, and a
+  // frame's from this realm's (https://dom.spec.whatwg.org/#dom-event-timestamp):
+  // a terminal in an iframe needs its events moved onto the frames' clock.
+  const skew =
+    (doc.defaultView?.performance.timeOrigin ?? performance.timeOrigin) - performance.timeOrigin;
   const contactPaths = createContactPaths(onPathTouch, { passive: false });
 
   // The one predicate every read and every write of `pressed` is gated on: the
@@ -310,6 +316,7 @@ export function createMouseController(
     }
     attachedEl.removeEventListener("click", onClick, CAPTURE);
     attachedEl.removeEventListener("touchstart", onTouchStart, CAPTURE);
+    attachedEl.removeEventListener("touchend", onTouchEnd, CAPTURE);
     attachedEl.removeEventListener("touchcancel", onTouchEnd, CAPTURE);
     doc.removeEventListener("visibilitychange", onVisibility);
     if (gesture.cancelling) {
@@ -488,7 +495,7 @@ export function createMouseController(
     return dispatch(
       {
         type: "mouse",
-        t: e.timeStamp,
+        t: e.timeStamp + skew,
         kind,
         source: fromTouch ? "touch" : "physical",
         x: e.clientX,
@@ -520,7 +527,7 @@ export function createMouseController(
   }
 
   function onPointer(e: PointerEvent): void {
-    physicalPointer = e.pointerType === "touch" ? null : { x: e.clientX, y: e.clientY };
+    physicalPointer = e.pointerType === "mouse" ? { x: e.clientX, y: e.clientY } : null;
   }
 
   // Capture, so a suppressed touch's click is stopped before a link handler
@@ -781,10 +788,10 @@ export function createMouseController(
     return height;
   }
 
-  // Non-passive so a claimed swipe can cancel its moves and a suppressed
-  // touch its touchend; capture, so a listener under it that stops propagation
-  // cannot hide them. Held only while the gesture can claim: a non-passive
-  // touchmove makes every native touch scroll it covers wait on the main thread
+  // Non-passive so a claimed swipe can cancel its moves; capture, so a
+  // listener under it that stops propagation cannot hide them. Held only while
+  // the gesture can claim: a non-passive touchmove makes every native touch
+  // scroll it covers wait on the main thread, which a touchend does not
   // (https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md).
   function setCancelling(on: boolean): void {
     const el = attachedEl;
@@ -793,10 +800,8 @@ export function createMouseController(
     }
     if (on) {
       el.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
-      el.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
     } else {
       el.removeEventListener("touchmove", onTouchMove, CAPTURE);
-      el.removeEventListener("touchend", onTouchEnd, CAPTURE);
     }
   }
 
@@ -824,7 +829,7 @@ export function createMouseController(
   // after it returns would send a whole fling at once, or one launched unseen.
   function onVisibility(e: Event): void {
     if (doc.visibilityState === "hidden") {
-      dispatch({ type: "hidden", t: e.timeStamp });
+      dispatch({ type: "hidden", t: e.timeStamp + skew });
     }
   }
 
@@ -856,7 +861,7 @@ export function createMouseController(
     dispatch(
       {
         type: "start",
-        ...clock(e.timeStamp),
+        ...clock(e.timeStamp + skew),
         cancelable: e.cancelable,
         changed,
         active: contactsIn(e.touches),
@@ -870,7 +875,7 @@ export function createMouseController(
     dispatch(
       {
         type: "move",
-        ...clock(e.timeStamp),
+        ...clock(e.timeStamp + skew),
         cancelable: e.cancelable,
         points: contactsIn(e.touches),
       },
@@ -882,7 +887,7 @@ export function createMouseController(
     dispatch(
       {
         type: e.type === "touchcancel" ? "cancel" : "end",
-        ...clock(e.timeStamp),
+        ...clock(e.timeStamp + skew),
         cancelable: e.cancelable,
         changed: contactsIn(e.changedTouches),
         active: contactsIn(e.touches),
@@ -932,6 +937,9 @@ export function createMouseController(
       }
       termEl.addEventListener("click", onClick, CAPTURE);
       termEl.addEventListener("touchstart", onTouchStart, { passive: true, capture: true });
+      // Every lift is heard, so no contact outlives its finger: non-passive, so
+      // a suppressed touch can cancel its end.
+      termEl.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
       termEl.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
       doc.addEventListener("visibilitychange", onVisibility);
       unsubscribeModes = modes.subscribe(onModes);

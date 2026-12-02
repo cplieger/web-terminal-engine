@@ -849,7 +849,7 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
       (c) => c[0] === type && (c[2] as AddEventListenerOptions | undefined)?.passive === false,
     ).length;
 
-  it("tracking off: the element holds no non-passive touchmove or touchend listener", () => {
+  it("tracking off: the element holds no non-passive touchmove listener, and hears every lift", () => {
     const term = document.createElement("div");
     const added = vi.spyOn(term, "addEventListener");
     setup(term);
@@ -857,7 +857,7 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
     // controller never sends, so tracking stays off.
     modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000 });
     expect(blocking(added, "touchmove")).toBe(0);
-    expect(blocking(added, "touchend")).toBe(0);
+    expect(blocking(added, "touchend")).toBe(1);
   });
 
   it("tracking turning on adds them before the next touch, and that swipe is claimed", () => {
@@ -881,9 +881,9 @@ describe("the cancelling touch listeners follow mouse tracking", () => {
     track(1003);
     expect(blocking(added, "touchmove")).toBe(1);
     modes.applySnapshot(POWER_ON_MODES);
-    expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove", "touchend"]);
+    expect(removed.mock.calls.map((c) => c[0])).toEqual(["touchmove"]);
     modes.applySnapshot(POWER_ON_MODES);
-    expect(removed).toHaveBeenCalledTimes(2);
+    expect(removed).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2517,7 +2517,8 @@ describe("a page hidden during a touch", () => {
 });
 
 describe("a terminal in a same-origin iframe, controlled from the parent", () => {
-  async function framed(): Promise<{
+  // `originAfter`: how much later than this page's the iframe's time origin is.
+  async function framed(originAfter?: number): Promise<{
     win: Window & typeof globalThis;
     term: HTMLElement;
     span: HTMLElement;
@@ -2530,6 +2531,11 @@ describe("a terminal in a same-origin iframe, controlled from the parent", () =>
     });
     await new Promise((r) => setTimeout(r, 0));
     const win = iframe.contentWindow as Window & typeof globalThis;
+    if (originAfter !== undefined) {
+      Object.defineProperty(win.performance, "timeOrigin", {
+        value: performance.timeOrigin + originAfter,
+      });
+    }
     const term = win.document.createElement("div");
     const span = win.document.createElement("span");
     term.append(span);
@@ -2575,5 +2581,99 @@ describe("a terminal in a same-origin iframe, controlled from the parent", () =>
     childTouch(win, "touchend", span, 600 - 6 * CELL_H, 1034);
     expect(sent).toHaveLength(6);
     expect(frames.size).toBe(1);
+  });
+
+  it("coasts a fling over frames on its own clock, though its touches carry the iframe's", async () => {
+    track();
+    const { win, span, sent } = await framed(5000);
+    childTouch(win, "touchstart", span, 600, 1000);
+    for (let k = 1; k <= 4; k++) {
+      childTouch(win, "touchmove", span, 600 - 2 * k * CELL_H, 1000 + 16 * k);
+    }
+    childTouch(win, "touchend", span, 600 - 8 * CELL_H, 1068);
+    const atLift = sent.length;
+    frame(6068 + 16);
+    const first = sent.length - atLift;
+    runFrames(6068 + 32, 6068 + 20 * TAU_MS);
+    expect(first).toBeLessThan(sent.length - atLift);
+    expect(first).toBeGreaterThan(0);
+  });
+});
+
+describe("a tap with tracking off, then a session switch", () => {
+  // The host's link handler sits on a wrapper around the terminal, as a page's would.
+  function linked(): {
+    term: HTMLElement;
+    row: HTMLElement;
+    link: HTMLElement;
+    mouse: MouseController;
+    opened: () => number;
+  } {
+    const wrap = document.createElement("div");
+    const term = document.createElement("div");
+    const row = document.createElement("span");
+    const link = document.createElement("a");
+    link.className = "term-link";
+    term.append(row, link);
+    wrap.append(term);
+    let opened = 0;
+    wrap.addEventListener("click", (e) => {
+      if (e.target === link && !e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const { mouse } = setup(term);
+    return { term, row, link, mouse, opened: () => opened };
+  }
+  const tap = (target: HTMLElement, link: HTMLElement, t: number): MouseEvent[] => {
+    start(target, { x: 16, y: 200 }, t);
+    end(target, { x: 16, y: 200 }, t + 40);
+    return (["mousedown", "mouseup", "click"] as const).map((type) =>
+      mouseAt(type, link, 16, 200, t + 41),
+    );
+  };
+
+  it("leaves the next tap's click on a link at the same point to the host", () => {
+    const { link, mouse, opened } = linked();
+    tap(link, link, 1000);
+    mouse.disarmGesture();
+    const trio = tap(link, link, 1200);
+    expect(trio.map((e) => e.defaultPrevented)).toEqual([false, false, false]);
+    expect(opened()).toBe(2);
+  });
+
+  it("whose row was repainted away before its lift, leaves the next tap's click to the host", () => {
+    const { term, row, link, mouse, opened } = linked();
+    start(row, { x: 16, y: 200 }, 1000);
+    term.replaceChildren(link);
+    end(row, { x: 16, y: 200 }, 1040);
+    mouse.disarmGesture();
+    const trio = tap(link, link, 1200);
+    expect(trio.map((e) => e.defaultPrevented)).toEqual([false, false, false]);
+    expect(opened()).toBe(1);
+  });
+});
+
+describe("a pen tap that stops a fling, on a browser without sourceCapabilities", () => {
+  it("reaches the program as no press and its click is stopped", () => {
+    track(1000);
+    const { term, sent } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = sent.length;
+    const pen = (type: string): void => {
+      term.dispatchEvent(
+        new PointerEvent(type, { pointerType: "pen", clientX: 16, clientY: 200, bubbles: true }),
+      );
+    };
+    pen("pointerdown");
+    start(term, { x: 16, y: 200 }, lift + 20);
+    pen("pointerup");
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 60, false);
+    mouseAt("mousedown", term, 16, 200, lift + 61, "unknown");
+    mouseAt("mouseup", term, 16, 200, lift + 62, "unknown");
+    const click = mouseAt("click", term, 16, 200, lift + 63, "unknown");
+    expect(sent.slice(atStop)).toEqual([]);
+    expect(click.defaultPrevented).toBe(true);
   });
 });

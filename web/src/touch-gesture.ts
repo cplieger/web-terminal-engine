@@ -137,7 +137,7 @@ export type GestureEffect =
   | { readonly type: "suppress" }
   | { readonly type: "listen"; readonly id: number; readonly target: EventTarget | null }
   | { readonly type: "unlisten"; readonly id: number }
-  /** Hold the terminal's non-passive touchmove and touchend listeners, or drop them. */
+  /** Hold the terminal's non-passive touchmove listener, or drop it. */
   | { readonly type: "cancelling"; readonly on: boolean }
   /** Want the next animation frame, or no more frames. */
   | { readonly type: "frames"; readonly on: boolean };
@@ -157,6 +157,8 @@ interface Contact {
   readonly anchor: WheelAnchor | null;
   /** Its end and its compatibility mouse events must not click: it stopped a fling or outlived a session. */
   readonly suppress: boolean;
+  /** Suppressed for being down at a session switch. */
+  readonly outlived: boolean;
 }
 
 interface Sample {
@@ -360,7 +362,7 @@ function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
   d.generation++;
   if (kind === "disarm") {
     for (const c of [...d.contacts.values()]) {
-      suppress(d, c);
+      suppress(d, c, true);
     }
   } else if (kind === "hidden") {
     d.contacts = new Map();
@@ -371,11 +373,11 @@ function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
   d.phase = d.contacts.size === 0 ? IDLE : RELEASED;
 }
 
-function suppress(d: Draft, c: Contact): void {
+function suppress(d: Draft, c: Contact, outlived: boolean): void {
   if (c.suppress) {
     return;
   }
-  d.contacts.set(c.id, { ...c, suppress: true });
+  d.contacts.set(c.id, { ...c, suppress: true, outlived });
   d.guards = [...d.guards, { id: c.id, x: c.x, y: c.y, until: Infinity, stage: "none" }];
 }
 
@@ -385,14 +387,14 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
   for (const p of e.changed) {
     const stale = d.contacts.get(p.id);
     if (stale !== undefined) {
-      onEnd(d, [stale], false, false, e, []);
+      lostLift(d, stale, e);
     }
   }
   const live = new Map(e.active.map((p) => [p.id, p]));
   for (const c of [...d.contacts.values()]) {
     const p = live.get(c.id);
     if (p === undefined) {
-      onEnd(d, [c], false, false, e, []);
+      lostLift(d, c, e);
     } else {
       d.contacts.set(c.id, { ...c, x: p.x, y: p.y });
     }
@@ -407,6 +409,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
       y: p.y,
       anchor: p.anchor,
       suppress: false,
+      outlived: false,
     });
   }
   switch (d.phase.kind) {
@@ -434,7 +437,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
         for (const p of e.changed) {
           const c = d.contacts.get(p.id);
           if (c !== undefined) {
-            suppress(d, c);
+            suppress(d, c, false);
           }
         }
         admit(d, e.t, e.rowPx);
@@ -443,6 +446,16 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
     case "released":
       break;
   }
+}
+
+// A contact missing from a later event lifted unheard. One a session switch
+// suppressed lifted before it, since its path is listened to from the switch on,
+// so it was no touch on the old session and leaves no guard behind.
+function lostLift(d: Draft, c: Contact, clock: Clock): void {
+  if (c.outlived) {
+    d.guards = d.guards.filter((g) => g.id !== c.id);
+  }
+  onEnd(d, [c], false, false, clock, []);
 }
 
 function admit(d: Draft, t: number, rowPx: number | null): void {
@@ -466,7 +479,7 @@ function onMove(d: Draft, e: Extract<GestureEvent, { type: "move" }>): void {
   for (const c of [...d.contacts.values()]) {
     const p = seen.get(c.id);
     if (p === undefined) {
-      onEnd(d, [c], false, false, e, []);
+      lostLift(d, c, e);
     } else {
       d.contacts.set(c.id, { ...c, x: p.x, y: p.y });
     }
@@ -517,9 +530,13 @@ function movePendingOne(d: Draft, p: PendingPhase, clock: Clock): void {
   const dx = c.x - base.x;
   const dy = c.y - base.y;
   // Uncancelled moves inside the slop keep a jittery tap's click; the distance
-  // is radial, as the platform's own scroll start is.
+  // is radial, as the platform's own scroll start is. A fling's catch is held,
+  // not pressed: its resting moves are cancelled, so no long press of it opens
+  // the host's menu.
   if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) {
-    if (clock.t - p.t0 >= LONG_PRESS_MS) {
+    if (c.suppress) {
+      d.fx.push({ type: "prevent" });
+    } else if (clock.t - p.t0 >= LONG_PRESS_MS) {
       d.phase = RELEASED;
     }
     return;

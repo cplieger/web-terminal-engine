@@ -200,6 +200,7 @@ type Variant =
   | "start"
   | "move"
   | "move uncancelable"
+  | "rest"
   | "end"
   | "end uncancelable"
   | "cancel"
@@ -239,6 +240,12 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
       f.t + 16,
       contactsOf(f.state).map((p) => ({ ...p, y: p.y - 20 })),
       false,
+    ),
+  // Every contact 2 px down, inside the slop, 500 ms on: a held finger's jitter.
+  rest: (f) =>
+    move(
+      f.t + 500,
+      contactsOf(f.state).map((p) => ({ ...p, y: p.y + 2 })),
     ),
   end: (f) => end(f.t + 16, contactsOf(f.state)),
   "end uncancelable": (f) => end(f.t + 16, contactsOf(f.state), [], false),
@@ -285,7 +292,14 @@ function describeEffect(e: GestureEffect): string {
 type Rows = Partial<Record<Variant, string>> & { readonly quiet: readonly Variant[] };
 
 const allMouse = Object.keys(mouseVariants) as MouseVariant[];
-const noTouches: Variant[] = ["move", "move uncancelable", "end", "end uncancelable", "cancel"];
+const noTouches: Variant[] = [
+  "move",
+  "move uncancelable",
+  "rest",
+  "end",
+  "end uncancelable",
+  "cancel",
+];
 const steady: Variant[] = [
   "tracking cells",
   "known true",
@@ -321,6 +335,8 @@ const table: Record<FixtureName, Rows> = {
     start: "pending: listen 4",
     move: "wheel-drag: prevent, wheel 65x1",
     "move uncancelable": "released: unlisten 1",
+    // Held past the long-press time: no longer a swipe.
+    rest: "released: unlisten 1",
     end: "idle: unlisten 1",
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
@@ -343,12 +359,13 @@ const table: Record<FixtureName, Rows> = {
     "known false": "released: unlisten 1, unlisten 2, cancelling false",
     disarm: "released:",
     hidden: "idle: unlisten 1, unlisten 2",
-    quiet: [...steady, ...allMouse],
+    quiet: ["rest", ...steady, ...allMouse],
   },
   "wheel-drag": {
     start: "released: unlisten 1",
     move: "wheel-drag: prevent, wheel 65x1",
     "move uncancelable": "released: unlisten 1",
+    rest: "wheel-drag: prevent",
     end: "fling: unlisten 1, frames true",
     "end uncancelable": "fling: unlisten 1, frames true",
     cancel: "idle: unlisten 1",
@@ -363,6 +380,7 @@ const table: Record<FixtureName, Rows> = {
     start: "released: unlisten 1, unlisten 2",
     move: "history-pan: prevent, history 20",
     "move uncancelable": "released: unlisten 1, unlisten 2",
+    rest: "history-pan: prevent, history -2",
     end: "fling: unlisten 1, unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 1, unlisten 2, frames true",
     cancel: "idle: unlisten 1, unlisten 2",
@@ -377,6 +395,7 @@ const table: Record<FixtureName, Rows> = {
     start: "released: unlisten 2",
     move: "released: unlisten 2",
     "move uncancelable": "released: unlisten 2",
+    rest: "history-pan: prevent",
     end: "fling: unlisten 2, frames true",
     "end uncancelable": "fling: unlisten 2, frames true",
     cancel: "idle: unlisten 2",
@@ -430,6 +449,8 @@ const table: Record<FixtureName, Rows> = {
     start: "pending: listen 4",
     move: "wheel-drag: prevent, wheel 65x1",
     "move uncancelable": "released:",
+    // A fling's catch held still stays the terminal's, so no long press of it reaches the host.
+    rest: "pending: prevent",
     end: "idle: prevent, unlisten 3",
     "end uncancelable": "idle: unlisten 3",
     cancel: "idle: unlisten 3",
@@ -451,7 +472,15 @@ const table: Record<FixtureName, Rows> = {
     "known false": "released: cancelling false",
     disarm: "released: listen 1",
     hidden: "idle:",
-    quiet: ["start", "move", "move uncancelable", "tracking pixels", ...steady, ...allMouse],
+    quiet: [
+      "start",
+      "move",
+      "move uncancelable",
+      "rest",
+      "tracking pixels",
+      ...steady,
+      ...allMouse,
+    ],
   },
   disarmed: {
     end: "idle: prevent, unlisten 1",
@@ -462,6 +491,7 @@ const table: Record<FixtureName, Rows> = {
       "start",
       "move",
       "move uncancelable",
+      "rest",
       "tracking off",
       "tracking pixels",
       "known false",

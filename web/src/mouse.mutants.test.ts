@@ -25,10 +25,11 @@ const ATTACHED = [
   "pointerup",
   "click",
   "touchstart",
+  "touchend",
   "touchcancel",
 ] as const;
-/** The cancelling touch listeners, attached only while the program tracks the mouse. */
-const TRACKING_ONLY = ["touchmove", "touchend"] as const;
+/** The cancelling touch listener, attached only while the program tracks the mouse. */
+const TRACKING_ONLY = ["touchmove"] as const;
 
 // The listeners added in the capture phase are removed with it.
 function captured(type: string): [] | [{ capture: true }] {

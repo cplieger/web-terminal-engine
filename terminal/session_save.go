@@ -172,10 +172,11 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
 }
 
 // awaitSaved blocks until a save covering gen returned nil, ctx expires or
-// saveAckBound passes.
-func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) {
+// saveAckBound passes, and reports whether such a save returned nil. With no
+// saver there is nothing to save, so it reports true.
+func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 	if s == nil {
-		return
+		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, saveAckBound)
 	defer cancel()
@@ -184,12 +185,12 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) {
 		saved, ch := s.saved, s.savedCh
 		s.mu.Unlock()
 		if saved >= gen {
-			return
+			return true
 		}
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return
+			return false
 		}
 	}
 }

@@ -64,6 +64,7 @@ Every refusal the engine writes on the session routes is the JSON error envelope
 | `400` | `session_layout_invalid` | The layout breaks a consistency rule; the message names it. |
 | `503` | `session_restoring` | `RestoreSessionSet` is running. It comes with `Retry-After: 1`. |
 | `503` | `session_shutting_down` | The manager has shut down. |
+| `503` | `session_close_unsaved` | `DELETE /api/sessions/{id}` closed the session, but no save of the set without it succeeded within five seconds, as [Restoring sessions](session-restore.md#saving-the-set) describes. Unlike the other refusals it follows a change. |
 | `503` | `session_events_full` | The status stream is at its subscriber cap. |
 | `500` | `session_events_unsupported` | A middleware in front of the status stream cannot flush. |
 

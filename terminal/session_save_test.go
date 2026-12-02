@@ -359,6 +359,48 @@ func TestSessionSetSave_deleteAnswersOnceSaved(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_deleteUnsaved: while every save fails, DELETE closes the
+// session but answers 503 session_close_unsaved after saveAckBound; once the
+// store works again a DELETE answers 204.
+func TestSessionSetSave_deleteUnsaved(t *testing.T) {
+	old := saveAckBound
+	saveAckBound = 300 * time.Millisecond
+	t.Cleanup(func() { saveAckBound = old })
+	setSaveRetry(t, 50*time.Millisecond)
+	l := newSaveLog()
+	m := savingManager(t, l)
+	a := reportedSession(t, m, "alias-a", "a")
+	b := reportedSession(t, m, "alias-b", "b")
+	l.awaitSaved(t, "holding a and b", func(s SessionSet) bool {
+		return holdsArgv(s, "alias-a", "a") && holdsArgv(s, "alias-b", "b")
+	})
+	del := func(id SessionID) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+		req.SetPathValue("id", string(id))
+		rec := httptest.NewRecorder()
+		m.handleDelete(rec, req)
+		return rec
+	}
+	l.fail.Store(true)
+	rec := del(a)
+	var body struct{ Code string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusServiceUnavailable || body.Code != string(codeSessionCloseUnsaved) {
+		t.Fatalf("DELETE with a failing store = %d %q, want 503 %q", rec.Code, body.Code, codeSessionCloseUnsaved)
+	}
+	if slices.ContainsFunc(m.List(), func(i SessionInfo) bool { return i.ID == a }) {
+		t.Fatal("the unsaved DELETE left the session live")
+	}
+	l.fail.Store(false)
+	if rec := del(b); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE once the store works = %d, want 204", rec.Code)
+	}
+	set, _ := l.last()
+	if _, ok := recordOf(set, "alias-a"); ok {
+		t.Fatalf("the retried save still holds the first deleted tab: %+v", set.Sessions)
+	}
+}
+
 // TestSessionSetSave_duringRestore: a save while RestoreSessionSet runs, and
 // after it stopped early, keeps every entry it has not reached at its stored
 // position, record included, under the stored layout.

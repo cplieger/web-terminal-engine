@@ -2,7 +2,8 @@
 // gesture machine's safety rules, each checked at every step, and against
 // its one liveness rule: a swipe under tracking is always taken. The expected
 // side of each rule comes from the input history and the effects already
-// emitted, never from the machine's state.
+// emitted, never from the machine's state: which touch stopped a fling comes
+// from a flick the history knows took, never from the frames the machine asked for.
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
@@ -23,6 +24,8 @@ type Command =
       readonly node: number;
       readonly x: number;
       readonly y: number;
+      // The start of a flick.
+      readonly flick?: true;
     }
   // One finger moves, or every finger by the same amount.
   | {
@@ -32,7 +35,14 @@ type Command =
       readonly dy: number;
       readonly cancelable: boolean;
     }
-  | { readonly c: "up"; readonly id: number; readonly cancelable: boolean; readonly seen: boolean }
+  | {
+      readonly c: "up";
+      readonly id: number;
+      readonly cancelable: boolean;
+      readonly seen: boolean;
+      // The lift of a flick, which the history knows launches a fling.
+      readonly flick?: true;
+    }
   | { readonly c: "cancel"; readonly id: number }
   | { readonly c: "tracking"; readonly mode: TrackingMode }
   | { readonly c: "known"; readonly known: boolean }
@@ -45,14 +55,16 @@ type Command =
       readonly kind: "down" | "up" | "move" | "click" | "wheel";
       readonly source: "physical" | "touch";
     }
-  // The browser's compatibility press, release and click at a finger's last lift.
-  | { readonly c: "compat"; readonly id: number }
+  // The next of the browser's compatibility press, release and click at a tap's
+  // lift, picked among the lifts still owed them; a release the terminal never
+  // hears is a mouseup stopped before it.
+  | { readonly c: "compat"; readonly pick: number; readonly heard: boolean }
   | { readonly c: "history"; readonly room: number }
   | { readonly c: "wait"; readonly ms: number }
   // A fast one-finger swipe that lifts at speed, and a tap: the generator's way to flings and their stops.
   | { readonly c: "flick"; readonly id: number; readonly dy: number }
-  | { readonly c: "tap"; readonly id: number; readonly cancelable: boolean }
-  // A flick, then a tap that stops it with an uncancelable end, then its compatibility events.
+  | { readonly c: "tap"; readonly id: number; readonly cancelable: boolean; readonly far: boolean }
+  // A flick, then a tap that stops it with an uncancelable end.
   | { readonly c: "stop"; readonly id: number }
   // Every finger still down lifts where the terminal hears nothing.
   | { readonly c: "lift all unseen" };
@@ -110,7 +122,14 @@ const command: fc.Arbitrary<Command> = fc.oneof(
       source: fc.constantFrom("physical", "touch"),
     }),
   },
-  { weight: 3, arbitrary: fc.record({ c: fc.constant("compat" as const), id }) },
+  {
+    weight: 6,
+    arbitrary: fc.record({
+      c: fc.constant("compat" as const),
+      pick: fc.integer({ min: 0, max: 3 }),
+      heard: fc.boolean(),
+    }),
+  },
   {
     weight: 1,
     arbitrary: fc.record({ c: fc.constant("history" as const), room: fc.constantFrom(0, 0.5, 40) }),
@@ -125,7 +144,12 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   },
   {
     weight: 3,
-    arbitrary: fc.record({ c: fc.constant("tap" as const), id, cancelable: fc.boolean() }),
+    arbitrary: fc.record({
+      c: fc.constant("tap" as const),
+      id,
+      cancelable: fc.boolean(),
+      far: fc.boolean(),
+    }),
   },
   { weight: 1, arbitrary: fc.constant({ c: "lift all unseen" as const }) },
   { weight: 2, arbitrary: fc.record({ c: fc.constant("stop" as const), id }) },
@@ -136,27 +160,42 @@ const sequences = fc.record({
   commands: fc.array(command, { maxLength: 60 }),
 });
 
+// Why the history says a touch is the terminal's: it stopped a fling the
+// history knows ran, it was down at a disarm, or a reset (a mode change, a
+// disarm, a hidden page) came between its start and its compatibility events.
+type Cause = "stop" | "disarm" | "reset";
+
 interface Finger {
   x: number;
   y: number;
   readonly target: EventTarget | null;
-  // Started while a fling ran, or down when the terminal switched sessions.
-  suppressed: boolean;
+  // Whether it stopped a fling or was down at a disarm; null when the history cannot tell.
+  suppressed: boolean | null;
   // Down when the session or the tracking modes changed.
   tainted: boolean;
+  cause: Cause | "unknown" | null;
+  // Started a flick with no other finger down or lifted unheard, so its lift launches a fling.
+  readonly flick: boolean;
+  readonly key: number;
 }
 
-// What the input history says about a finger's last lift.
+// Where a touch's compatibility events can land: its last point, from its
+// start until COMPAT_MOUSE_MS after its lift.
+interface Contact {
+  readonly key: number;
+  x: number;
+  y: number;
+  until: number;
+}
+
+// A last finger's lift the browser follows with a press, a release and a click.
 interface Lift {
+  readonly key: number;
   readonly x: number;
   readonly y: number;
   readonly t: number;
-  readonly suppressed: boolean;
-  // How the terminal heard it end: cancelled touchend, uncancelled, or not at all.
-  readonly heard: "prevented" | "uncancelled" | "unseen";
-  // A later tap's seen end, whose own compatibility events come first.
-  overtaken: boolean;
-  compat: boolean;
+  cause: Cause | "unknown" | null;
+  next: "down" | "up" | "click" | "done";
 }
 
 /** One applied step, with the input-history model before it. */
@@ -167,21 +206,31 @@ interface Applied {
   readonly effects: readonly GestureEffect[];
   readonly tracks: boolean;
   readonly tainted: boolean;
+  // The lift whose compatibility event this is, and whether another touch's
+  // events could land at the same point.
   readonly compatOf: Lift | null;
+  readonly crowded: boolean;
   // The model's view of the finger a touchend lifts.
   readonly lifting: Finger | null;
 }
 
+const owner = (c: Lift["cause"]): c is Cause => c === "stop" || c === "disarm" || c === "reset";
+
 const FAR = -5000;
+// Twice the 16 px radius at which the machine matches a mouse event to a touch,
+// so a point it could give to another touch is left out.
+const CROWD_PX = 32;
+// A fling launched at the speed cap runs well past this (FLING_TAU_MS 325 from 8 to 0.05 px/ms).
+const FLING_KNOWN_MS = 1000;
 
 function expand(cmd: Command): Command[] {
   if (cmd.c === "flick") {
     const move = { c: "move", id: cmd.id, dx: 0, dy: cmd.dy, cancelable: true } as const;
     return [
-      { c: "down", id: cmd.id, node: 0, x: 150, y: 150 },
+      { c: "down", id: cmd.id, node: 0, x: 150, y: 150, flick: true },
       move,
       move,
-      { c: "up", id: cmd.id, cancelable: true, seen: true },
+      { c: "up", id: cmd.id, cancelable: true, seen: true, flick: true },
     ];
   }
   if (cmd.c === "stop") {
@@ -190,12 +239,12 @@ function expand(cmd: Command): Command[] {
       { c: "frame" },
       { c: "down", id: cmd.id, node: 1, x: 40, y: 40 },
       { c: "up", id: cmd.id, cancelable: false, seen: true },
-      { c: "compat", id: cmd.id },
     ];
   }
   if (cmd.c === "tap") {
+    const at = cmd.far ? 240 : 40;
     return [
-      { c: "down", id: cmd.id, node: 1, x: 40, y: 40 },
+      { c: "down", id: cmd.id, node: 1, x: at, y: at },
       { c: "up", id: cmd.id, cancelable: cmd.cancelable, seen: true },
     ];
   }
@@ -216,10 +265,15 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
   });
   let state = step(createGestureState({ history }), context()).state;
   const fingers = new Map<number, Finger>();
-  const lifts = new Map<number, Lift>();
-  // Frames requested and no lift unheard since: a fling is running.
-  let framesOn = false;
+  const contacts: Contact[] = [];
+  const owed: Lift[] = [];
+  // A fling the history knows runs since `flingAt`, knows does not run, or cannot tell.
+  let fling: "running" | "none" | "unknown" = "none";
+  let flingAt = 0;
+  // Whether any finger moved since the group's first finger went down.
+  let groupMoved = false;
   let unseen = false;
+  let keys = 0;
   let t = 0;
   const clock = () => ({ t, now: t, batch: true });
   const key = () => (known ? mode : "off");
@@ -230,6 +284,14 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
     lifting: Finger | null = null,
   ): Generator<Applied> {
     const tainted = [...fingers.values()].some((f) => f.tainted);
+    const crowded =
+      compatOf !== null &&
+      contacts.some(
+        (c) =>
+          c.key !== compatOf.key &&
+          t <= c.until &&
+          Math.hypot(c.x - compatOf.x, c.y - compatOf.y) <= CROWD_PX,
+      );
     const r = step(state, event);
     yield {
       before: state,
@@ -239,22 +301,27 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       tracks: key() !== "off",
       tainted,
       compatOf,
+      crowded,
       lifting,
     };
     state = r.state;
-    for (const e of r.effects) {
-      if (e.type === "frames") {
-        framesOn = e.on;
-      }
+  };
+  // A reset ends any fling and makes every touch so far the terminal's.
+  const resetAll = (cause: "disarm" | "reset") => {
+    fling = "none";
+    for (const f of fingers.values()) {
+      f.tainted = true;
+      f.cause = owner(f.cause) ? f.cause : cause;
+    }
+    for (const l of owed) {
+      l.cause = owner(l.cause) ? l.cause : cause;
     }
   };
   const rekey = (update: () => void) => {
     const before = `${mode}:${String(known)}`;
     update();
     if (`${mode}:${String(known)}` !== before) {
-      for (const f of fingers.values()) {
-        f.tainted = true;
-      }
+      resetAll("reset");
     }
   };
   for (const cmd of commands.flatMap(expand)) {
@@ -265,9 +332,32 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
           break;
         }
         const target = nodes[cmd.node] ?? null;
-        const stops = framesOn && fingers.size === 0 && !unseen;
+        const alone = fingers.size === 0 && !unseen;
+        // A fling runs only while no finger is known down, and a new touch stops it.
+        const stops = !alone
+          ? false
+          : fling === "running" && t - flingAt <= FLING_KNOWN_MS
+            ? true
+            : fling === "none"
+              ? false
+              : null;
+        if (fingers.size === 0) {
+          groupMoved = false;
+        }
+        fling = "none";
         unseen = false;
-        fingers.set(cmd.id, { x: cmd.x, y: cmd.y, target, suppressed: stops, tainted: false });
+        const k = ++keys;
+        fingers.set(cmd.id, {
+          x: cmd.x,
+          y: cmd.y,
+          target,
+          suppressed: stops,
+          tainted: false,
+          cause: stops === true ? "stop" : stops === null ? "unknown" : null,
+          flick: alone && cmd.flick === true,
+          key: k,
+        });
+        contacts.push({ key: k, x: cmd.x, y: cmd.y, until: Infinity });
         const p = { id: cmd.id, x: cmd.x, y: cmd.y, target };
         yield* apply({
           type: "start",
@@ -288,6 +378,8 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
           if (f !== undefined) {
             f.x += cmd.dx;
             f.y += cmd.dy;
+            groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
+            follow(f);
           }
         }
         yield* apply({ type: "move", ...clock(), cancelable: cmd.cancelable, points: points() });
@@ -301,24 +393,34 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         }
         fingers.delete(cmd.id);
         const seen = cmd.c === "cancel" || cmd.seen;
-        const ends = cmd.c === "up" && cmd.seen;
-        if (ends) {
-          for (const l of lifts.values()) {
-            l.overtaken = true;
-          }
+        // The terminal cancels only a cancelable end of a touch that is its own; a
+        // cancelled end or a touchcancel fires no compatibility events.
+        const prevented =
+          cmd.c === "cancel" || (cmd.seen && cmd.cancelable && f.suppressed === true);
+        const c = contacts.find((x) => x.key === f.key);
+        if (c !== undefined) {
+          c.until = prevented ? t : t + COMPAT_MOUSE_MS;
         }
-        lifts.set(cmd.id, {
-          x: f.x,
-          y: f.y,
-          t,
-          suppressed: f.suppressed,
-          heard: !ends ? "unseen" : cmd.cancelable ? "prevented" : "uncancelled",
-          overtaken: false,
-          compat: cmd.c === "cancel",
-        });
+        if (!prevented && fingers.size === 0) {
+          owed.push({ key: f.key, x: f.x, y: f.y, t, cause: f.cause, next: "down" });
+        }
         if (!seen) {
           unseen = true;
           break;
+        }
+        if (fingers.size === 0 && cmd.c === "up") {
+          const flick =
+            cmd.flick === true &&
+            f.flick &&
+            f.suppressed === false &&
+            !f.tainted &&
+            key() !== "off";
+          if (flick) {
+            fling = "running";
+            flingAt = t;
+          } else if (groupMoved) {
+            fling = "unknown";
+          }
         }
         yield* apply(
           {
@@ -347,9 +449,9 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         break;
       case "disarm":
         for (const f of fingers.values()) {
-          f.tainted = true;
           f.suppressed = true;
         }
+        resetAll("disarm");
         yield* apply({ type: "disarm" });
         break;
       case "lift all unseen":
@@ -365,21 +467,27 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         for (const k of [...fingers.keys()]) {
           liftUnseen(k);
         }
+        resetAll("reset");
         yield* apply({ type: "hidden", t });
         break;
       case "mouse":
+        if (cmd.source === "physical" && (cmd.kind === "down" || cmd.kind === "wheel")) {
+          fling = "none";
+        }
         yield* apply({ type: "mouse", t, kind: cmd.kind, source: cmd.source, x: FAR, y: FAR });
         break;
       case "compat": {
-        const l = lifts.get(cmd.id);
-        if (l === undefined || l.compat) {
+        const due = owed.filter((l) => l.next !== "done");
+        const l = due[cmd.pick % Math.max(1, due.length)];
+        if (l === undefined || l.next === "done") {
           break;
         }
-        l.compat = true;
-        for (const kind of ["down", "up", "click"] as const) {
-          t += 1;
-          yield* apply({ type: "mouse", t, kind, source: "touch", x: l.x, y: l.y }, l);
+        const kind = l.next;
+        l.next = kind === "down" ? "up" : kind === "up" ? "click" : "done";
+        if (kind === "up" && !cmd.heard) {
+          break;
         }
+        yield* apply({ type: "mouse", t, kind, source: "touch", x: l.x, y: l.y }, l);
         break;
       }
       case "history":
@@ -395,21 +503,27 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
     }
   }
 
-  // A lift the terminal never hears.
+  function follow(f: Finger): void {
+    const c = contacts.find((x) => x.key === f.key);
+    if (c !== undefined) {
+      c.x = f.x;
+      c.y = f.y;
+    }
+  }
+
+  // A lift the terminal never hears, which the browser still follows with compatibility events.
   function liftUnseen(k: number): void {
     const f = fingers.get(k);
     if (f !== undefined) {
       fingers.delete(k);
       unseen = true;
-      lifts.set(k, {
-        x: f.x,
-        y: f.y,
-        t,
-        suppressed: f.suppressed,
-        heard: "unseen",
-        overtaken: false,
-        compat: false,
-      });
+      const c = contacts.find((x) => x.key === f.key);
+      if (c !== undefined) {
+        c.until = t + COMPAT_MOUSE_MS;
+      }
+      if (fingers.size === 0) {
+        owed.push({ key: f.key, x: f.x, y: f.y, t, cause: f.cause, next: "down" });
+      }
     }
   }
 }
@@ -442,39 +556,33 @@ describe("touch gesture machine properties", () => {
     );
   });
 
-  it("lets no click out of a touch that stopped a fling or outlived its session", () => {
-    let checked = 0;
+  it("lets no compatibility event out of a touch that stopped a fling or outlived a reset, and keeps every other touch's", () => {
+    const owners = new Map<Cause, number>();
+    let free = 0;
     fc.assert(
       fc.property(sequences, ({ history, commands }) => {
-        const all = [...deliver(history, commands)];
-        for (const [i, a] of all.entries()) {
+        for (const a of deliver(history, commands)) {
           const l = a.compatOf;
-          if (a.event.type !== "mouse" || a.event.kind !== "down" || l === null) {
+          if (a.event.type !== "mouse" || l === null || a.crowded) {
             continue;
           }
-          // An earlier finger's compatibility events at the same point may have taken the guard.
-          const near = (o: Lift) => o !== l && Math.hypot(o.x - l.x, o.y - l.y) <= 16;
-          const crowded = all.slice(0, i).some((b) => b.compatOf !== null && near(b.compatOf));
-          const due =
-            l.suppressed &&
-            l.heard !== "prevented" &&
-            !l.overtaken &&
-            a.event.t - l.t <= COMPAT_MOUSE_MS &&
-            !crowded;
-          if (!due) {
-            continue;
+          if (owner(l.cause) && a.event.t - l.t <= COMPAT_MOUSE_MS) {
+            owners.set(l.cause, (owners.get(l.cause) ?? 0) + 1);
+            expect(a.effects).toEqual([{ type: "suppress" }]);
+          } else if (l.cause === null) {
+            free++;
+            expect(a.effects).toEqual([]);
           }
-          checked++;
-          const trio = all.slice(i, i + 3).map((b) => b.effects);
-          expect(trio).toEqual([
-            [{ type: "suppress" }],
-            [{ type: "suppress" }],
-            [{ type: "suppress" }],
-          ]);
         }
       }),
     );
-    expect(checked).toBeGreaterThan(0);
+    const seen = [
+      owners.get("stop") ?? 0,
+      owners.get("disarm") ?? 0,
+      owners.get("reset") ?? 0,
+      free,
+    ];
+    expect(seen.map((n) => n > 0)).toEqual([true, true, true, true]);
   });
 
   it("cancels the end of a touch that stopped a fling or outlived its session", () => {
@@ -507,7 +615,7 @@ describe("touch gesture machine properties", () => {
           expect(["released", "idle"]).toContain(a.after.phase.kind);
           expect(wheels(a.effects)).toEqual([]);
           // Only the cancelled end of a suppressed touch is still prevented.
-          if (e.type !== "end" || a.lifting?.suppressed !== true) {
+          if (e.type !== "end" || a.lifting?.suppressed === false) {
             expect(a.effects.filter((x) => x.type === "prevent")).toEqual([]);
           }
         }

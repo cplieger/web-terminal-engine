@@ -828,6 +828,19 @@ describe("a change to what the gesture's reports describe", () => {
     expect(step(s, down).effects).toEqual([{ type: "suppress" }]);
   });
 
+  it("a new tracking mode number between an unheard lift's press and its release swallows the release and click", () => {
+    const pressed = run(tracking(), [start(0, point(C, 50, 50)), down]);
+    const s = run(pressed, [context("1003 sgr known", GEOMETRY)]);
+    const up: GestureEvent = { ...down, t: 21, kind: "up" };
+    const click: GestureEvent = { ...down, t: 22, kind: "click" };
+    const r = step(s, up);
+    const suppressed = (fx: readonly GestureEffect[]) => fx.filter((e) => e.type === "suppress");
+    expect([r.effects, suppressed(step(r.state, click).effects)]).toEqual([
+      [{ type: "suppress" }],
+      [{ type: "suppress" }],
+    ]);
+  });
+
   it("a new grid ends a drag, and the finger still down sends nothing until it lifts", () => {
     const s = run(fixtures["wheel-drag"]().state, [context(MODES, "8x16:40x24")]);
     expect(s.phase.kind).toBe("released");

@@ -943,14 +943,16 @@ function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
   }
   // The newest touch at the point owns the event: compatibility events follow
   // their own touch's end, so an older guard there is one whose events never came.
+  // A heard lift, or a touch the terminal owns, is matched first; a guard still
+  // open is a lift the terminal missed, so it takes what no heard lift claims and
+  // keeps its sequence's stage across a reset.
   const guards = [...d.guards];
-  const i = guards.findLastIndex(
-    (g) =>
-      (!g.open || owned(d, g)) &&
-      e.t <= g.until &&
-      Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
-      (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down"),
-  );
+  const fits = (g: CompatGuard) =>
+    e.t <= g.until &&
+    Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
+    (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down");
+  const heard = guards.findLastIndex((g) => (!g.open || owned(d, g)) && fits(g));
+  const i = heard >= 0 ? heard : guards.findLastIndex(fits);
   const g = guards[i];
   if (g === undefined) {
     return;

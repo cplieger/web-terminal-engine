@@ -116,11 +116,11 @@ function wheelCells(log: string): Set<string> {
   );
 }
 
-// The page records the time of each wheel report the client sends and whether
-// an animation frame sent it, the time each "reports N" count of the
-// program's repaint first appears in the output, the last touchstart's time
-// and target, and how many reports had been sent once that touch's touchend
-// had been dispatched to every listener.
+// The page records the time of each wheel report the client sends, the time
+// each "reports N" count of the program's repaint first appears in the output,
+// the last touchstart's time and target, and how many reports animation frames
+// that began after that touch's touchend sent: no touchend is dispatched inside
+// a frame callback, so none of those is a send of the lift itself.
 async function openTerminal(
   page: Page,
   baseURL: string,
@@ -134,8 +134,8 @@ async function openTerminal(
       paints: {},
       touchStartAt: 0,
       touchTarget: null,
-      sentAtRelease: null,
-      frameSends: [],
+      lifted: false,
+      coastSends: 0,
       cancelledMoves: 0,
     };
     window.__probe = probe;
@@ -156,15 +156,15 @@ async function openTerminal(
             : new Uint8Array();
       return String.fromCharCode(...bytes);
     };
-    let inFrame = false;
+    let coastFrame = false;
     const raf = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (cb) =>
       raf((t) => {
-        inFrame = true;
+        coastFrame = probe.lifted;
         try {
           cb(t);
         } finally {
-          inFrame = false;
+          coastFrame = false;
         }
       });
     const send = WebSocket.prototype.send;
@@ -172,8 +172,8 @@ async function openTerminal(
       const now = performance.now();
       const reports = decode(data).split("\x1b[<6").length - 1;
       for (let k = 0; k < reports; k++) {
-        if (inFrame) {
-          probe.frameSends.push(probe.reports.length);
+        if (coastFrame) {
+          probe.coastSends++;
         }
         probe.reports.push(now);
       }
@@ -191,16 +191,14 @@ async function openTerminal(
       (e) => {
         probe.touchStartAt = performance.now();
         probe.touchTarget = e.target;
-        probe.sentAtRelease = null;
+        probe.lifted = false;
+        probe.coastSends = 0;
         // A repaint can detach the target, and then its touchend reaches it
-        // alone, never the document. The count is read in a task after the
-        // dispatch, so every report the lift itself sent is before it.
+        // alone, never the document.
         e.target?.addEventListener(
           "touchend",
           () => {
-            setTimeout(() => {
-              probe.sentAtRelease = probe.reports.length;
-            }, 0);
+            probe.lifted = true;
           },
           { once: true },
         );
@@ -417,21 +415,11 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
           .toBe(true),
     });
     await expect
-      .poll(() => page.evaluate(() => window.__probe!.sentAtRelease), { timeout: 3000 })
-      .not.toBeNull();
-    const atRelease = (await page.evaluate(() => window.__probe!.sentAtRelease))!;
-    // A coast report: sent from an animation frame after the lift was handled.
-    await expect
-      .poll(
-        () =>
-          page.evaluate((n) => window.__probe!.frameSends.filter((k) => k >= n).length, atRelease),
-        { timeout: 3000 },
-      )
+      .poll(() => page.evaluate(() => window.__probe!.coastSends), { timeout: 3000 })
       .toBeGreaterThan(0);
     const got = await settledLog(log);
     expect(onlyWheelDownAtOneCell(got)).toBe(true);
     const sent = await page.evaluate(() => window.__probe!.reports.length);
-    expect(sent).toBeGreaterThan(atRelease);
     expect(count(got, WHEEL_DOWN)).toBe(sent);
   });
 
@@ -668,8 +656,9 @@ interface Probe {
   paints: Record<string, number>;
   touchStartAt: number;
   touchTarget: EventTarget | null;
-  sentAtRelease: number | null;
-  // The index in `reports` of each report an animation frame sent.
-  frameSends: number[];
+  // The last touch's touchend reached its target.
+  lifted: boolean;
+  // Reports sent by animation frames that began after that touchend.
+  coastSends: number;
   cancelledMoves: number;
 }

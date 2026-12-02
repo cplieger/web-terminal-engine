@@ -232,6 +232,8 @@ var csiIntermediate = map[[2]byte]csiHandler{
 	// row count, so the requested value is tracked only (for the DECRQSS "*|"
 	// report), not applied as a resize.
 	{'*', '|'}: func(s *Screen) { s.linesPerScreen = s.paramVal(0, 0) },
+	// DECPS — play sound
+	{',', '~'}: func(s *Screen) { s.playSound() },
 }
 
 func (s *Screen) dispatchCSI(final byte) {
@@ -286,6 +288,9 @@ func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 		return true
 	case '*':
 		slog.Info("vt: unhandled CSI *", "cmd", string(final))
+		return true
+	case ',':
+		slog.Info("vt: unhandled CSI ,", "cmd", string(final))
 		return true
 	}
 	return false

@@ -79,6 +79,9 @@ type Screen struct {
 	// resumeHeld is an OSC 7577 body ended by ESC, held until the next byte
 	// shows whether the ESC began ST; nil when none is held.
 	resumeHeld *string
+	// sound holds the DECPS notes queued for the consumer, at most
+	// maxQueuedNotes; drained via TakeSound.
+	sound      []SoundNote
 	titleStack []titleEntry
 	// mainKbd/altKbd hold the kitty keyboard-protocol flags and push/pop stack
 	// for the main and alternate screens respectively (see kitty.go). They are

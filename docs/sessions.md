@@ -181,6 +181,8 @@ Each status event also carries:
 
 Both numbers never fall for one session, and both are absent until the first sweep numbers something. The session list carries them too.
 
+The TypeScript client's `connectStatusStream` sets one more field, `receivedAt`, on each event it delivers. It is the `timeStamp` of the browser's `MessageEvent` that carried the event, on the page's `performance.now()` timeline. The server never sends it, and the client replaces any value the wire carries. The browser creates that `MessageEvent` when the data arrives and only then queues its dispatch, so a page can order a status against its own input events by comparing `timeStamp` values even when the callback runs late.
+
 ### Seen state
 
 `PUT /api/sessions/{id}/seen` with `{"seq": N}` raises the session's `seenSeq` to N, capped at its current `statusSeq`. An ack older than the stored value changes nothing, so a lagging window or device can never hide a newer status. An N above `statusSeq` is accepted and capped, so a 204 confirms the floor reached N only for an N the client received. The route answers 204, including for a no-op, 404 for an unknown session and 400 for a body without an unsigned integer `seq`. The next sweep pushes the new `seenSeq` to every subscriber, so a status read on one device stops counting as unread on all the others. Seen state lives in memory only: a restored session is a new process with a new id and starts with nothing to have seen.

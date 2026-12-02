@@ -31,9 +31,9 @@ class FakeEventSource implements EventSourceLike {
   }
 
   // emit dispatches a MessageEvent-shaped payload to every listener for `type`.
-  emit(type: string, data?: string): void {
+  emit(type: string, data?: string, timeStamp = 0): void {
     for (const l of this.listeners.get(type) ?? []) {
-      l({ data } as MessageEvent);
+      l({ data, timeStamp } as MessageEvent);
     }
   }
 
@@ -72,7 +72,7 @@ describe("connectStatusStream", () => {
     fake.emit("message", JSON.stringify(sample));
 
     expect(onStatus).toHaveBeenCalledTimes(1);
-    expect(onStatus).toHaveBeenCalledWith(sample);
+    expect(onStatus).toHaveBeenCalledWith({ ...sample, receivedAt: 0 });
   });
 
   it("passes the factory the requested path", () => {
@@ -89,7 +89,7 @@ describe("connectStatusStream", () => {
 
     fake.emit("message", JSON.stringify(sample));
     expect(onStatus).toHaveBeenCalledTimes(1);
-    expect(onStatus).toHaveBeenCalledWith(sample);
+    expect(onStatus).toHaveBeenCalledWith({ ...sample, receivedAt: 0 });
   });
 
   it("fires onOpen on every open event (connect and each reconnect)", () => {
@@ -205,7 +205,7 @@ describe("connectStatusStream", () => {
         fake.emit("message", JSON.stringify(ev));
 
         expect(onStatus).toHaveBeenCalledTimes(1);
-        expect(onStatus).toHaveBeenCalledWith(ev);
+        expect(onStatus).toHaveBeenCalledWith({ ...ev, receivedAt: 0 });
         const got = onStatus.mock.calls[0]![0] as SessionStatus;
         expect(got.status).toBe(tc.status);
         expect(got.progressValue).toBe(tc.progressValue);
@@ -248,6 +248,19 @@ describe("connectStatusStream", () => {
       ]);
       expect(got.soundSeq).toBe(4);
       expect(got.status).toBe("idle");
+    });
+
+    it("stamps each status with its MessageEvent's timeStamp, never the wire's", () => {
+      const onStatus = vi.fn();
+      const { fake } = mountFake({ onStatus });
+
+      fake.emit("message", JSON.stringify({ ...sample, receivedAt: 1 }), 1234.5);
+      fake.emit("message", JSON.stringify(sample), 2000);
+
+      expect(onStatus.mock.calls.map((c) => (c[0] as SessionStatus).receivedAt)).toEqual([
+        1234.5, 2000,
+      ]);
+      expect(onStatus.mock.calls[1]![0]).toStrictEqual({ ...sample, receivedAt: 2000 });
     });
 
     it("forwards an UNKNOWN status from a newer server without throwing", () => {

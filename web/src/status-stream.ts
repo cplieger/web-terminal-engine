@@ -138,6 +138,11 @@ export interface SessionStatus extends SessionInfo {
   /** numbers each event carrying `sound` (rising per session), so a consumer
    *  can drop a doubled delivery. */
   readonly soundSeq?: number;
+  /** set by `connectStatusStream`, never read from the wire: the `timeStamp` of
+   *  the MessageEvent that carried this status, fixed when the data arrived,
+   *  before its dispatch was queued (https://html.spec.whatwg.org/multipage/server-sent-events.html#dispatchMessage,
+   *  https://dom.spec.whatwg.org/#inner-event-creation-steps). */
+  readonly receivedAt?: number;
 }
 
 /** SessionSoundNote is one DECPS note in the sequence's own units. */
@@ -153,7 +158,7 @@ export interface SessionSoundNote {
 /** StatusStreamCallbacks are the consumer's hooks. Declared as function-typed
  *  properties (not method shorthand) so destructuring them is safe. */
 export interface StatusStreamCallbacks {
-  /** Called for each status event. */
+  /** Called for each status event, with `receivedAt` set. */
   onStatus: (status: SessionStatus) => void;
   /** Called on every (re)open, including auto-reconnects, so the consumer can
    *  resync after a gap (the stream only carries future changes). */
@@ -235,7 +240,7 @@ export function connectStatusStream(
         console.warn("vterm: dropped malformed status-stream frame");
         return; // skip a malformed frame, keep the stream
       }
-      cb.onStatus(status);
+      cb.onStatus({ ...status, receivedAt: event.timeStamp });
     });
     es.addEventListener("error", () => {
       if (onError) {

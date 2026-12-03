@@ -7,8 +7,30 @@
 // the server derives and lives in `connection.setClientFocus`.
 
 import type { ModeState } from "./modes.js";
+import {
+  COMPAT_MOUSE_MS,
+  createGestureState,
+  ownsTouch,
+  step,
+  type GestureEffect,
+  type GestureEvent,
+  type GestureState,
+  type StartPoint,
+  type TouchPoint,
+  type TrackingMode,
+  type WheelAnchor,
+  type WheelRun,
+} from "./touch-gesture.js";
+import { createContactPaths, isNode } from "./touch-path.js";
 
 const ESC = "\x1b";
+
+// The server's cap on one ephemeral payload (terminal maxEphemeralInputBytes).
+const MAX_REPORT_BATCH_BYTES = 64;
+// A touch scroll's payload leaves within this long of the allowance charging
+// it, or goes back to be charged again: the server's bucket sees at most
+// 0.25 payloads a millisecond times this beyond the touch allowance.
+const STALE_CHARGE_MS = 8;
 
 /** Encode a mouse button code for SGR protocol. */
 function buttonCode(
@@ -68,6 +90,13 @@ export interface MouseInputHandler {
    * `connection.sendEphemeral`).
    */
   sendReport: (data: string) => boolean;
+  /**
+   * Sends a run of one or more identical wheel reports, at most 64 bytes, as
+   * one payload, under `sendReport`'s contract. A touch scroll generates
+   * these, so they must never become typed input: wire it to
+   * `connection.sendEphemeralOnly`. Omitted, a one-finger swipe is the browser's.
+   */
+  sendReportBatch?: (data: string) => boolean;
   /** Returns the current cell pixel size for hit-testing pointer coordinates. */
   cellSize: () => { width: number; height: number };
   /** Returns the terminal DOM element to attach mouse listeners to. */
@@ -88,6 +117,12 @@ export interface MouseInputHandler {
    * shifts every reported row rather than loosening a bound.
    */
   gridSize?: () => { cols: number; rows: number };
+  /**
+   * A number that changes whenever the grid or cell size this element shows
+   * changes (the engine renderer's `layoutRevision`), so a change and its
+   * reversal between two reads still ends a touch scroll built on the first.
+   */
+  layoutRevision?: () => number;
 }
 
 // DOM MouseEvent.button index -> its bit in MouseEvent.buttons. Middle and right
@@ -97,7 +132,21 @@ const BUTTONS_BIT = [1, 4, 2, 8, 16] as const;
 
 /** `MouseInputHandler` plus the mode state the listeners gate on. */
 export interface MouseControllerOptions extends MouseInputHandler {
-  modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown">;
+  /**
+   * The mode readers the listeners gate on. Touch input needs `subscribe`,
+   * which the controller follows to hold its cancelling touchmove listener only
+   * while tracking is on; without it the controller handles mouse and wheel only.
+   */
+  modes: Pick<ModeState, "getMouseMode" | "isMouseSGR" | "isMousePixels" | "isKnown"> &
+    Partial<Pick<ModeState, "subscribe">>;
+  /**
+   * Moves the history by `deltaPx` as the user's own scroll (positive shows
+   * later lines) and returns the pixels it can still move that way. Supplying
+   * it makes a two-finger vertical drag under tracking, and its fling, scroll
+   * the history; a step that leaves no room arms or ends no fling. Omitting it
+   * leaves that gesture to the browser.
+   */
+  scrollHistory?: (deltaPx: number) => number;
 }
 
 /** Pointer and wheel forwarding for one terminal element. */
@@ -108,22 +157,64 @@ export interface MouseController {
    * last reading says is now up, so a drag is not left pressed across a reconnect.
    */
   resyncGesture(): void;
-  /** Forgets the held gesture without reporting anything, for a consumer pointing this terminal at another session. */
+  /**
+   * Forgets the held gesture and ends a touch swipe or fling without reporting
+   * anything, for a consumer pointing this terminal at another session. A
+   * finger still down moves nothing until it lifts, and is no click.
+   */
   disarmGesture(): void;
-  /** Detaches the four listeners, cancels the pending motion frame and forgets the gesture. Idempotent. */
+  /**
+   * Whether the latest touch on the element was the terminal's: a swipe it
+   * reported or scrolled, or a tap that stopped its fling. Holds from that touch
+   * until a touch starts with no other finger of the terminal down, so a host's
+   * tap-to-focus can read it at `pointerup` or `click`. Optional, so a
+   * controller written to the earlier three-method shape still type-checks;
+   * `createMouseController`'s controller always has it.
+   */
+  touchClaimed?(): boolean;
+  /**
+   * Whether the touch behind `e` is the terminal's, so a host acts on none of
+   * it: it stopped a fling, or was down or awaiting its compatibility mouse
+   * events when the terminal switched session or modes. A touch event answers
+   * for its changed touches; a pointer or mouse event for the newest touch at
+   * its point. Read it at `pointerup`, `touchend` or `click`, before focusing,
+   * clearing a selection or opening a menu.
+   */
+  touchOwned?(e: Event): boolean;
+  /**
+   * Ends a touch swipe or fling and drops a queued hover; a tap already lifted
+   * stays the program's. The host calls it whenever focus moves to another
+   * control in the same window, from the terminal or not (a capture `focusin`
+   * on the document); where focus already rests is no signal, because a swipe
+   * moves no focus. `setClientFocus` does not call it. Optional, like
+   * `touchOwned`.
+   */
+  interruptGesture?(): void;
+  /**
+   * Detaches every listener, cancels every frame, ends a touch gesture and
+   * forgets the held one. Idempotent. A touch's compatibility mouse events
+   * still due are stopped wherever they land, for at most `COMPAT_MOUSE_MS`.
+   */
   dispose(): void;
 }
 
 /**
- * Creates a mouse controller over `opts.termElement()`. The listeners gate on
- * the active mouse mode and SGR 1006 encoding, so they are inert until the
- * application enables tracking. Throws, holding nothing, when a listener cannot
- * be attached.
+ * Creates a mouse controller over `opts.termElement()`, inert until the
+ * application enables tracking with SGR 1006 encoding. Under tracking a
+ * one-finger vertical swipe and its fling send one wheel report per rendered
+ * row at the start cell, and a two-finger drag scrolls the history through
+ * `scrollHistory`; taps and other gestures stay the browser's. Throws,
+ * holding nothing, when a listener cannot be attached.
  */
-export function createMouseController(opts: MouseControllerOptions): MouseController {
+export function createMouseController(opts: MouseControllerOptions): MouseController & {
+  touchClaimed(): boolean;
+  touchOwned(e: Event): boolean;
+  interruptGesture(): void;
+} {
   // Invariant: `modes` and `handler` are read by member call at each call site, never as captured methods.
   const modes = opts.modes;
   let handler: MouseInputHandler | null = opts;
+  let scrollHistory = opts.scrollHistory ?? null;
   // True while a Shift-initiated press is in flight. Shift+click/drag is the
   // xterm convention for "bypass application mouse tracking": the gesture is
   // reserved for the browser's native text selection instead of being reported
@@ -131,13 +222,15 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // so the move/up of a bypassed drag stay bypassed even if Shift is lifted
   // mid-drag.
   let shiftBypass = false;
-  // Last motion report sent, for same-cell dedup: a drag within one cell fires
-  // many DOM mousemove events that would all encode to the identical SGR
-  // sequence and flood the PTY (xterm.js applies the same suppression). Cleared
-  // on press/release so the first motion of a new gesture always reports.
+  // Last motion report delivered, keyed by the modes it was built under, for
+  // same-cell dedup: a drag within one cell fires many DOM mousemove events that
+  // would all encode to the identical SGR sequence and flood the PTY (xterm.js
+  // applies the same suppression). Cleared on press/release so the first motion
+  // of a new gesture always reports.
   let lastMotion = "";
   // The element the listeners are attached to, so dispose detaches the exact set.
   let attachedEl: HTMLElement | null = null;
+  let unsubscribeModes: (() => void) | null = null;
   // One warning per wiring, not per event: a non-positive cell size makes every
   // report vanish, which is indistinguishable from mouse-tracking being off, and
   // that silence is why a consumer wiring cellSize to a guess went unnoticed.
@@ -154,10 +247,51 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // The freshest `buttons` bitmask any mouse event gave this element, which is the
   // only reading of present button state the DOM offers outside an event.
   let lastButtons = 0;
-  // The motion report waiting for the next animation frame, and the frame handle
-  // that will flush it. Motion coalesces to one report per frame, latest wins.
-  let pendingMotion: string | null = null;
+  // The motion report waiting for the next animation frame, keyed like
+  // `lastMotion`, and the frame handle that will flush it. Motion coalesces to
+  // one report per frame, latest wins.
+  let pendingMotion: { readonly key: string; readonly seq: string } | null = null;
   let motionFrame: number | null = null;
+  // The touch gesture (touch-gesture.ts). Only `dispatch` writes it.
+  let gesture: GestureState = createGestureState({ history: scrollHistory !== null });
+  let gestureFrame: number | null = null;
+  let disposed = false;
+  // Touch input needs the modes to be followed (MouseControllerOptions.modes).
+  const touch = modes.subscribe !== undefined;
+  // The element's latest mouse or pen pointer event, until a mouse event matches
+  // it or a touch event shows it came from a touch. Where the browser has no
+  // `sourceCapabilities` (Safari, Firefox:
+  // https://developer.mozilla.org/docs/Web/API/UIEvent/sourceCapabilities), a
+  // physical mouse event follows its own pointer event at its own point
+  // (https://w3c.github.io/pointerevents/#compatibility-mapping-with-mouse-events).
+  // Safari delivers a pen as touch events too, which follow its pointer events
+  // (https://developer.mozilla.org/docs/Web/API/Touch/touchType); Firefox does not.
+  let physicalPointer: { readonly x: number; readonly y: number } | null = null;
+  let lastUpFromTouch = false;
+  // The epoch each press or release the capture listener let through was
+  // classified under; the element's own listener reports it only under that epoch.
+  const heardAt = new WeakMap<Event, number>();
+  // Every press, release and click the gesture was shown, once each: the
+  // document and the element both capture, for an element outside a document.
+  const classified = new WeakSet<Event>();
+  // Touch pointers whose up or cancel arrived: their capture's loss is the normal end.
+  const endedPointers = new Set<number>();
+  // What every report is built for: the modes and the grid, read again before
+  // each event and each payload. `epoch` is bumped by every change of them and
+  // every reset (session switch, hidden page, lost focus); a write made after a
+  // host callback returns holds only under the epoch it started in.
+  let contextModes = "";
+  let contextGeometry = "";
+  let epoch = 0;
+  const termEl = opts.termElement();
+  const doc = termEl.ownerDocument;
+  const win = doc.defaultView;
+  // An event's timeStamp counts from its own document's time origin, and a
+  // frame's from this realm's (https://dom.spec.whatwg.org/#dom-event-timestamp):
+  // a terminal in an iframe needs its events moved onto the frames' clock.
+  const skew =
+    (doc.defaultView?.performance.timeOrigin ?? performance.timeOrigin) - performance.timeOrigin;
+  const contactPaths = createContactPaths(onPathTouch, { passive: false });
 
   // The one predicate every read and every write of `pressed` is gated on: the
   // application is asking for SGR-encoded reports right now. A record written
@@ -206,14 +340,60 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     return handler !== null && modes.isKnown() && handler.sendReport(seq);
   }
 
+  // What a motion report's bytes depend on: a change of mode or encoding
+  // since it was queued leaves it describing motion the program no longer
+  // asks for, or in the wrong coordinates.
+  function motionKey(): string {
+    return `${String(modes.getMouseMode())}:${String(modes.isMouseSGR())}:${String(modes.isMousePixels())}:`;
+  }
+
   function flushMotion(): void {
     motionFrame = null;
-    const seq = pendingMotion;
+    syncContext();
+    const p = pendingMotion;
     pendingMotion = null;
-    if (seq === null || !handler) {
+    const at = epoch;
+    if (p !== null && p.key === motionKey() && send(p.seq) && epoch === at) {
+      lastMotion = p.key + p.seq;
+    }
+  }
+
+  // Forgets every report queued or remembered for the context it was built in.
+  function invalidate(): void {
+    epoch++;
+    cancelPendingMotion();
+    lastMotion = "";
+  }
+
+  function geometryKey(): string {
+    const h = handler;
+    if (h === null) {
+      return "";
+    }
+    const cell = h.cellSize();
+    const grid = h.gridSize?.();
+    const g = grid === undefined ? "" : `${String(grid.cols)}x${String(grid.rows)}`;
+    return `${String(cell.width)}x${String(cell.height)}:${g}:${String(h.layoutRevision?.() ?? "")}`;
+  }
+
+  // Compares the context with the one the last report was built for, and on
+  // any change invalidates and tells the gesture before anything else runs.
+  function syncContext(): void {
+    const now = `${motionKey()}${String(modes.isKnown())}`;
+    const geometry = geometryKey();
+    if (now === contextModes && geometry === contextGeometry) {
       return;
     }
-    send(seq);
+    contextModes = now;
+    contextGeometry = geometry;
+    invalidate();
+    // A press the program saw ends with its tracking: re-enabled, it is a new program's.
+    if (modes.isKnown() && !trackingActive()) {
+      clearGesture();
+    }
+    if (touch) {
+      dispatch({ type: "context", mode: trackingMode(), modes: now, geometry });
+    }
   }
 
   function detach(): void {
@@ -224,7 +404,37 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     attachedEl.removeEventListener("mouseup", onMouseUp);
     attachedEl.removeEventListener("mousemove", onMouseMove);
     attachedEl.removeEventListener("wheel", onWheel);
+    for (const type of POINTER_EVENTS) {
+      attachedEl.removeEventListener(type, onPointer, CAPTURE);
+    }
+    attachedEl.removeEventListener("lostpointercapture", onLostCapture, CAPTURE);
+    unlistenButtons(doc, onClick, onButtonCapture);
+    unlistenButtons(attachedEl, onClick, onButtonCapture);
+    attachedEl.removeEventListener("touchstart", onTouchStart, CAPTURE);
+    attachedEl.removeEventListener("touchend", onTouchEnd, CAPTURE);
+    attachedEl.removeEventListener("touchcancel", onTouchEnd, CAPTURE);
+    doc.removeEventListener("visibilitychange", onVisibility);
+    doc.removeEventListener("freeze", onLeave);
+    win?.removeEventListener("pagehide", onLeave);
+    win?.removeEventListener("pageshow", onShow);
+    win?.removeEventListener("blur", onInterrupt);
+    if (gesture.cancelling) {
+      setCancelling(false);
+    }
+    unsubscribeModes?.();
+    unsubscribeModes = null;
     attachedEl = null;
+  }
+
+  function onModes(): void {
+    syncContext();
+  }
+
+  function trackingMode(): TrackingMode {
+    if (!trackingActive() || !modes.isKnown()) {
+      return "off";
+    }
+    return modes.isMousePixels() ? "pixels" : "cells";
   }
 
   // Reports PRESENT state (what RFB and Guacamole do implicitly with their next
@@ -244,7 +454,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       }
       const code = buttonCode(domButtonToXterm(button), false, false, false, false);
       if (send(encodeSGR(code, pos.col, pos.row, true))) {
-        pressed.delete(button); // only a DELIVERED release ends the gesture, as in onMouseUp
+        release(button, pos);
       }
     }
   }
@@ -253,8 +463,17 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // and sessions multiplex over one controller, so a release surviving the
   // switch would reach a session that never saw the press.
   function disarmGesture(): void {
-    cancelPendingMotion();
+    invalidate();
     clearGesture();
+    dispatch({ type: "disarm" });
+  }
+
+  // Only a DELIVERED release ends the gesture, and only the press it answered:
+  // a callback that recorded a new press of the button keeps it.
+  function release(button: number, pos: { col: number; row: number }): void {
+    if (pressed.get(button) === pos) {
+      pressed.delete(button);
+    }
   }
 
   // pixelToCell returns the coordinate pair to report for a mouse event. Normally
@@ -262,7 +481,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // the 1-based pixel offset within the terminal element (same SGR grammar, so
   // encodeSGR is reused unchanged). The {col,row} field names carry whichever the
   // active mode reports.
-  function pixelToCell(e: MouseEvent): { col: number; row: number } | null {
+  function pixelToCell(e: {
+    clientX: number;
+    clientY: number;
+  }): { col: number; row: number } | null {
     const h = handler;
     if (!h) {
       return null;
@@ -270,7 +492,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const el = (h.gridElement ?? h.termElement)();
     const rect = el.getBoundingClientRect();
     const grid = h.gridSize?.() ?? null;
-    if (grid !== null && (grid.cols <= 0 || grid.rows <= 0)) {
+    if (grid !== null && (!measured(grid.cols) || !measured(grid.rows))) {
       // rows 0 is the documented pre-first-frame answer (render.gridSize): the
       // server has not described the screen yet, so refuse without spending the
       // warning latch that exists to make a genuine mis-wiring loud.
@@ -300,7 +522,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       };
     }
     const { width, height } = h.cellSize();
-    if (width <= 0 || height <= 0) {
+    if (!measured(width) || !measured(height)) {
       warnUnmeasuredCell(width, height);
       return null;
     }
@@ -333,7 +555,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     grid: { cols: number; rows: number },
   ): { width: number; height: number } | null {
     const { width, height } = h.cellSize();
-    if (width <= 0 || height <= 0) {
+    if (!measured(width) || !measured(height)) {
       return null;
     }
     return { width: grid.cols * width, height: grid.rows * height };
@@ -359,8 +581,165 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     );
   }
 
+  // Hands a mouse event to the gesture, which may claim it as a suppressed
+  // touch's compatibility event; true when it did and nothing is reported.
+  function touchMouse(e: MouseEvent, kind: "down" | "up" | "move" | "click" | "wheel"): boolean {
+    if (!touch) {
+      return false;
+    }
+    // Outside the element only a page that stopped showing the terminal under
+    // a touch puts that touch's events, so they are judged only then.
+    const outside = !inside(e.target);
+    if (outside && shown()) {
+      return false;
+    }
+    const fromTouch = kind !== "wheel" && isFromTouch(e, kind);
+    if (outside && !fromTouch) {
+      return false;
+    }
+    return dispatch(
+      {
+        type: "mouse",
+        t: e.timeStamp + skew,
+        kind,
+        source: fromTouch ? "touch" : "physical",
+        x: e.clientX,
+        y: e.clientY,
+        outside,
+      },
+      e,
+    );
+  }
+
+  function inside(target: EventTarget | null): boolean {
+    return attachedEl !== null && isNode(target) && attachedEl.contains(target);
+  }
+
+  function shown(): boolean {
+    return attachedEl?.isConnected === true && attachedEl.getClientRects().length > 0;
+  }
+
+  function isFromTouch(e: MouseEvent, kind: "down" | "up" | "move" | "click"): boolean {
+    const caps = (
+      e as { readonly sourceCapabilities?: { readonly firesTouchEvents: boolean } | null }
+    ).sourceCapabilities;
+    if (caps !== undefined && caps !== null) {
+      return caps.firesTouchEvents;
+    }
+    if (kind === "click") {
+      return lastUpFromTouch;
+    }
+    const p = physicalPointer;
+    const physical = p !== null && Math.abs(p.x - e.clientX) <= 1 && Math.abs(p.y - e.clientY) <= 1;
+    if (physical) {
+      physicalPointer = null;
+    }
+    if (kind === "up") {
+      lastUpFromTouch = !physical;
+    }
+    return !physical;
+  }
+
+  function onPointer(e: PointerEvent): void {
+    if (e.pointerType === "touch" && (e.type === "pointerup" || e.type === "pointercancel")) {
+      endedPointers.add(e.pointerId);
+      for (const id of endedPointers) {
+        if (endedPointers.size <= MAX_ENDED_POINTERS) {
+          break;
+        }
+        endedPointers.delete(id);
+      }
+    }
+    physicalPointer =
+      e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
+  }
+
+  // Another control taking a touch's pointer capture takes its drag.
+  function onLostCapture(e: PointerEvent): void {
+    if (!endedPointers.delete(e.pointerId) && e.pointerType === "touch") {
+      onInterrupt();
+    }
+  }
+
+  // Captured on the document, so a touch's press or release is stopped before
+  // anything sees it, wherever a changed page put it: one the terminal owns is
+  // the terminal's even outside the element, and a child's own dispatch inside
+  // it cannot interleave a second classification.
+  function onButtonCapture(e: MouseEvent): void {
+    if (classified.has(e) || deferToElement(e)) {
+      return;
+    }
+    classified.add(e);
+    if (touchMouse(e, e.type === "mousedown" ? "down" : "up")) {
+      e.stopImmediatePropagation();
+      return;
+    }
+    heardAt.set(e, epoch);
+  }
+
+  // At the document an event from inside a shadow root is retargeted to its
+  // host (https://dom.spec.whatwg.org/#retarget), so while the terminal is
+  // shown only the element's own listener sees whether the event is its.
+  function deferToElement(e: MouseEvent): boolean {
+    return e.currentTarget === doc && !inside(e.target) && shown();
+  }
+
+  // Whether the element's own listener may report `e`: the capture listener let
+  // it through, and nothing it reached since changed what reports describe.
+  function heard(e: MouseEvent): boolean {
+    syncContext();
+    return !touch || heardAt.get(e) === epoch;
+  }
+
+  function touchOwned(e: Event): boolean {
+    const t = e.timeStamp + skew;
+    // Read structurally: an event from a child document fails this realm's instanceof.
+    const touches = (e as Partial<TouchEvent>).changedTouches;
+    if (touches !== undefined) {
+      const ids = [...touches].map((p) => p.identifier);
+      return ownsTouch(gesture, { t, x: 0, y: 0, ids });
+    }
+    const m = e as Partial<MouseEvent>;
+    return ownsTouch(gesture, { t, x: m.clientX ?? NaN, y: m.clientY ?? NaN });
+  }
+
+  // Captured on the document, so a suppressed touch's click is stopped before
+  // any link handler runs.
+  function onClick(e: MouseEvent): void {
+    if (classified.has(e) || deferToElement(e)) {
+      return;
+    }
+    classified.add(e);
+    if (touchMouse(e, "click")) {
+      e.stopImmediatePropagation();
+    }
+  }
+
+  function listenButtons(
+    on: EventTarget,
+    click: (e: MouseEvent) => void,
+    button: (e: MouseEvent) => void,
+  ): void {
+    on.addEventListener("click", click as EventListener, CAPTURE);
+    on.addEventListener("mousedown", button as EventListener, CAPTURE);
+    on.addEventListener("mouseup", button as EventListener, CAPTURE);
+  }
+
+  function unlistenButtons(
+    on: EventTarget,
+    click: (e: MouseEvent) => void,
+    button: (e: MouseEvent) => void,
+  ): void {
+    on.removeEventListener("click", click as EventListener, CAPTURE);
+    on.removeEventListener("mousedown", button as EventListener, CAPTURE);
+    on.removeEventListener("mouseup", button as EventListener, CAPTURE);
+  }
+
   function onMouseDown(e: MouseEvent): void {
     lastButtons = e.buttons;
+    if (!heard(e)) {
+      return;
+    }
     if (trackingOff() || !handler) {
       return;
     }
@@ -377,7 +756,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
     cancelPendingMotion();
     const code = buttonCode(domButtonToXterm(e.button), false, e.shiftKey, e.altKey, e.ctrlKey);
-    if (send(encodeSGR(code, pos.col, pos.row, false))) {
+    const at = epoch;
+    if (send(encodeSGR(code, pos.col, pos.row, false)) && epoch === at) {
       // Only a DELIVERED press starts a gesture, so onMouseUp cannot report a
       // release for a press the application never saw.
       pressed.set(e.button, pos);
@@ -387,6 +767,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
 
   function onMouseUp(e: MouseEvent): void {
     lastButtons = e.buttons;
+    if (!heard(e)) {
+      return;
+    }
     if (trackingOff() || !handler) {
       return;
     }
@@ -400,11 +783,12 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       // resyncGesture must still find the button and cancel it after a reconnect.
       return;
     }
-    if (pressed.has(e.button)) {
+    const held = pressed.get(e.button);
+    if (held !== undefined) {
       const btn = domButtonToXterm(e.button);
       const code = buttonCode(btn, false, e.shiftKey, e.altKey, e.ctrlKey);
       if (send(encodeSGR(code, pos.col, pos.row, true))) {
-        pressed.delete(e.button); // only a DELIVERED release ends the gesture
+        release(e.button, held);
       }
     }
     if (bypassed) {
@@ -431,7 +815,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
 
   function onMouseMove(e: MouseEvent): void {
     lastButtons = e.buttons;
-    if (trackingOff() || !handler) {
+    syncContext();
+    if (touchMouse(e, "move") || trackingOff() || !handler || !modes.isKnown()) {
       return;
     }
     const mode = modes.getMouseMode();
@@ -459,18 +844,20 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     // code 3, not 0 — code 0 would be read as a left-button drag during hover.
     const code = buttonCode(held ?? 3, true, e.shiftKey, e.altKey, e.ctrlKey);
     const seq = encodeSGR(code, pos.col, pos.row, false);
-    if (seq === lastMotion) {
+    const key = motionKey();
+    const last = pendingMotion === null ? lastMotion : pendingMotion.key + pendingMotion.seq;
+    if (key + seq === last) {
       return; // same cell, same buttons/modifiers: suppress the duplicate report
     }
-    lastMotion = seq;
     // Coalesce MOTION to one report per animation frame, latest wins. Under DEC
     // 1016 the cell dedup above does nothing, so pixel mode would otherwise emit
     // one report per DOM mousemove.
-    pendingMotion = seq;
+    pendingMotion = { key, seq };
     motionFrame ??= requestAnimationFrame(flushMotion);
   }
 
   function onWheel(e: WheelEvent): void {
+    touchMouse(e, "wheel");
     if (trackingOff() || !handler) {
       return;
     }
@@ -492,26 +879,429 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     e.preventDefault();
   }
 
+  // Runs one gesture event and applies its effects; `e` is the DOM event being
+  // handled, which the prevent and suppress effects act on. True when a
+  // suppress effect claimed `e`. Listener and frame effects go first, so a
+  // report callback that re-enters (a disarm, a mode change, dispose) finds
+  // them applied; each report then runs only while the step's epoch holds.
+  function dispatch(event: GestureEvent, e?: Event): boolean {
+    if (disposed) {
+      return false;
+    }
+    syncContext();
+    const r = step(gesture, event);
+    gesture = r.state;
+    const at = epoch;
+    const live = (): boolean => {
+      syncContext();
+      return !disposed && epoch === at && gesture.serial === r.state.serial;
+    };
+    let suppressed = false;
+    for (const fx of r.effects) {
+      switch (fx.type) {
+        case "listen":
+          if (attachedEl !== null) {
+            contactPaths.listen(fx.id, fx.target, attachedEl);
+          }
+          break;
+        case "unlisten":
+          contactPaths.unlisten(fx.id);
+          break;
+        case "cancelling":
+          setCancelling(fx.on);
+          break;
+        case "frames":
+          setFrames(fx.on);
+          break;
+        case "prevent":
+          e?.preventDefault();
+          break;
+        case "suppress":
+          e?.preventDefault();
+          suppressed = true;
+          break;
+        case "wheel":
+        case "history":
+          break;
+      }
+    }
+    const charged = "now" in event ? event.now : performance.now();
+    let anchor: WheelAnchor | null = null;
+    const runs: WheelRun[] = [];
+    let payloads = 0;
+    for (const fx of r.effects) {
+      if (!live()) {
+        break;
+      }
+      if (fx.type === "wheel") {
+        const left: Unsent | null = anchor === null ? sendWheel(fx, live, charged) : wholeWheel(fx);
+        if (left !== null) {
+          anchor ??= left.anchor;
+          runs.push({ button: fx.button, count: left.count });
+          payloads += left.payloads;
+        }
+      } else if (fx.type === "history") {
+        const room = scrollHistory?.(fx.deltaPx) ?? 0;
+        if (live()) {
+          dispatch({ type: "history", room });
+        }
+      }
+    }
+    if (anchor !== null && live()) {
+      dispatch({ type: "unsent", anchor, runs, payloads });
+    }
+    return suppressed;
+  }
+
+  interface Unsent {
+    anchor: WheelAnchor;
+    count: number;
+    payloads: number;
+  }
+
+  // Sends a wheel effect a payload at a time through the batch sender there is
+  // at that payload. A refused report, or one with no sender, still counts: a
+  // wheel report is best-effort and a retry would scroll a repainted screen.
+  // Payloads that would leave more than STALE_CHARGE_MS after the step charged
+  // them at `charged` go back, with their charge, to be metered when they leave.
+  function sendWheel(
+    fx: Extract<GestureEffect, { type: "wheel" }>,
+    live: () => boolean,
+    charged: number,
+  ): Unsent | null {
+    if (!modes.isKnown()) {
+      return null;
+    }
+    cancelPendingMotion();
+    const report = encodeSGR(fx.button, fx.col, fx.row, false);
+    const per = reportsPerPayload(report);
+    let left = fx.count;
+    while (left > 0 && live()) {
+      const h = handler;
+      if (h === null) {
+        return null;
+      }
+      if (performance.now() - charged > STALE_CHARGE_MS) {
+        return { ...unsentAt(fx, per), count: left, payloads: Math.ceil(left / per) };
+      }
+      const n = Math.min(per, left);
+      h.sendReportBatch?.call(h, report.repeat(n));
+      left -= n;
+    }
+    return null;
+  }
+
+  // A wheel effect after one that went back: none of it went out.
+  function wholeWheel(fx: Extract<GestureEffect, { type: "wheel" }>): Unsent {
+    const report = encodeSGR(fx.button, fx.col, fx.row, false);
+    const per = reportsPerPayload(report);
+    return { ...unsentAt(fx, per), count: fx.count, payloads: Math.ceil(fx.count / per) };
+  }
+
+  function unsentAt(
+    fx: Extract<GestureEffect, { type: "wheel" }>,
+    per: number,
+  ): { anchor: WheelAnchor } {
+    return { anchor: { col: fx.col, row: fx.row, perPayload: per } };
+  }
+
+  // The cell a swipe from `t` reports at, and how many of its reports one
+  // payload carries, which the gesture's payload budget counts.
+  function anchorAt(t: Touch): WheelAnchor | null {
+    const h = handler;
+    const pos = pixelToCell(t);
+    if (h === null || pos === null) {
+      return null;
+    }
+    return { ...pos, perPayload: reportsPerPayload(encodeSGR(65, pos.col, pos.row, false)) };
+  }
+
+  // A sub-pixel row would turn one finger move into millions of reports.
+  function rowHeight(): number | null {
+    const h = handler;
+    if (h === null) {
+      return null;
+    }
+    const { width, height } = h.cellSize();
+    if (!measured(height) || height < 1) {
+      warnUnmeasuredCell(width, height);
+      return null;
+    }
+    return height;
+  }
+
+  // Non-passive so a claimed swipe can cancel its moves; capture, so a
+  // listener under it that stops propagation cannot hide them. Held only while
+  // the gesture can claim: a non-passive touchmove makes every native touch
+  // scroll it covers wait on the main thread, which a touchend does not
+  // (https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md).
+  function setCancelling(on: boolean): void {
+    const el = attachedEl;
+    if (el === null) {
+      return;
+    }
+    if (on) {
+      el.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
+    } else {
+      el.removeEventListener("touchmove", onTouchMove, CAPTURE);
+    }
+  }
+
+  function setFrames(on: boolean): void {
+    if (on) {
+      gestureFrame ??= requestAnimationFrame(onGestureFrame);
+      return;
+    }
+    if (gestureFrame !== null) {
+      cancelAnimationFrame(gestureFrame);
+      gestureFrame = null;
+    }
+  }
+
+  function clock(t: number): { t: number; now: number } {
+    return { t, now: performance.now() };
+  }
+
+  function onGestureFrame(t: number): void {
+    gestureFrame = null;
+    dispatch({ type: "frame", ...clock(t) });
+  }
+
+  // A hidden page delivers no frames and may deliver no lift: the first frame
+  // after it returns would send a whole fling at once, or one launched unseen.
+  function onVisibility(): void {
+    if (doc.visibilityState === "hidden") {
+      onLeave();
+    }
+  }
+
+  // A page restored from the back-forward cache missed everything since it froze.
+  function onShow(e: PageTransitionEvent): void {
+    if (e.persisted) {
+      onLeave();
+    }
+  }
+
+  function onLeave(): void {
+    invalidate();
+    if (touch) {
+      dispatch({ type: "hidden" });
+    }
+  }
+
+  function onInterrupt(): void {
+    invalidate();
+    if (touch) {
+      dispatch({ type: "blur" });
+    }
+  }
+
+  function touchPoint(t: Touch): TouchPoint {
+    return { id: t.identifier, x: t.clientX, y: t.clientY, target: t.target };
+  }
+
+  // TouchEvent.touches lists touches anywhere on the page, and an identifier is
+  // reused once its touch ends, so a touch is a contact only with the target it
+  // started on (https://w3c.github.io/touch-events/#dom-touchevent-touches).
+  function contactsIn(list: TouchList): TouchPoint[] {
+    return [...list]
+      .filter((t) => gesture.contacts.get(t.identifier)?.target === t.target)
+      .map(touchPoint);
+  }
+
+  function onTouchStart(e: TouchEvent): void {
+    physicalPointer = null;
+    const el = attachedEl;
+    if (el === null) {
+      return;
+    }
+    const scrolls = trackingActive() && modes.isKnown() && handler?.sendReportBatch !== undefined;
+    const changed: StartPoint[] = [];
+    for (const t of e.changedTouches) {
+      if (isNode(t.target) && el.contains(t.target)) {
+        changed.push({ ...touchPoint(t), anchor: scrolls ? anchorAt(t) : null });
+      }
+    }
+    dispatch(
+      {
+        type: "start",
+        ...clock(e.timeStamp + skew),
+        cancelable: e.cancelable,
+        changed,
+        active: contactsIn(e.touches),
+        rowPx: scrolls ? rowHeight() : null,
+      },
+      e,
+    );
+  }
+
+  function onTouchMove(e: TouchEvent): void {
+    physicalPointer = null;
+    dispatch(
+      {
+        type: "move",
+        ...clock(e.timeStamp + skew),
+        cancelable: e.cancelable,
+        points: contactsIn(e.touches),
+      },
+      e,
+    );
+  }
+
+  function onTouchEnd(e: TouchEvent): void {
+    physicalPointer = null;
+    dispatch(
+      {
+        type: e.type === "touchcancel" ? "cancel" : "end",
+        ...clock(e.timeStamp + skew),
+        cancelable: e.cancelable,
+        changed: contactsIn(e.changedTouches),
+        active: contactsIn(e.touches),
+      },
+      e,
+    );
+  }
+
+  // A touch's later events target its start node, which a repaint can remove
+  // from the element (touch-path.ts). Each event is handled once, at its target,
+  // and only once it no longer reaches this element's own listeners.
+  function onPathTouch(e: Event): void {
+    const el = attachedEl;
+    if (el === null || e.currentTarget !== e.target || !isNode(e.target) || el.contains(e.target)) {
+      return;
+    }
+    if (e.type === "touchmove") {
+      onTouchMove(e as TouchEvent);
+    } else {
+      onTouchEnd(e as TouchEvent);
+    }
+  }
+
   function dispose(): void {
+    const owed = disposed ? createGestureState({ history: false }) : gesture;
     detach();
+    contactPaths.release();
+    setFrames(false);
+    disposed = true;
+    retire(owed);
+    gesture = createGestureState({ history: false });
     handler = null;
+    scrollHistory = null;
     shiftBypass = false;
     lastMotion = "";
     clearGesture();
     cancelPendingMotion();
   }
 
-  const el = opts.termElement();
-  attachedEl = el;
+  // A disposed controller still owns the compatibility events its touches are
+  // owed: every one is the terminal's now, wherever it lands, until the last
+  // could still come.
+  function retire(owed: GestureState): void {
+    if (!touch || owed.guards.length === 0) {
+      return;
+    }
+    // A finger still down lifts, at the latest, within the window from now.
+    const at = performance.now();
+    const disarmed = step(owed, { type: "disarm" }).state;
+    let state: GestureState = {
+      ...disarmed,
+      guards: disarmed.guards.map((g) =>
+        g.open ? { ...g, open: false, until: at + COMPAT_MOUSE_MS } : g,
+      ),
+    };
+    const last = Math.max(...state.guards.map((g) => g.until));
+    const claim = (e: MouseEvent, kind: "down" | "up" | "click"): void => {
+      const caps = (e as { readonly sourceCapabilities?: { readonly firesTouchEvents: boolean } })
+        .sourceCapabilities;
+      if (caps?.firesTouchEvents === false || e.timeStamp + skew < at) {
+        return;
+      }
+      const r = step(state, {
+        type: "mouse",
+        t: e.timeStamp + skew,
+        kind,
+        source: "touch",
+        x: e.clientX,
+        y: e.clientY,
+        outside: true,
+      });
+      state = r.state;
+      if (r.effects.some((f) => f.type === "suppress")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      if (state.guards.length === 0) {
+        unlistenButtons(doc, onRetiredClick, onRetiredButton);
+      }
+    };
+    const onRetiredClick = (e: MouseEvent): void => {
+      claim(e, "click");
+    };
+    const onRetiredButton = (e: MouseEvent): void => {
+      claim(e, e.type === "mousedown" ? "down" : "up");
+    };
+    listenButtons(doc, onRetiredClick, onRetiredButton);
+    (win ?? globalThis).setTimeout(
+      () => {
+        unlistenButtons(doc, onRetiredClick, onRetiredButton);
+      },
+      Math.max(0, last - at),
+    );
+  }
+
+  attachedEl = termEl;
   try {
-    el.addEventListener("mousedown", onMouseDown);
-    el.addEventListener("mouseup", onMouseUp);
-    el.addEventListener("mousemove", onMouseMove);
-    el.addEventListener("wheel", onWheel, { passive: false });
+    termEl.addEventListener("mousedown", onMouseDown);
+    termEl.addEventListener("mouseup", onMouseUp);
+    termEl.addEventListener("mousemove", onMouseMove);
+    termEl.addEventListener("wheel", onWheel, { passive: false });
+    doc.addEventListener("visibilitychange", onVisibility);
+    doc.addEventListener("freeze", onLeave);
+    win?.addEventListener("pagehide", onLeave);
+    win?.addEventListener("pageshow", onShow);
+    win?.addEventListener("blur", onInterrupt);
+    if (modes.subscribe !== undefined) {
+      for (const type of POINTER_EVENTS) {
+        termEl.addEventListener(type, onPointer, { passive: true, capture: true });
+      }
+      termEl.addEventListener("lostpointercapture", onLostCapture, CAPTURE);
+      listenButtons(doc, onClick, onButtonCapture);
+      listenButtons(termEl, onClick, onButtonCapture);
+      termEl.addEventListener("touchstart", onTouchStart, { passive: true, capture: true });
+      // Every lift is heard, so no contact outlives its finger: non-passive, so
+      // a suppressed touch can cancel its end.
+      termEl.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
+      termEl.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
+      unsubscribeModes = modes.subscribe(onModes);
+      onModes();
+    }
   } catch (err) {
     dispose();
     throw err;
   }
 
-  return { resyncGesture, disarmGesture, dispose };
+  return {
+    resyncGesture,
+    disarmGesture,
+    touchClaimed: () => gesture.claimed,
+    touchOwned,
+    interruptGesture: onInterrupt,
+    dispose,
+  };
+}
+
+const CAPTURE = { capture: true } as const;
+const POINTER_EVENTS = ["pointerdown", "pointermove", "pointerup", "pointercancel"] as const;
+// Touch pointers whose capture loss is still awaited; a removed target loses
+// it at the document, so the oldest are forgotten past this many.
+const MAX_ENDED_POINTERS = 16;
+
+/** Whether a measurement can divide a pixel offset: finite and positive. */
+function measured(n: number): boolean {
+  return Number.isFinite(n) && n > 0;
+}
+
+// How many copies of `report` fit one payload under the server's cap.
+function reportsPerPayload(report: string): number {
+  return Math.max(1, Math.floor(MAX_REPORT_BATCH_BYTES / report.length));
 }

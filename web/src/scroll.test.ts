@@ -2,12 +2,12 @@
 // premise. The mock starts at scrollTop 0 with 700px of range, which a real
 // container never is, so follow-transition tests reach the bottom first.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createScrollController, type ScrollController } from "./scroll.js";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
+import { createScrollController, type HistoryScrollController } from "./scroll.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import { makeClampingScrollEl, makeDeferredClampScrollEl } from "./test-helpers/scroll-fixture.js";
 
-let scroll: ScrollController;
+let scroll: HistoryScrollController;
 
 function makeScrollEl(scrollHeight: number, clientHeight: number): HTMLElement {
   const el = document.createElement("div");
@@ -648,11 +648,15 @@ interface LiveScroller {
   maxTop(): number;
 }
 
-function makeLiveScroller(scrollHeight: number, clientHeight: number): LiveScroller {
-  const el = document.createElement("div");
-  const child = document.createElement("div");
+function makeLiveScroller(
+  scrollHeight: number,
+  clientHeight: number,
+  doc: Document = document,
+): LiveScroller {
+  const el = doc.createElement("div");
+  const child = doc.createElement("div");
   el.appendChild(child);
-  document.body.appendChild(el);
+  doc.body.appendChild(el);
   let height = scrollHeight;
   let viewport = clientHeight;
   let top = 0;
@@ -694,11 +698,12 @@ function touch(
   type: "touchstart" | "touchmove" | "touchend",
   target: HTMLElement,
   clientY: number,
+  win: Window & typeof globalThis = window,
 ): void {
-  const t = new Touch({ identifier: 1, target, clientX: 10, clientY });
+  const t = new win.Touch({ identifier: 1, target, clientX: 10, clientY });
   const down = type === "touchend" ? [] : [t];
   target.dispatchEvent(
-    new TouchEvent(type, {
+    new win.TouchEvent(type, {
       bubbles: true,
       cancelable: true,
       touches: down,
@@ -1220,6 +1225,27 @@ describe("follow classification against the library's own writes", () => {
     expect(f.el.scrollTop).toBe(5417);
   });
 
+  it("ends the press when the touched node was removed mid-gesture, in a same-origin iframe", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    onTestFinished(() => {
+      iframe.remove();
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const win = iframe.contentWindow as Window & typeof globalThis;
+    const f = makeLiveScroller(6000, 600, win.document);
+    scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
+    f.userScrollTo(5400);
+    f.fire();
+    touch("touchstart", f.child, 100, win);
+    f.child.remove();
+    f.grow(17);
+    scroll.stickToBottom();
+    touch("touchend", f.child, 100, win);
+
+    expect(f.el.scrollTop).toBe(5417);
+  });
+
   it("holds for a finger pull on a node the renderer removed after the touch began", () => {
     vi.useFakeTimers();
     const f = followAtBottom();
@@ -1697,5 +1723,210 @@ describe("moves a page asks the controller for", () => {
     scroll.scrollByPage(-1);
     live.fire();
     expect(reports).toBe(1);
+  });
+
+  it("scrollBy moves up off the bottom by the delta and stops following", () => {
+    const f = heldMidStream();
+    scroll.scrollToBottom();
+
+    scroll.scrollBy(-40);
+    expect(f.el.scrollTop).toBe(5360);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    f.grow(300);
+    scroll.stickToBottom();
+    expect(f.el.scrollTop).toBe(5360);
+  });
+
+  it("scrollBy keeps holding short of the bottom and follows again on reaching it", () => {
+    const f = heldMidStream();
+
+    scroll.scrollBy(3000);
+    expect(f.el.scrollTop).toBe(5000);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    scroll.scrollBy(1000);
+    expect(f.el.scrollTop).toBe(5400);
+    expect(scroll.isUserScrolledUp()).toBe(false);
+    f.grow(300);
+    scroll.stickToBottom();
+    expect(f.el.scrollTop).toBe(5700);
+  });
+
+  it("scrollBy answers the room left in the direction it moved", () => {
+    const f = heldMidStream();
+    const bottom = f.el.scrollHeight - f.el.clientHeight;
+
+    expect(scroll.scrollBy(-500)).toBe(f.el.scrollTop);
+    expect(scroll.scrollBy(100)).toBe(bottom - f.el.scrollTop);
+    expect(scroll.scrollBy(1e6)).toBe(0);
+    expect(scroll.scrollBy(-1e6)).toBe(0);
+    expect(scroll.scrollBy(Number.NaN)).toBe(0);
+  });
+
+  it("scrollBy stops at the top and ignores a non-finite delta", () => {
+    const f = heldMidStream();
+
+    scroll.scrollBy(-5000);
+    expect(f.el.scrollTop).toBe(0);
+    scroll.scrollBy(Number.NaN);
+    expect(f.el.scrollTop).toBe(0);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+  });
+
+  it("scrollBy reports the position, so history paging sees it", () => {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    let reports = 0;
+    scroll = registerForDispose(
+      createScrollController({ scrollEl: live.el, onScrollPosition: () => reports++ }),
+    );
+    scroll.scrollToBottom();
+    live.fire();
+    reports = 0;
+
+    scroll.scrollBy(-200);
+    live.fire();
+    expect(reports).toBe(1);
+  });
+});
+
+describe("a host that disposes the controller from its follow callback", () => {
+  let s: LiveScroller | undefined;
+  afterEach(() => {
+    s?.el.remove();
+    s = undefined;
+  });
+
+  // Following at the bottom, then moved by the user to `top` with no scroll
+  // event yet, so the call's own settle reports the follow change.
+  function armed(top: number, holdFirst: boolean): HistoryScrollController {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    let armed = false;
+    const ctl: HistoryScrollController = registerForDispose(
+      createScrollController({
+        scrollEl: live.el,
+        onUserScrollChange: () => {
+          if (armed) {
+            ctl.dispose();
+          }
+        },
+      }),
+    );
+    live.userScrollTo(5400);
+    live.fire();
+    if (holdFirst) {
+      live.userScrollTo(2000);
+      live.fire();
+    }
+    live.userScrollTo(top);
+    armed = true;
+    return ctl;
+  }
+
+  it("in scrollBy's settle, gets no error and no room", () => {
+    const ctl = armed(5000, false);
+    expect(ctl.scrollBy(-100)).toBe(0);
+  });
+
+  it("in scrollByPage's settle, gets no error", () => {
+    const ctl = armed(5000, false);
+    expect(() => {
+      ctl.scrollByPage(-1);
+    }).not.toThrow();
+  });
+
+  it("in adjustForContentShift's settle, gets no error", () => {
+    const ctl = armed(5400, true);
+    expect(() => {
+      ctl.adjustForContentShift(10);
+    }).not.toThrow();
+  });
+});
+
+describe("each native touch path lasts until its own contact ends", () => {
+  let s: LiveScroller | undefined;
+  afterEach(() => {
+    s?.el.remove();
+    s = undefined;
+    vi.restoreAllMocks();
+  });
+
+  function twoRows(): { live: LiveScroller; a: HTMLElement; b: HTMLElement; ta: Touch; tb: Touch } {
+    const live = makeLiveScroller(6000, 600);
+    s = live;
+    scroll = registerForDispose(createScrollController({ scrollEl: live.el }));
+    live.userScrollTo(5400);
+    live.fire();
+    const a = document.createElement("span");
+    const b = document.createElement("span");
+    live.child.append(a, b);
+    const ta = new Touch({ identifier: 1, target: a, clientX: 10, clientY: 100 });
+    const tb = new Touch({ identifier: 2, target: b, clientX: 60, clientY: 100 });
+    return { live, a, b, ta, tb };
+  }
+  const touchTypes = (spy: { mock: { calls: unknown[][] } }): unknown[] =>
+    spy.mock.calls.map((c) => c[0]).filter((t) => String(t).startsWith("touch"));
+
+  it("two contacts started in one event on rows the renderer removed are let go when the page hides", () => {
+    const { live, a, b, ta, tb } = twoRows();
+    const offA = vi.spyOn(a, "removeEventListener");
+    const offB = vi.spyOn(b, "removeEventListener");
+    a.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [ta, tb], changedTouches: [ta, tb] }),
+    );
+    live.child.replaceChildren();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    visibilitychange();
+    expect(touchTypes(offA)).toEqual(["touchmove", "touchend", "touchcancel"]);
+    expect(touchTypes(offB)).toEqual(["touchmove", "touchend", "touchcancel"]);
+  });
+
+  it("a lifted contact lets go of its row while the other finger stays down", () => {
+    const { a, b, ta, tb } = twoRows();
+    const offA = vi.spyOn(a, "removeEventListener");
+    const offB = vi.spyOn(b, "removeEventListener");
+    a.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [ta, tb], changedTouches: [ta, tb] }),
+    );
+    a.dispatchEvent(
+      new TouchEvent("touchend", { bubbles: true, touches: [tb], changedTouches: [ta] }),
+    );
+    expect(touchTypes(offA)).toEqual(["touchmove", "touchend", "touchcancel"]);
+    expect(touchTypes(offB)).toEqual([]);
+  });
+
+  it("a press held across a view restore defers no pin of the restored view", () => {
+    const { live } = twoRows();
+    touch("touchstart", live.child, 100);
+    scroll.restoreView({ top: 5400, following: true });
+    live.grow(17);
+    scroll.stickToBottom();
+    expect(live.el.scrollTop).toBe(5417);
+  });
+});
+
+describe("a host that restores another view from its follow callback", () => {
+  it("inside scrollBy's settle, keeps the restored offset and gets no room", () => {
+    const live = makeLiveScroller(6000, 600);
+    onTestFinished(() => {
+      live.el.remove();
+    });
+    let armed = false;
+    const ctl: HistoryScrollController = registerForDispose(
+      createScrollController({
+        scrollEl: live.el,
+        onUserScrollChange: () => {
+          if (armed) {
+            armed = false;
+            ctl.restoreView({ top: 400, following: false });
+          }
+        },
+      }),
+    );
+    live.userScrollTo(5400);
+    live.fire();
+    live.userScrollTo(5000);
+    armed = true;
+    expect([ctl.scrollBy(-40), live.el.scrollTop]).toEqual([0, 400]);
   });
 });

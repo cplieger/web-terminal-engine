@@ -25,6 +25,7 @@ import { PAGE_SIZE } from "./store.js";
 import { MAX_REPLAY_LINES } from "./replay.js";
 import type { Renderer } from "./render.js";
 import type { MouseController } from "./mouse.js";
+import type { HistoryScrollController } from "./scroll.js";
 import type { ControlMessage, ScrollMessage, ServerMessage } from "./types.js";
 import { INITIAL_DELAY_MS, nextBackoffDelay } from "./reconnect.js";
 
@@ -457,7 +458,13 @@ export interface ConnectionOptions {
    * close and teardown, and reset to `POWER_ON_MODES` on a session switch.
    */
   modes: Pick<ModeState, "applySnapshot" | "setKnown" | "isKnown">;
-  mouse: Pick<MouseController, "resyncGesture">;
+  /**
+   * `disarmGesture`, when given, runs before the socket moves to another
+   * session.
+   */
+  mouse: Pick<MouseController, "resyncGesture"> & Partial<Pick<MouseController, "disarmGesture">>;
+  /** `dropPress`, when given, runs before the socket moves to another session. */
+  scroll?: Partial<Pick<HistoryScrollController, "dropPress">>;
   callbacks: ConnectionCallbacks;
   /** WebSocket endpoint path (default "/ws"). */
   wsPath?: string;
@@ -506,6 +513,13 @@ export interface Connection {
    * total silence is a worse failure.
    */
   sendEphemeral(text: string): boolean;
+  /**
+   * `sendEphemeral` without the fallback: false, sending and queueing nothing,
+   * unless the server declared `ephemeralInput`. For generated input, such as
+   * a touch scroll's wheel runs, that must never reach the program as typed
+   * input or be replayed after a reconnect.
+   */
+  sendEphemeralOnly?(text: string): boolean;
   /**
    * Report whether the terminal widget is focused. Reconciled, not replayed: a
    * repeat sends nothing, a report with no live socket is dropped, a reconnect
@@ -582,7 +596,9 @@ const DISPOSED_CALLBACKS: ConnectionCallbacks = {
 };
 
 /** Creates a connection; it does not connect until `connect()` or `setSession()`. */
-export function createConnection(opts: ConnectionOptions): Connection {
+export function createConnection(
+  opts: ConnectionOptions,
+): Connection & { sendEphemeralOnly(text: string): boolean } {
   // Invariant: `renderer`, `modes` and `mouse` are read by member call at each call site, never as captured methods.
   const { renderer, modes, mouse } = opts;
   modes.setKnown(false);
@@ -921,6 +937,14 @@ export function createConnection(opts: ConnectionOptions): Connection {
 
   // Refusing on a closing socket is what xterm.js's AttachAddon and ttyd both do.
   function sendEphemeral(text: string): boolean {
+    return sendEphemeralVia(text, true);
+  }
+
+  function sendEphemeralOnly(text: string): boolean {
+    return sendEphemeralVia(text, false);
+  }
+
+  function sendEphemeralVia(text: string, fallback: boolean): boolean {
     // Before the socket's first size the server's grid is not this client's,
     // so a report's coordinates mean nothing there.
     if (
@@ -935,7 +959,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
       // RELIABLE input rather than nothing: an unrecognized text control is
       // dropped post-latch, and total silence is a worse failure than a stale
       // report (a click before a disconnect is retransmitted after the resume).
-      return sendBinary(ephemeralEncoder.encode(text));
+      return fallback && sendBinary(ephemeralEncoder.encode(text));
     }
     connState.sock.send(textControl({ type: "ephemeralInput", data: text }));
     return true;
@@ -1201,6 +1225,8 @@ export function createConnection(opts: ConnectionOptions): Connection {
     ) {
       return; // already serving this session
     }
+    mouse.disarmGesture?.();
+    opts.scroll?.dropPress?.();
     activeId = id;
     // Another session's modes never carry over, and neither does an old
     // snapshot of this one: the server may have changed them since.
@@ -1221,6 +1247,8 @@ export function createConnection(opts: ConnectionOptions): Connection {
     }
     sessions.delete(id);
     if (id === activeId) {
+      mouse.disarmGesture?.();
+      opts.scroll?.dropPress?.();
       activeId = null;
       teardown();
       reportPending();
@@ -1555,12 +1583,23 @@ export function createConnection(opts: ConnectionOptions): Connection {
       { signal: connectAbort.signal },
     );
 
+    // Whether this socket still serves the session: a mode subscriber or a host
+    // callback may have switched session, torn down or disposed meanwhile.
+    function current(): boolean {
+      return (
+        !isDisposed() &&
+        !connectAbort.signal.aborted &&
+        connState.status === "connected" &&
+        connState.sock === sock
+      );
+    }
+
     function markModesKnown(): void {
       if (modes.isKnown()) {
         return;
       }
       modes.setKnown(true);
-      if (isDisposed()) {
+      if (!current()) {
         return;
       }
       pumpInput();
@@ -1728,8 +1767,11 @@ export function createConnection(opts: ConnectionOptions): Connection {
           keyboardFlags: msg.keyboardFlags,
         };
         modes.applySnapshot(snap);
+        if (!current()) {
+          return;
+        }
         markModesKnown();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
         if (typeof msg.inputAck === "number") {
@@ -1756,7 +1798,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
       if (msg.type === "screen") {
         // A server that sends no modes frame must not hold input forever.
         markModesKnown();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
       }
@@ -1876,6 +1918,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
     pendingInputBytes,
     holdInput,
     sendEphemeral,
+    sendEphemeralOnly,
     setClientFocus,
     sendResize,
     lastAnnouncedSize,

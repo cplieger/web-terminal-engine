@@ -136,6 +136,8 @@ function resumeAckFrame(
     committed?: number;
     oldestIndex?: number;
     paging?: boolean;
+    /** The server's capability bits beside paging (ackFlags bit3 is `ephemeralInput`). */
+    flags?: number;
   } = {},
 ): ArrayBuffer {
   const buf = new ArrayBuffer(35);
@@ -146,7 +148,7 @@ function resumeAckFrame(
   v.setBigUint64(17, BigInt(opts.committed ?? 0), true);
   v.setBigUint64(25, BigInt(opts.oldestIndex ?? 0), true);
   v.setUint8(33, WIRE_PROTOCOL_VERSION);
-  v.setUint8(34, opts.paging === true ? 2 : 0);
+  v.setUint8(34, (opts.paging === true ? 2 : 0) | (opts.flags ?? 0));
   return buf;
 }
 
@@ -930,6 +932,17 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "pointerdown",
+      "pointermove",
+      "pointerup",
+      "pointercancel",
+      "lostpointercapture",
+      "click",
+      "mousedown",
+      "mouseup",
+      "touchstart",
+      "touchend",
+      "touchcancel",
     ]);
     // Reverse build order: the mouse controller unwinds before the scroll controller.
     expect(removeWrap.mock.calls.map((c) => c[0])).toEqual([
@@ -937,6 +950,17 @@ describe("construction rollback", () => {
       "mouseup",
       "mousemove",
       "wheel",
+      "pointerdown",
+      "pointermove",
+      "pointerup",
+      "pointercancel",
+      "lostpointercapture",
+      "click",
+      "mousedown",
+      "mouseup",
+      "touchstart",
+      "touchend",
+      "touchcancel",
       "scroll",
     ]);
     expectEverythingReleased();
@@ -1173,5 +1197,246 @@ describe("a Blob frame resolving after dispose", () => {
 
     expect(onMessage).not.toHaveBeenCalled();
     expect(painted).not.toHaveBeenCalled();
+  });
+});
+
+describe("a touch on the outgoing session, through connection.setSession and forgetSession", () => {
+  function tracked(): { fx: EngineFixture; sends: MockInstance } {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+    return { fx, sends: vi.spyOn(fx.engine.connection, "sendEphemeral") };
+  }
+  function touch(type: "touchstart" | "touchend", el: HTMLElement, cancelable: boolean): void {
+    const r = el.getBoundingClientRect();
+    const t = new Touch({ identifier: 1, target: el, clientX: r.left + 4, clientY: r.bottom - 4 });
+    const down = type === "touchstart" ? [t] : [];
+    el.dispatchEvent(
+      new TouchEvent(type, { bubbles: true, cancelable, touches: down, changedTouches: [t] }),
+    );
+  }
+  // The incoming session's modes, as its modes frame would set them.
+  function incoming(fx: EngineFixture): void {
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+  }
+  function compat(el: HTMLElement): void {
+    for (const type of ["mousedown", "mouseup", "click"]) {
+      el.dispatchEvent(mouseEvent(type, el, { buttons: type === "mousedown" ? 1 : 0 }));
+    }
+  }
+
+  it("a finger down at setSession sends its press and release to neither session", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    fx.engine.connection.setSession("b");
+    incoming(fx);
+    touch("touchend", fx.termWrap, false);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("a tap lifted just before setSession sends its press and release to neither session", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    touch("touchend", fx.termWrap, true);
+    fx.engine.connection.setSession("b");
+    incoming(fx);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("a finger down when the active session is forgotten sends its press and release nowhere", () => {
+    const { fx, sends } = tracked();
+    touch("touchstart", fx.termWrap, true);
+    fx.engine.connection.forgetSession("a");
+    incoming(fx);
+    touch("touchend", fx.termWrap, false);
+    compat(fx.termWrap);
+    expect(sends).not.toHaveBeenCalled();
+  });
+});
+
+const ACK_FLAG_EPHEMERAL_INPUT = 8;
+
+describe("a touch swipe's wheel reports in the composed engine", () => {
+  const decoder = new TextDecoder();
+  const wheelReport = new RegExp(`${"\x1b"}\\[<6[45];`);
+  function tracked(ack: Parameters<typeof resumeAckFrame>[0]): {
+    fx: EngineFixture;
+    sock: MockWS;
+  } {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "200px";
+    const sock = openSession(fx, "a", ack);
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1002, mouseSGR: true });
+    fx.engine.modes.setKnown(true);
+    return { fx, sock };
+  }
+  // Four rows of upward travel in four cancelable moves, then the lift.
+  function swipe(fx: EngineFixture): void {
+    const el = fx.termWrap;
+    const r = el.getBoundingClientRect();
+    const row = fx.engine.renderer.cellSize().height;
+    const at = (y: number): Touch =>
+      new Touch({ identifier: 1, target: el, clientX: r.left + 4, clientY: y });
+    const y0 = r.bottom - 4;
+    const fire = (type: string, t: Touch, down: boolean): void => {
+      el.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: down ? [t] : [],
+          changedTouches: [t],
+        }),
+      );
+    };
+    fire("touchstart", at(y0), true);
+    for (let k = 1; k <= 4; k++) {
+      fire("touchmove", at(y0 - k * row), true);
+    }
+    fire("touchend", at(y0 - 4 * row), false);
+  }
+  const typedWheel = (sock: MockWS): string[] =>
+    inputFrames(sock)
+      .map((b) => decoder.decode(b))
+      .filter((d) => wheelReport.test(d));
+  const controlWheel = (sock: MockWS): unknown[] =>
+    controlsOfType(sock, "ephemeralInput").filter((c) => wheelReport.test(String(c["data"])));
+
+  it("go out as best-effort controls where the server takes them", () => {
+    const { fx, sock } = tracked({ flags: ACK_FLAG_EPHEMERAL_INPUT });
+    swipe(fx);
+    expect(controlWheel(sock)).not.toEqual([]);
+    expect(typedWheel(sock)).toEqual([]);
+  });
+
+  it("are never typed input where the server takes no best-effort input", () => {
+    const { fx, sock } = tracked({});
+    swipe(fx);
+    expect(typedWheel(sock)).toEqual([]);
+  });
+
+  it("are not replayed to the session after a reconnect", () => {
+    const { fx } = tracked({});
+    swipe(fx);
+    fx.engine.connection.reconnectNow();
+    const next = latest();
+    next.fireOpen();
+    next.fireMessage(resumeAckFrame());
+    expect(typedWheel(next)).toEqual([]);
+  });
+
+  it("held with the input, reach no program that stopped tracking before the release", () => {
+    const { fx, sock } = tracked({});
+    const release = fx.engine.connection.holdInput();
+    swipe(fx);
+    fx.engine.modes.applySnapshot({ ...POWER_ON_MODES });
+    release();
+    expect(typedWheel(sock)).toEqual([]);
+  });
+});
+
+describe("native touch paths on output rows in the composed engine", () => {
+  it("two contacts started in one event on output rows leave no listener on the rows once the page hides", async () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    await nextFrames();
+    const [r0, r1] = [...fx.output.querySelectorAll<HTMLElement>(".term-row")];
+    if (r0 === undefined || r1 === undefined) {
+      throw new Error("the screen rendered fewer than two rows");
+    }
+    const spies = [r0, r1].map((r) => ({
+      on: vi.spyOn(r, "addEventListener"),
+      off: vi.spyOn(r, "removeEventListener"),
+    }));
+    const t0 = new Touch({ identifier: 1, target: r0, clientX: 4, clientY: 4 });
+    const t1 = new Touch({ identifier: 2, target: r1, clientX: 40, clientY: 20 });
+    r0.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [t0, t1], changedTouches: [t0, t1] }),
+    );
+    const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    vis.mockRestore();
+    const touchTypes = (calls: unknown[][]): string[] =>
+      calls.map((c) => String(c[0])).filter((t) => t.startsWith("touch"));
+    for (const { on, off } of spies) {
+      expect(touchTypes(on.mock.calls)).not.toEqual([]);
+      expect(touchTypes(off.mock.calls).toSorted()).toEqual(touchTypes(on.mock.calls).toSorted());
+    }
+  });
+});
+
+describe("a native touch on the outgoing session, through connection.setSession", () => {
+  it("holds no bottom pin of the incoming session", () => {
+    const fx = createEngineFixture();
+    Object.assign(fx.termWrap.style, { height: "100px", overflowY: "auto" });
+    const filler = document.createElement("div");
+    filler.style.height = "1000px";
+    fx.output.append(filler);
+    openSession(fx, "a");
+    fx.engine.scroll.scrollToBottom();
+    const t = new Touch({ identifier: 1, target: fx.output, clientX: 4, clientY: 50 });
+    fx.output.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [t], changedTouches: [t] }),
+    );
+    fx.engine.connection.setSession("b");
+    filler.style.height = "1500px";
+    fx.engine.scroll.stickToBottom();
+    const w = fx.termWrap;
+    expect(w.scrollHeight - w.clientHeight - w.scrollTop).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("a tap on the outgoing session with tracking off on both sides of connection.setSession", () => {
+  it("opens no link of the incoming session with its late click", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.modes.setKnown(true);
+    let opened = 0;
+    fx.termWrap.addEventListener("click", (e) => {
+      if (!e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const r = fx.termWrap.getBoundingClientRect();
+    const t = new Touch({
+      identifier: 1,
+      target: fx.termWrap,
+      clientX: r.left + 4,
+      clientY: r.bottom - 4,
+    });
+    for (const [type, down] of [
+      ["touchstart", [t]],
+      ["touchend", []],
+    ] as const) {
+      fx.termWrap.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: [...down],
+          changedTouches: [t],
+        }),
+      );
+    }
+    fx.engine.connection.setSession("b");
+    fx.engine.modes.setKnown(true);
+    for (const type of ["mousedown", "mouseup", "click"]) {
+      fx.termWrap.dispatchEvent(
+        mouseEvent(type, fx.termWrap, { buttons: type === "mousedown" ? 1 : 0 }),
+      );
+    }
+    expect(opened).toBe(0);
   });
 });

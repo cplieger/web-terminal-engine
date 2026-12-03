@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,24 +24,28 @@ import (
 // A press of button 0 at column 10, row 5, in the SGR-1006 encoding.
 const sgrPressReport = "\x1b[<0;10;5M"
 
-// ephemeralFixture returns a started handler whose PTY is a pipe, a client state
-// with a resolved input ledger, and a drain that closes the write end and
-// returns every byte the handler wrote to it.
+// ephemeralFixture returns a started handler whose PTY is a temporary file, a
+// client state with a resolved input ledger, and a drain that returns every byte
+// the handler wrote to it. A file, not a pipe: a burst larger than the pipe's
+// buffer (as little as two pages on Linux) would block the writer before drain
+// runs.
 func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func() string) {
 	t.Helper()
 	h = NewHandler([]string{"/bin/cat"}, WithLogger(nil))
-	pr, pw, err := os.Pipe()
+	sink, err := os.CreateTemp(t.TempDir(), "pty")
 	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+		t.Fatalf("os.CreateTemp: %v", err)
 	}
-	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
-	h.ptmx = pw
+	t.Cleanup(func() { _ = sink.Close() })
+	h.ptmx = sink
 	h.started.Store(true)
 	state = &clientState{}
 	h.registry.ResolveSession(state, "ephemeral-session")
 	return h, state, func() string {
-		_ = pw.Close()
-		out, readErr := io.ReadAll(pr)
+		if _, seekErr := sink.Seek(0, io.SeekStart); seekErr != nil {
+			t.Fatalf("rewinding the PTY sink: %v", seekErr)
+		}
+		out, readErr := io.ReadAll(sink)
 		if readErr != nil {
 			t.Fatalf("reading what the handler wrote to the PTY: %v", readErr)
 		}
@@ -126,14 +131,16 @@ func TestEphemeralInput_refusals(t *testing.T) {
 	})
 
 	t.Run("an empty bucket writes nothing", func(t *testing.T) {
-		h, state, drain := ephemeralFixture(t)
-		// Spend the bucket without waiting for its refill window.
-		state.ephemeralLast = time.Now()
-		state.ephemeralTokens = 0
-		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
-		if got := drain(); got != "" {
-			t.Errorf("bytes written with an empty token bucket = %q, want none", got)
-		}
+		// A stationary clock, so no refill window passes before the write.
+		synctest.Test(t, func(t *testing.T) {
+			h, state, drain := ephemeralFixture(t)
+			state.ephemeralLast = time.Now()
+			state.ephemeralTokens = 0
+			h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
+			if got := drain(); got != "" {
+				t.Errorf("bytes written with an empty token bucket = %q, want none", got)
+			}
+		})
 	})
 
 	t.Run("a fenced socket writes nothing", func(t *testing.T) {
@@ -160,16 +167,55 @@ func TestEphemeralInput_refusals(t *testing.T) {
 // TestTakeEphemeralToken_boundsAFlood pins the bucket itself: a full bucket
 // serves ephemeralBurst reports back to back and then refuses, which is what
 // bounds an uncounted write path the reliable path's outbox does not bound.
+// The bubble's clock stands still, so no refill can land mid-burst.
 func TestTakeEphemeralToken_boundsAFlood(t *testing.T) {
-	state := &clientState{}
-	for i := range int(ephemeralBurst) {
-		if !state.takeEphemeralToken() {
-			t.Fatalf("takeEphemeralToken() refused report %d of the %d-report burst", i+1, int(ephemeralBurst))
+	synctest.Test(t, func(t *testing.T) {
+		state := &clientState{}
+		for i := range int(ephemeralBurst) {
+			if !state.takeEphemeralToken() {
+				t.Fatalf("takeEphemeralToken() refused report %d of the %d-report burst", i+1, int(ephemeralBurst))
+			}
 		}
-	}
-	if state.takeEphemeralToken() {
-		t.Errorf("takeEphemeralToken() granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
-	}
+		if state.takeEphemeralToken() {
+			t.Errorf("takeEphemeralToken() granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
+		}
+	})
+}
+
+// TestEphemeralInput_fastestTouchSwipeArrivesWhole sends what the web client
+// sends for its fastest touch scroll: its whole wheel allowance (a burst of 120
+// payloads, then one every 4 ms, each three 1 px-row reports at four-digit pixel
+// coordinates) for two seconds, a hover report every 120 Hz frame beside it,
+// then a click. Every byte must reach the PTY in order, release included.
+func TestEphemeralInput_fastestTouchSwipeArrivesWhole(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, state, drain := ephemeralFixture(t)
+		batch := strings.Repeat("\x1b[<65;1200;1600M", 3)
+		hover := "\x1b[<35;1200;1600M"
+		var want strings.Builder
+		send := func(data string) {
+			h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: data})
+			want.WriteString(data)
+		}
+		for range 120 {
+			send(batch)
+		}
+		const tick = time.Millisecond
+		for ms := 1; ms <= 2000; ms++ {
+			time.Sleep(tick)
+			if ms%4 == 0 {
+				send(batch)
+			}
+			if ms%8 == 0 {
+				send(hover)
+			}
+		}
+		send(sgrPressReport)
+		send("\x1b[<0;10;5m")
+		if got := drain(); got != want.String() {
+			t.Errorf("PTY received %d bytes, want all %d sent", len(got), want.Len())
+		}
+	})
 }
 
 // TestControlDisposition_knownControls pins that both new controls are

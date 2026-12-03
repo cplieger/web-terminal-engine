@@ -3,16 +3,21 @@ package terminal
 import "time"
 
 const (
-	// maxEphemeralInputBytes caps one ephemeral payload. An SGR-1006 mouse report
-	// is at most ~19 bytes, so 64 leaves headroom for a longer report form while
-	// staying too small to carry a payload that is not one report.
+	// maxEphemeralInputBytes caps one ephemeral payload: one mouse report or a
+	// short run of identical wheel reports (an SGR-1006 report is at most ~19
+	// bytes).
 	maxEphemeralInputBytes = 64
 
 	// ephemeralBurst/ephemeralRefill bound this UNCOUNTED write path, which the
-	// reliable path's outbox and ack ledger do not reach. 8 ms (125/s) clears the
-	// 120/s a coalesced drag produces on a 120 Hz display.
+	// reliable path's outbox and ack ledger do not reach, at 500 payloads a
+	// second (32 KB/s at maxEphemeralInputBytes). The web client holds a touch
+	// scroll's wheel runs to half of it (web/src/touch-gesture.ts, which a change
+	// here changes too). No token is reserved for any payload: a client sending
+	// more than the other half beside a swipe, such as a fast physical wheel during
+	// a held drag, can find the bucket empty, and a refused release then leaves
+	// its button down in the program.
 	ephemeralBurst  = 240.0
-	ephemeralRefill = 8 * time.Millisecond
+	ephemeralRefill = 2 * time.Millisecond
 )
 
 // takeEphemeralToken spends one token from the socket's ephemeral-input bucket,

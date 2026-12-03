@@ -5,13 +5,12 @@
 // intent on the container's window disengages before any event arrives, and is
 // undone when no movement follows; while a touch or scrollbar press is down the
 // bottom pin holds off.
+import { createContactPaths, TOUCH_SLOP_PX } from "./touch-path.js";
+
 const BOTTOM_TOLERANCE_PX = 24;
 // Absorbs fractional-layout rounding on a clamp or an echo; far below any real
 // one-frame user scroll increment.
 const CLAMP_EPSILON_PX = 1;
-// A finger travelling this far down is pulling the content: the reader is
-// scrolling up. Android's TOUCH_SLOP (8dp), https://cs.android.com/android/platform/superproject/+/main:frameworks/base/core/java/android/view/ViewConfiguration.java
-const TOUCH_PULL_PX = 8;
 // Releases a pin hold where `scrollend` never fires: Safari shipped it in 26.2,
 // https://developer.mozilla.org/docs/Web/API/Element/scrollend_event#browser_compatibility
 const RELEASE_QUIET_MS = 200;
@@ -53,11 +52,30 @@ export interface ScrollController {
   dispose(): void;
 }
 
+/** The controller `createScrollController` returns: a `ScrollController` that also moves by a delta. */
+export interface HistoryScrollController extends ScrollController {
+  /**
+   * Move the view by `deltaPx` (positive toward the bottom) as the user's own
+   * scroll: leaving the bottom stops following and reaching it follows again.
+   * Returns the pixels the view can still move that way; a zero or non-finite
+   * delta moves nothing and returns 0.
+   */
+  scrollBy(deltaPx: number): number;
+  /**
+   * Ends a press and its quiet window and forgets an owed pin, without
+   * pinning, for a view about to show another session. Optional, so an
+   * earlier implementation still type-checks; the factory's always has it.
+   */
+  dropPress?(): void;
+}
+
 /**
  * Creates the scroll controller for `opts.scrollEl`, following from
  * construction. Throws, holding nothing, when the listener cannot be attached.
  */
-export function createScrollController(opts: ScrollControllerOptions): ScrollController {
+export function createScrollController(
+  opts: ScrollControllerOptions,
+): HistoryScrollController & { dropPress(): void } {
   let scrollEl: HTMLElement | null = opts.scrollEl;
   const win = opts.scrollEl.ownerDocument.defaultView;
   let following = true;
@@ -85,12 +103,11 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
   let intentUnconfirmed = false;
   let touchStartY = 0;
   let quietTimer: number | undefined;
-  // A touch's events target its start node
-  // (https://w3c.github.io/touch-events/#the-touchend-event) and the renderer
-  // rebuilds rows in place; a detached node's events never reach the window
-  // (https://dom.spec.whatwg.org/#concept-event-dispatch), so the container's
-  // descendants on the touch's path listen too. The container itself never does.
-  const touchTargets = new Set<EventTarget>();
+  // Bumped when the view stops being the one a call started on: a restore, a
+  // dropped press or disposal.
+  let view = 0;
+  // The container itself never follows: its events reach the window listeners.
+  const touchPath = createContactPaths(onDetachedTouch, { passive: true });
   let onFollowChange: ((scrolledUp: boolean) => void) | null = opts.onUserScrollChange ?? null;
   let onPosition: (() => void) | null = opts.onScrollPosition ?? null;
 
@@ -158,13 +175,17 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
 
   // Classifies a movement the page can see before its event: the order "user
   // moves, the library writes, the event dispatches" must not erase the move.
-  function settle(): void {
+  // False once the follow callback it may run disposed the controller or
+  // replaced the view.
+  function settle(): boolean {
+    const at = view;
     if (scrollEl && classify(scrollEl.scrollTop)) {
       positionOwed = true;
       if (pressHeld) {
         scrolledSincePress = true;
       }
     }
+    return scrollEl !== null && view === at;
   }
 
   // Every library write ends here, so the baseline is the post-clamp offset.
@@ -276,15 +297,6 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     scrolledSincePress = false;
   }
 
-  function releaseTouchTargets(): void {
-    for (const t of touchTargets) {
-      t.removeEventListener("touchmove", onDetachedTouch);
-      t.removeEventListener("touchend", onDetachedTouch);
-      t.removeEventListener("touchcancel", onDetachedTouch);
-    }
-    touchTargets.clear();
-  }
-
   // Window listeners run in the BUBBLE phase, after every element and document
   // listener, so a gesture the page consumed (mouse tracking cancels the wheel,
   // a mapped key is cancelled and sent) is visible as `defaultPrevented`.
@@ -307,19 +319,32 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     }
   }
 
+  // Ends the press and its quiet window without pinning: a view boundary, or a
+  // page that will not deliver the press's end.
+  function dropHold(): void {
+    view++;
+    touchPath.release();
+    clearQuietTimer();
+    pressHeld = false;
+    momentumPending = false;
+    scrolledSincePress = false;
+  }
+
+  function dropPress(): void {
+    dropHold();
+    pinOwed = false;
+    intentUnconfirmed = false;
+  }
+
   function onTouchStart(e: TouchEvent): void {
     if (e.defaultPrevented || !inside(e.target)) {
       return;
     }
-    for (const node of e.composedPath()) {
-      if (node === scrollEl) {
-        break;
-      }
-      if (!touchTargets.has(node)) {
-        node.addEventListener("touchmove", onDetachedTouch, { passive: true });
-        node.addEventListener("touchend", onDetachedTouch, { passive: true });
-        node.addEventListener("touchcancel", onDetachedTouch, { passive: true });
-        touchTargets.add(node);
+    if (scrollEl) {
+      for (const t of e.changedTouches) {
+        if (inside(t.target)) {
+          touchPath.listen(t.identifier, t.target, scrollEl);
+        }
       }
     }
     if (e.touches.length === 1) {
@@ -330,7 +355,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
 
   function notePull(e: TouchEvent): void {
     const y = e.touches[0]?.clientY;
-    if (pressHeld && y !== undefined && y - touchStartY >= TOUCH_PULL_PX) {
+    if (pressHeld && y !== undefined && y - touchStartY >= TOUCH_SLOP_PX) {
       disengageForIntent();
     }
   }
@@ -356,22 +381,19 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
       }
       return;
     }
-    let last: EventTarget | undefined;
-    for (const node of e.composedPath()) {
-      if (touchTargets.has(node)) {
-        last = node;
-      }
-    }
-    if (e.currentTarget === last && !e.defaultPrevented) {
+    if (e.currentTarget === touchPath.lastOn(e) && !e.defaultPrevented) {
       notePull(e as TouchEvent);
     }
   }
 
   function onTouchEnd(e: TouchEvent): void {
+    for (const t of e.changedTouches) {
+      touchPath.unlisten(t.identifier);
+    }
     if (e.touches.length > 0) {
       return;
     }
-    releaseTouchTargets();
+    touchPath.release();
     endPress();
   }
 
@@ -405,9 +427,12 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
   // arrives must not keep holding the pin until the next touch. Captured, so a
   // page listener that stops the document's event cannot hide it.
   function onVisibilityChange(): void {
-    if (scrollEl?.ownerDocument.visibilityState === "hidden" && (pressHeld || momentumPending)) {
-      releaseTouchTargets();
-      pressHeld = false;
+    if (scrollEl?.ownerDocument.visibilityState !== "hidden") {
+      return;
+    }
+    const held = pressHeld || momentumPending;
+    dropHold();
+    if (held) {
       releaseHold();
     }
   }
@@ -517,10 +542,9 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
   }
 
   function scrollByPage(direction: -1 | 1): void {
-    if (!scrollEl) {
+    if (!scrollEl || !settle()) {
       return;
     }
-    settle();
     intentUnconfirmed = false;
     const top = scrollEl.scrollTop;
     const page = scrollEl.clientHeight;
@@ -530,6 +554,21 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     } else if (direction > 0 && atBottom()) {
       setFollowing(true);
     }
+  }
+
+  function scrollBy(deltaPx: number): number {
+    if (!scrollEl || !Number.isFinite(deltaPx) || deltaPx === 0 || !settle()) {
+      return 0;
+    }
+    intentUnconfirmed = false;
+    const top = scrollEl.scrollTop;
+    write(Math.min(bottomOffset(), Math.max(0, top + deltaPx)), false);
+    if (deltaPx < 0 && expectedTop < top && distanceFromBottom() > CLAMP_EPSILON_PX) {
+      setFollowing(false);
+    } else if (deltaPx > 0 && atBottom()) {
+      setFollowing(true);
+    }
+    return deltaPx < 0 ? expectedTop : Math.max(0, bottomOffset() - expectedTop);
   }
 
   function isUserScrolledUp(): boolean {
@@ -548,10 +587,9 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
    * correction that lands at the bottom silently re-engage auto-follow.
    */
   function adjustForContentShift(deltaPx: number): void {
-    if (!scrollEl || following || deltaPx === 0) {
+    if (!scrollEl || following || deltaPx === 0 || !settle()) {
       return;
     }
-    settle();
     write(scrollEl.scrollTop + deltaPx, true);
   }
 
@@ -560,20 +598,22 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
    * position cannot express a view holding AT the bottom, which a shrink under
    * a scrolled-up reader produces. A non-finite offset is ignored (the DOM
    * would coerce NaN to 0 and jump to the top); the follow state still applies.
+   * A press held from the previous view holds no pin of this one.
    */
-  function restoreView(view: { top: number; following: boolean }): void {
+  function restoreView(next: { top: number; following: boolean }): void {
     if (!scrollEl) {
       return;
     }
     settle();
-    if (Number.isFinite(view.top)) {
-      write(view.top, true);
+    dropPress();
+    if (Number.isFinite(next.top)) {
+      write(next.top, true);
     }
-    intentUnconfirmed = false;
-    setFollowing(view.following);
+    setFollowing(next.following);
   }
 
   function dispose(): void {
+    view++;
     if (scrollEl) {
       scrollEl.removeEventListener("scroll", onScroll);
     }
@@ -583,7 +623,7 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
       }
     }
     windowAttached = false;
-    releaseTouchTargets();
+    touchPath.release();
     clearQuietTimer();
     pressHeld = false;
     momentumPending = false;
@@ -615,10 +655,12 @@ export function createScrollController(opts: ScrollControllerOptions): ScrollCon
     stickToBottom,
     scrollToBottom,
     scrollByPage,
+    scrollBy,
     isUserScrolledUp,
     currentScrollTop,
     adjustForContentShift,
     restoreView,
+    dropPress,
     dispose,
   };
 }

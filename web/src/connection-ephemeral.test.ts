@@ -8,14 +8,14 @@
 // byte that never left still corrupts the ack arithmetic.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { type Connection, createConnection } from "./connection.js";
+import { createConnection } from "./connection.js";
 import { createModeState, type ModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController } from "./mouse.js";
 import { connectionDeps } from "./test-helpers/connection-fakes.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 
-let conn: Connection;
+let conn: ReturnType<typeof createConnection>;
 let modes: ModeState;
 
 /** ackFlags bit2 / bit3, as the Go encoder packs them (resumeAckFlags.bits). */
@@ -269,6 +269,66 @@ describe("connection: ephemeral input is best-effort and uncounted", () => {
   });
 });
 
+describe("connection: a send that must never become typed input", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("is refused, queueing and counting nothing, where the server declared no best-effort input", () => {
+    const sock = openSession(0);
+    const release = conn.holdInput();
+
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(false);
+
+    release();
+    expect(inputSent(sock)).toEqual([]);
+    expect(conn.pendingInputBytes()).toBe(0);
+    const next = reconnectAcking(0, 0);
+    expect(resumeSentBytes(next)).toBe(0);
+    expect(inputSent(next)).toEqual([]);
+  });
+
+  it("goes out as the best-effort control where the server declared it, even while input is held", () => {
+    const sock = openSession(ACK_FLAG_EPHEMERAL_INPUT);
+    const release = conn.holdInput();
+
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(true);
+
+    expect(controlsOfType(sock, "ephemeralInput")).toEqual([
+      { type: "ephemeralInput", data: REPORT },
+    ]);
+    release();
+    expect(inputSent(sock)).toEqual([]);
+  });
+
+  it("is refused while the socket is down", () => {
+    openSession(ACK_FLAG_EPHEMERAL_INPUT);
+    conn.disconnect();
+    expect(conn.sendEphemeralOnly(REPORT)).toBe(false);
+  });
+});
+
 describe("connection: who reports focus", () => {
   beforeEach(() => {
     sockets.length = 0;
@@ -492,6 +552,219 @@ describe("connection: the transport fires the gesture resync", () => {
       // The release carries the PRESS's coordinates, per xterm's report grammar.
       const released = controlsOfType(sock, "ephemeralInput").map((c) => c["data"]);
       expect(released).toEqual(["\x1b[<0;3;3m"]);
+    } finally {
+      term.remove();
+    }
+  });
+});
+
+describe("connection: a session switch made inside a modes frame", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("leaves the incoming session's queued paste unencoded until that session's own modes arrive", () => {
+    const sock = openSession(ACK_FLAG_EPHEMERAL_INPUT);
+    let encoded = 0;
+    const off = modes.subscribe(() => {
+      off();
+      conn.setSession("incoming");
+      conn.sendBinary({
+        paste: true,
+        encode: () => {
+          encoded++;
+          return { body: enc.encode("pasted") };
+        },
+      });
+    });
+    sock.fireMessage(modesFrame({ focusReporting: false, mouseSGR: true }));
+    expect([encoded, modes.isKnown()]).toEqual([0, false]);
+  });
+});
+
+describe("connection: a standalone mouse controller on a socket without best-effort input", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("puts none of a swipe's wheel reports into typed input, through a hold, a tracking stop, the release and a reconnect", () => {
+    const term = document.createElement("div");
+    Object.assign(term.style, {
+      position: "fixed",
+      left: "0px",
+      top: "0px",
+      width: "400px",
+      height: "320px",
+    });
+    document.body.appendChild(term);
+    const mouse = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (data) => conn.sendEphemeral(data),
+        cellSize: () => ({ width: 8, height: 16 }),
+        termElement: () => term,
+      }),
+    );
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        mouse,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+    try {
+      const sock = openSession(0);
+      sock.fireMessage(modesFrame({ focusReporting: false, mouseSGR: true }));
+      const release = conn.holdInput();
+      const at = (y: number): Touch =>
+        new Touch({ identifier: 1, target: term, clientX: 20, clientY: y });
+      const fire = (type: string, y: number, down: boolean): void => {
+        term.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: down ? [at(y)] : [],
+            changedTouches: [at(y)],
+          }),
+        );
+      };
+      fire("touchstart", 300, true);
+      fire("touchmove", 250, true);
+      fire("touchmove", 200, true);
+      fire("touchend", 200, false);
+      modes.applySnapshot(POWER_ON_MODES);
+      release();
+      const next = reconnectAcking(0, 0);
+      const wheel = new RegExp(`${"\x1b"}\\[<6[45];`);
+      expect([...inputSent(sock), ...inputSent(next)].filter((d) => wheel.test(d))).toEqual([]);
+    } finally {
+      term.remove();
+    }
+  });
+});
+
+describe("connection: a focus report beside a touch swipe", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // A host can let go of focus inside its own press, so the focus state it
+  // reports says nothing about whether the finger's gesture should end.
+  it("keeps a swipe under way sending wheel reports after the terminal reports focus lost", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback): number => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", (): void => undefined);
+    const frame = (): void => {
+      for (const cb of frames.splice(0)) {
+        cb(performance.now());
+      }
+    };
+    const term = document.createElement("div");
+    Object.assign(term.style, {
+      position: "fixed",
+      left: "0px",
+      top: "0px",
+      width: "400px",
+      height: "320px",
+    });
+    document.body.appendChild(term);
+    const mouse = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (data) => conn.sendEphemeral(data),
+        sendReportBatch: (data) => conn.sendEphemeralOnly(data),
+        cellSize: () => ({ width: 8, height: 16 }),
+        termElement: () => term,
+      }),
+    );
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        mouse,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+    try {
+      const sock = openSession(ACK_FLAG_EPHEMERAL_INPUT | ACK_FLAG_SERVER_FOCUS);
+      sock.fireMessage(modesFrame({ focusReporting: true, mouseSGR: true }));
+      const move = (type: string, y: number, down: boolean): void => {
+        const tp = new Touch({ identifier: 1, target: term, clientX: 20, clientY: y });
+        term.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: down ? [tp] : [],
+            changedTouches: [tp],
+          }),
+        );
+        frame();
+      };
+      const wheel = new RegExp(`^${"\x1b"}\\[<6[45];`);
+      const wheels = (): number =>
+        controlsOfType(sock, "ephemeralInput").filter((c) => wheel.test(String(c["data"]))).length;
+      move("touchstart", 300, true);
+      move("touchmove", 250, true);
+      expect(wheels()).toBeGreaterThan(0);
+      conn.setClientFocus(true);
+      conn.setClientFocus(false);
+      const atReport = wheels();
+
+      move("touchmove", 150, true);
+
+      expect(controlsOfType(sock, "focus").at(-1)).toEqual({ type: "focus", focused: false });
+      expect(wheels()).toBeGreaterThan(atReport);
+      move("touchend", 150, false);
     } finally {
       term.remove();
     }

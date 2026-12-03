@@ -49,11 +49,11 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
   // `renderer` and `connection` are assigned below; every closure that reads them
   // runs from a DOM event or a socket message, none of which can fire before this
   // function returns.
-  let renderer: Renderer;
-  let connection: Connection;
+  let renderer: ReturnType<typeof createRenderer>;
+  let connection: ReturnType<typeof createConnection>;
   const built: { dispose(): void }[] = [];
   let modes: ModeState;
-  let scroll: ScrollController;
+  let scroll: ReturnType<typeof createScrollController>;
   let mouse: MouseController;
   try {
     modes = createModeState(opts.initialModes);
@@ -85,7 +85,10 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       gridElement: () => opts.output,
       cellSize: () => renderer.cellSize(),
       gridSize: () => renderer.gridSize(),
+      layoutRevision: () => renderer.layoutRevision(),
       sendReport: (data) => connection.sendEphemeral(data),
+      sendReportBatch: (data) => connection.sendEphemeralOnly(data),
+      scrollHistory: (deltaPx) => scroll.scrollBy(deltaPx),
     });
     built.push(mouse);
     const consumer = opts.callbacks;
@@ -108,6 +111,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       renderer,
       modes,
       mouse,
+      scroll,
       callbacks: routed,
       ...(opts.wsPath === undefined ? {} : { wsPath: opts.wsPath }),
       ...(opts.sessionIdKey === undefined ? {} : { sessionIdKey: opts.sessionIdKey }),

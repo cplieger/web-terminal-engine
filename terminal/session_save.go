@@ -15,7 +15,8 @@ import (
 
 // WithSessionSetSave has the manager keep its session set saved through save,
 // called one capture at a time on a worker of its own, never on a session's
-// reader, after every change. A record change is published (ProgramResume,
+// reader, after every change; resume, the host's token for a session, runs on
+// the same worker. A record change is published (ProgramResume,
 // List, CaptureSessionSet) only once a save holding it returned nil; a failed
 // save is retried every second. save gets a context Shutdown's return
 // cancels, and may call List but not Shutdown. docs/session-restore.md
@@ -54,7 +55,7 @@ type sessionSaver struct {
 	logger  *slog.Logger
 	cancel  context.CancelFunc
 	wake    chan struct{}
-	final   chan saveJob
+	final   chan finalSave
 	done    chan struct{}
 	savedCh chan struct{}
 	last    []byte
@@ -62,17 +63,22 @@ type sessionSaver struct {
 	gen     atomic.Uint64
 	saved   uint64
 	mu      sync.Mutex
-	finish  sync.Once
 	failing bool
 }
 
 // saveJob is one capture's set and the records to publish once it is saved;
 // skip is a capture taken after Shutdown emptied the manager.
 type saveJob struct {
+	pubs []publishedRecord
+	set  SessionSet
+	skip bool
+}
+
+// finalSave is Shutdown's last save: build runs on the worker, so the host's
+// token callback never runs on the Shutdown caller or beside another capture.
+type finalSave struct {
+	build  func() *saveJob
 	result chan error
-	pubs   []publishedRecord
-	set    SessionSet
-	skip   bool
 }
 
 // publishedRecord is one session's applied record as a capture read it.
@@ -89,7 +95,7 @@ func newSessionSaver(cfg *managerConfig) *sessionSaver {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &sessionSaver{
 		ctx: ctx, cancel: cancel, save: cfg.save, resume: cfg.saveResume, logger: cfg.logger,
-		wake: make(chan struct{}, 1), final: make(chan saveJob, 1),
+		wake: make(chan struct{}, 1), final: make(chan finalSave, 1),
 		done: make(chan struct{}), savedCh: make(chan struct{}),
 	}
 }
@@ -116,12 +122,13 @@ func (s *sessionSaver) run(capture func() *saveJob) {
 	var retry <-chan time.Time
 	for {
 		select {
-		case job := <-s.final:
+		case f := <-s.final:
 			if err := s.ctx.Err(); err != nil {
-				job.result <- err
+				f.result <- err
 				return
 			}
-			job.result <- s.commit(s.gen.Load(), &job)
+			gen := s.gen.Load()
+			f.result <- s.commit(gen, f.build())
 			return
 		case <-s.wake:
 		case <-retry:
@@ -140,8 +147,12 @@ func (s *sessionSaver) run(capture func() *saveJob) {
 }
 
 // commit saves job's set unless it equals the last one saved, then publishes
-// its records and marks gen saved.
+// its records and marks gen saved. It starts no save once Shutdown returned,
+// which a token callback that outlived Shutdown's budget would otherwise do.
 func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(job.set)
 	if err == nil && !bytes.Equal(data, s.last) {
 		err = s.save(s.ctx, job.set)
@@ -198,35 +209,27 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 	}
 }
 
-// finishWith hands the worker the final set and waits for its save, bounded by
-// ctx; only the first call saves. The manager's context is cancelled on
-// return, which aborts a save still running. A ctx already done starts no
-// save: job was built without waiting for any reader, so the set last saved
-// is the better one to keep.
-func (s *sessionSaver) finishWith(ctx context.Context, job *saveJob) error {
-	if s == nil {
-		return nil
+// finishWith hands the worker build, the final set's capture, and waits for
+// its save, bounded by ctx from the hand-off; Shutdown's owner is its only
+// caller. The manager's context is cancelled on return, which aborts a save
+// still running. A ctx already done starts no save: the readers were not
+// waited for, so the set last saved is the better one to keep.
+func (s *sessionSaver) finishWith(ctx context.Context, build func() *saveJob) error {
+	defer s.cancel()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
 	}
-	var err error
-	s.finish.Do(func() {
-		defer s.cancel()
-		if ctx.Err() != nil {
-			err = fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
-			return
+	result := make(chan error, 1)
+	s.final <- finalSave{build: build, result: result}
+	select {
+	case err := <-result:
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrSaveUnfinished, err)
 		}
-		result := make(chan error, 1)
-		job.result = result
-		s.final <- *job
-		select {
-		case e := <-result:
-			if e != nil {
-				err = fmt.Errorf("%w: %w", ErrSaveUnfinished, e)
-			}
-		case <-ctx.Done():
-			err = fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
-		}
-	})
-	return err
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+	}
 }
 
 // saveCapture is the worker's capture: the live set, each session with the

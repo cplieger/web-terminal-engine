@@ -275,6 +275,9 @@ type SessionManager struct {
 	sweepCancel  context.CancelFunc
 	// saver is nil without WithSessionSetSave.
 	saver *sessionSaver
+	// shutdown is the first Shutdown's run, which every later call shares.
+	// Guarded by mu.
+	shutdown *shutdownRun
 	// restore is the running or early-stopped RestoreSessionSet's progress,
 	// nil otherwise. Guarded by mu.
 	restore *restoreProgress
@@ -1073,8 +1076,19 @@ var ErrTeardownUnfinished = errors.New("terminal: session teardown unfinished")
 // failed or outlasted ctx; no save starts after a nil return. A manager is
 // single-use: later creates return ErrManagerClosed. Sessions are all
 // signalled before any is waited on, so their teardown windows overlap.
+// Calls share the first call's teardown and save: a later or concurrent call
+// returns that save's error, or ErrSaveUnfinished when ctx ends first, and
+// waits for the teardown within its own ctx.
 func (m *SessionManager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
+	if run := m.shutdown; run != nil {
+		m.mu.Unlock()
+		var saveErr error
+		if m.saver != nil {
+			saveErr = run.awaitSave(ctx)
+		}
+		return errors.Join(saveErr, awaitTeardown(ctx, run.victims, run.loopsDone))
+	}
 	var items []listItem
 	var layout PaneLayout
 	var pending *restoreSnapshot
@@ -1083,6 +1097,8 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		pending = m.pendingRestoreLocked()
 	}
 	victims, loopsDone := m.closeLocked()
+	run := &shutdownRun{saved: make(chan struct{}), victims: victims, loopsDone: loopsDone}
+	m.shutdown = run
 	m.mu.Unlock()
 	var list []SessionInfo
 	var cleanExit []bool
@@ -1092,12 +1108,39 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 	for _, s := range victims {
 		s.handler.Close()
 	}
-	var saveErr error
 	if m.saver != nil {
 		undrained := m.awaitReads(ctx, victims)
-		saveErr = m.saver.finishWith(ctx, m.saveJobOf(list, cleanExit, items, layout, pending, undrained))
+		run.saveErr = m.saver.finishWith(ctx, func() *saveJob {
+			return m.saveJobOf(list, cleanExit, items, layout, pending, undrained)
+		})
 	}
-	return errors.Join(saveErr, awaitTeardown(ctx, victims, loopsDone))
+	close(run.saved)
+	return errors.Join(run.saveErr, awaitTeardown(ctx, victims, loopsDone))
+}
+
+// shutdownRun is the teardown and last save every Shutdown call shares.
+type shutdownRun struct {
+	// saved closes once saveErr is final.
+	saved     chan struct{}
+	loopsDone chan struct{}
+	saveErr   error
+	victims   []*session
+}
+
+// awaitSave returns the shared save's error, or ErrSaveUnfinished when ctx
+// ends first.
+func (r *shutdownRun) awaitSave(ctx context.Context) error {
+	select {
+	case <-r.saved:
+		return r.saveErr
+	default:
+	}
+	select {
+	case <-r.saved:
+		return r.saveErr
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+	}
 }
 
 // shutdownDrainBound caps Shutdown's wait for the readers of its sessions, so

@@ -6,7 +6,7 @@ This page covers the server side of the Go `terminal` package. It describes one 
 
 `NewHandler(command, ...Option)` returns a `Handler` that runs `command` in a PTY and serves one WebSocket. Mount it with `RegisterRoutes(mux)`, which serves `/ws`, or use it as an `http.Handler` directly. The handler owns the PTY lifecycle, the binary wire protocol, reconnect with scrollback replay, and an adaptive ping.
 
-The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment` and `WithContainmentSampleInterval`.
+The options are `WithWorkDir`, `WithLogger`, `WithEnv`, `WithScrollbackCapacity`, `WithOriginPolicy`, `WithOnProcessExit`, `WithKeepUnfocused`, `WithTheme`, `WithMinimumContrast`, `WithCommandLogValue`, `WithContainment`, `WithContainmentSampleInterval`, `WithProgramResume` and `WithRestoredProgram`.
 
 A handler stops in one of two ways:
 
@@ -35,7 +35,7 @@ Each `POST /api/sessions` starts a process, at its first client's size (below). 
 
 The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`.
 
-`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. When the budget runs out, it reports how many sessions were still unfinished. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
+`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. When the budget runs out, its error wraps `ErrTeardownUnfinished` and reports how many sessions were still unfinished. A manager built with `WithSessionSetSave` makes its last save of the session set first, as [Restoring sessions](session-restore.md#saving-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
 
 ## The REST routes
 
@@ -64,6 +64,7 @@ Every refusal the engine writes on the session routes is the JSON error envelope
 | `400` | `session_layout_invalid` | The layout breaks a consistency rule; the message names it. |
 | `503` | `session_restoring` | `RestoreSessionSet` is running. It comes with `Retry-After: 1`. |
 | `503` | `session_shutting_down` | The manager has shut down. |
+| `503` | `session_close_unsaved` | `DELETE /api/sessions/{id}` closed the session, but no save of the set without it succeeded within five seconds, as [Restoring sessions](session-restore.md#saving-the-set) describes. Unlike the other refusals it follows a change. |
 | `503` | `session_events_full` | The status stream is at its subscriber cap. |
 | `500` | `session_events_unsupported` | A middleware in front of the status stream cannot flush. |
 
@@ -94,7 +95,7 @@ While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layo
 
 ## Saving and restoring the session set
 
-Sessions end when the server stops. [Restoring sessions](session-restore.md) covers how a host saves the session set and brings it back after a restart.
+Sessions end when the server stops. [Restoring sessions](session-restore.md) covers how a host saves the session set and brings it back after a restart. A session built with `WithProgramResume(true)` also keeps the command its program reports over `OSC 7577`, which a host can save with the set and resume. [Program resume](program-resume.md) covers the reports, the records and their lifetime.
 
 ## Status, activity and titles
 
@@ -191,7 +192,7 @@ Every attached client shows the same label without computing it again. `pinnedTi
 
 Each session also has an `alias`, a short public name a browser can put in a page address. It is 1 to 64 characters of letters, digits, `_` and `-`, and no two live sessions share one. The server picks a random 8-character alias when it creates the session, unless `CreateWith` names one that is valid and free. An alias grants nothing: a client attaches with the session `id`, never with the alias.
 
-A host can give a session a better name with `(*SessionManager).SetSessionAlias(id, alias)`. It returns `false` and changes nothing for an unknown session, a value outside that alphabet or length, or a value another live session holds. The create response, the session list and the status stream all carry the alias, and the next status sweep pushes a change to every client.
+A host can give a session a better name with `(*SessionManager).SetSessionAlias(id, alias)`. It returns `false` and changes nothing for an unknown session, a value outside that alphabet or length, or a value another live session holds. `(*SessionManager).ResetSessionAlias(id)` drops a name that no longer describes what the session holds and gives the session a new random alias; it returns `false` for an unknown session. The create response, the session list and the status stream all carry the alias, and the next status sweep pushes a change to every client.
 
 ### Several clients on one session
 
@@ -202,6 +203,8 @@ When several clients share a session, the screen takes the size of the client th
 A session created through `POST /api/sessions`, and a `Handler` served on its own, starts its process when its first client sends its first resize, at that client's size clamped as a resize is. A program that reads its width once at start and never redraws on `SIGWINCH` is then laid out at the client's width. When no client resizes within 5 seconds of the create, or of the first attach for a handler on its own, the process starts at 80 columns by 24 rows. Input that arrives before the process starts is queued and written to it in order once it starts. The queue holds at most 64 KiB, one client message, since a client sends no input before its first resize. A session ends before its process starts when that start fails or the queue passes 64 KiB: every client socket closes with 4001 and the reason `the process failed to start` or `input before the process started passed 64 KiB`, a `WithOnProcessExit` callback receives the error, and a session manager keeps the session listed with status `ended` and that reason as `endReason`. It stays listed, and a later attach closes 4001 with the same reason, until `DELETE /api/sessions/{id}`, the idle reaper or `Shutdown` removes it. The status stream sends its removal only then. The idle reaper is the bound: an ended session holds no process, so the row is the only thing it keeps, and while a client is connected that row is what its user is reading. A session closed before its process starts never starts one. `Create`, `CreateWith` and `StartEager` have no client to size the process, so they start it at once at 80 by 24. A later client's size reaches the process as a resize and `SIGWINCH` when it differs from the start size. On every width change the screen re-wraps the lines the terminal wrapped, as a desktop terminal does. Text a program printed before the resize then shows at the new width, even when the program does not repaint it. The cursor and a position saved with `ESC 7` move with their text. When the screen has more rows than fit, after a narrower width or a shorter height, blank rows below the cursor go first, then rows from the top go to scrollback until the rest fit, so no text is lost. When the cursor's row and the rows below it do not fit, the cursor's row goes to scrollback too, as in kitty, and the cursor moves to the top row. The main screen beneath a full-screen program keeps every row while the program runs, and the same rule fits it to the screen when the program leaves the alternate screen. The alternate screen of a full-screen program is not re-wrapped, because the program redraws it on `SIGWINCH`. Lines already in scrollback keep the width they had.
 
 A session's process inherits the server's environment plus a default terminal identity: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=iTerm.app` and `TERM_PROGRAM_VERSION=3.6.6`. This identity advertises truecolor, `OSC 9;4` progress reporting and DEC 2026 synchronized output, which the engine implements. `WithEnv` values come after these defaults, so your entry for the same variable wins.
+
+With `WithProgramResume(true)`, the first process also gets the session's `OSC7577_TOKEN`. The engine removes `WT_SESSION_REAP` and `OSC7577_TOKEN` from both the inherited environment and `WithEnv`, so only its own values reach the process.
 
 ### Session reaping
 

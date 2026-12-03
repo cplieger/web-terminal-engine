@@ -879,3 +879,30 @@ func TestSessionManagerReaper_tracksClientPresence(t *testing.T) {
 		}
 	})
 }
+
+// TestCreateWith_panickingBuildReleasesTheManager pins that a Build that panics leaves
+// the manager usable: the panic reaches the caller and the next call does not block.
+func TestCreateWith_panickingBuildReleasesTheManager(t *testing.T) {
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("CreateWith with a panicking Build returned, want the panic")
+			}
+		}()
+		_, _ = m.CreateWith(CreateSpec{Build: func(SessionID) *Handler { panic("build") }})
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := m.Create(); err != nil {
+			t.Errorf("Create after a panicking Build: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Create after a panicking Build still blocked after 10s: the manager lock was left held")
+	}
+}

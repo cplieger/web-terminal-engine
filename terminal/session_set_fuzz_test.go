@@ -15,6 +15,16 @@ func FuzzParseSessionSet_roundtrip(f *testing.F) {
 	f.Add([]byte(`{"version":1,"sessions":[],"layout":{"selected":"left","handle":0.5}}{"version":1}`))
 	f.Add([]byte(`{"version":1,"sessions":[{"alias":"a","resume":"NaN"}],"layout":{"left":0,"selected":"left","handle":NaN}}`))
 	f.Add([]byte("{\"version\":1,\"sessions\":[{\"alias\":\"a\",\"resume\":\"r\xffr\"}],\"layout\":{\"left\":0,\"selected\":\"left\",\"handle\":0.5}}"))
+	f.Add([]byte(`{"version":1,"sessions":[{"alias":"a","programResume":{"argv":["prog","-s","<x>"],"cwd":"/w"}},` +
+		`{"programResume":null}],"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"sessions":[{"programResume":{"argv":["./x","\u0007"],"cwd":"w","pid":3}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"uid":0,"sessions":[{"alias":"a","programResume":{"argv":["prog","s"],"cwd":"/w"}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte(`{"version":1,"uid":1000,"sessions":[{"alias":"a","programResume":{"argv":["prog",null]}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
+	f.Add([]byte("{\"version\":1,\"uid\":0,\"sessions\":[{\"alias\":\"a\",\"programResume\":{\"argv\":[\"prog\",\"s\xff\"]}}]," +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		set, err := ParseSessionSet(data)
 		if err != nil {
@@ -23,8 +33,10 @@ func FuzzParseSessionSet_roundtrip(f *testing.F) {
 		if !json.Valid(data) {
 			t.Fatalf("ParseSessionSet accepted %q, which is not one JSON value", data)
 		}
-		if !utf8.Valid(data) {
-			t.Fatalf("ParseSessionSet accepted %q, which is not valid UTF-8", data)
+		for _, e := range set.Sessions {
+			if !utf8.ValidString(e.Alias + e.PinnedTitle + e.Resume) {
+				t.Fatalf("ParseSessionSet(%q) kept text that is not valid UTF-8: %+v", data, e)
+			}
 		}
 		again, err := json.Marshal(set)
 		if err != nil {

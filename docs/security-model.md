@@ -50,6 +50,18 @@ A `Cache-Control` header your own outer middleware already set stays as it is. T
 
 The engine logs one line when a session's process starts, and its `command` attribute holds the child's arguments. It is the only log line that carries them. When your arguments can contain a secret, such as a flag filled in from a setting, pass `WithCommandLogValue("[redacted]")`. The line then records that fixed value instead. An empty value is ignored and keeps the default.
 
+## Program resume tokens
+
+A session built with `WithProgramResume(true)` accepts `OSC 7577` reports, which name a command a host may run later as the server's user. [Program resume](program-resume.md) covers the protocol.
+
+The token in `OSC7577_TOKEN` is what keeps displayed text from creating a record. A file shown with `cat`, a log being followed or a program run over `ssh` does not know the token, so its reports fail the `mac` check and are ignored. A recording of the terminal's output holds only `mac` values, and a replayed report is ignored once its `time` is more than 60 seconds old or older than the session's last accepted report.
+
+The token does not defend against processes of the same user or root. They can read it from `/proc/<pid>/environ`, and the protocol treats them as trusted. It also does not defend against a program that holds the token with fewer rights than the server, such as a sandboxed tool. The program that starts such a child should remove `OSC7577_TOKEN` from its environment.
+
+The engine creates a new token for each session from a cryptographic random source and gives it only to the session's first process. It never logs the token, never puts it in an error, the wire, `SessionInfo` or the session set, and removes any inherited or `WithEnv` value.
+
+Records never reach a client. The REST list and the status stream leave them out. A stored session set that holds records is as sensitive as a shell startup file, so keep it readable by the server's user only.
+
 ## Replies that write into the PTY
 
 Two terminal features send their answer back into the program's input. They are the DECRQCRA rectangle checksum and the OSC 52 clipboard read-back. Both are answered only when `Screen.AllowScreenReport` is enabled, and they are off by default.

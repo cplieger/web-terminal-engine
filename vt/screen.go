@@ -72,7 +72,13 @@ type Screen struct {
 	// replies: DA, DSR, DECRQSS, XTGETTCAP, kitty progressive-enhancement
 	// queries, …); drained atomically via TakeResponse and written back to
 	// the PTY by the consumer.
-	response   []byte
+	response []byte
+	// resumeReports holds OSC 7577 report bodies queued for the consumer;
+	// drained via TakeProgramResumeReports.
+	resumeReports []string
+	// resumeHeld is an OSC 7577 body ended by ESC, held until the next byte
+	// shows whether the ESC began ST; nil when none is held.
+	resumeHeld *string
 	titleStack []titleEntry
 	// mainKbd/altKbd hold the kitty keyboard-protocol flags and push/pop stack
 	// for the main and alternate screens respectively (see kitty.go). They are
@@ -91,6 +97,8 @@ type Screen struct {
 	rightMargin      int
 	Height           int
 	Width            int
+	// resumeQueued is the OSC payload bytes resumeReports holds.
+	resumeQueued int
 	// Progress holds the last ConEmu OSC 9;4 progress state: -1 when none has
 	// been seen, else the state (0 off, 1 value, 2 error, 3 indeterminate,
 	// 4 paused). Set only by an OSC 9;4 sequence; a program that never emits
@@ -158,6 +166,7 @@ type Screen struct {
 	moreFix           bool
 	AllowScreenReport bool
 	paletteChanged    bool
+	programResume     bool
 }
 
 // TakeResponse returns the bytes the emulator queued for the application

@@ -35,16 +35,17 @@ The engine buffers at most 4096 bytes of an OSC payload, except an OSC 52 copy, 
 
 ## String terminators
 
-This table says what each byte does to an open string. In it, applied means the string ends and takes effect, and payload means the byte is part of the string, which stays open. Dropped, cancelled and ignored all mean the string ends without effect: dropped for an over-cap string, cancelled for CAN or SUB, and ignored for a string the engine never applies. An ESC that ends a string also starts the next escape sequence.
+This table says what each byte does to an open string. In it, applied means the string ends and takes effect, and payload means the byte is part of the string, which stays open. Dropped, cut, cancelled and ignored all mean the string ends without effect: dropped for an over-cap string, cut for an OSC 7577 report whose ESC another byte than `\` follows, cancelled for CAN or SUB, and ignored for a string the engine never applies. An ESC that ends a string also starts the next escape sequence.
 
 | String | BEL | `ESC \` (ST) | ESC and another byte | Raw `0x9C` | CAN or SUB | Over the cap |
 | --- | --- | --- | --- | --- | --- | --- |
 | OSC | applied | applied | applied | payload | cancelled | dropped |
+| OSC 7577 | applied | applied | cut | payload | cancelled | dropped |
 | DECRQSS or XTGETTCAP | payload | applied | applied | payload | cancelled | dropped, no reply |
 | Any other DCS | payload | ignored | ignored | payload | cancelled | ignored, no cap |
 | SOS, PM, APC | payload | ignored | ignored | payload | cancelled | ignored, no cap |
 
-The raw 8-bit ST byte (`0x9C`) is payload because in UTF-8 it is part of characters such as `Ü`.
+The raw 8-bit ST byte (`0x9C`) is payload because in UTF-8 it is part of characters such as `Ü`. An OSC 7577 report waits for the `\` of ST because the Program Resume Protocol ignores a report cut short.
 
 ## The kitty keyboard protocol
 

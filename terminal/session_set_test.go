@@ -63,7 +63,15 @@ func sameSetLayout(a, b SessionSetLayout) bool {
 }
 
 func sameSessionSet(a, b SessionSet) bool {
-	return a.Version == b.Version && slices.Equal(a.Sessions, b.Sessions) && sameSetLayout(a.Layout, b.Layout)
+	return a.Version == b.Version && slices.EqualFunc(a.Sessions, b.Sessions, sameSetEntry) && sameSetLayout(a.Layout, b.Layout)
+}
+
+// sameSetEntry compares entries by value, records included.
+func sameSetEntry(a, b SessionSetEntry) bool {
+	ra, rb := a.ProgramResume, b.ProgramResume
+	a.ProgramResume, b.ProgramResume = nil, nil
+	return a == b && (ra == nil) == (rb == nil) &&
+		(ra == nil || slices.Equal(ra.Argv, rb.Argv) && ra.Cwd == rb.Cwd)
 }
 
 func TestCaptureSessionSet(t *testing.T) {
@@ -109,6 +117,7 @@ func TestCaptureSessionSet(t *testing.T) {
 	}
 
 	want := SessionSet{
+		UID:     ownUID(),
 		Version: SessionSetVersion,
 		Sessions: []SessionSetEntry{
 			{Alias: "alias-b"},
@@ -118,8 +127,8 @@ func TestCaptureSessionSet(t *testing.T) {
 		},
 		Layout: SessionSetLayout{Left: new(1), Selected: PaneLeft, Handle: 0.3, Open: true},
 	}
-	if !slices.Equal(got.Sessions, want.Sessions) {
-		t.Errorf("Sessions = %+q, want %+q (exited dropped, crashed kept, oversize and invalid-UTF-8 tokens dropped)",
+	if !slices.EqualFunc(got.Sessions, want.Sessions, sameSetEntry) {
+		t.Errorf("Sessions = %+v, want %+v (exited dropped, crashed kept, oversize and invalid-UTF-8 tokens dropped)",
 			got.Sessions, want.Sessions)
 	}
 	if !sameSetLayout(got.Layout, want.Layout) {
@@ -151,8 +160,8 @@ func TestCaptureSessionSet_readsExitLive(t *testing.T) {
 	}
 	got := m.CaptureSessionSet(func(SessionInfo) string { return "" })
 	want := []SessionSetEntry{{Alias: "alias-live"}}
-	if !slices.Equal(got.Sessions, want) {
-		t.Errorf("Sessions = %+q, want %+q (the exited session left out before any sweep)", got.Sessions, want)
+	if !slices.EqualFunc(got.Sessions, want, sameSetEntry) {
+		t.Errorf("Sessions = %+v, want %+v (the exited session left out before any sweep)", got.Sessions, want)
 	}
 }
 
@@ -243,6 +252,12 @@ func TestParseSessionSet_refuses(t *testing.T) {
 		{"an unsanitized title", set(`{"alias":"a","pinnedTitle":"fix\u0007 build"}`, closedLeft)},
 		{"an oversize resume token", set(`{"alias":"a","resume":"`+strings.Repeat("r", MaxResumeTokenBytes+1)+`"}`, closedLeft)},
 		{"invalid UTF-8 in a resume token", set("{\"alias\":\"a\",\"resume\":\"r\xffr\"}", closedLeft)},
+		{"invalid UTF-8 in a pinned title", set("{\"alias\":\"a\",\"pinnedTitle\":\"fix\xff\"}", closedLeft)},
+		{"an unpaired surrogate escape in a resume token", set(`{"alias":"a","resume":"r\ud800r"}`, closedLeft)},
+		{"an unpaired surrogate escape in an alias", set(`{"alias":"a\udc00"}`, closedLeft)},
+		{"a null alias", set(`{"alias":null}`, closedLeft)},
+		{"a null pinned title", set(`{"alias":"a","pinnedTitle":null}`, closedLeft)},
+		{"a null resume token", set(`{"alias":"a","resume":null}`, closedLeft)},
 		{"selected on an empty pane", set(entries(2), `{"left":null,"right":1,"selected":"left","handle":0.5,"open":true}`)},
 		{"an invalid selected", set(entries(1), `{"left":0,"selected":"middle","handle":0.5,"open":false}`)},
 	}

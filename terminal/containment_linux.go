@@ -187,6 +187,16 @@ func (c *Containment) probeSpawn() error {
 	return probeCloneIntoCgroup(fd)
 }
 
+// containmentProbe is the probe's command. Its environment is empty: should
+// the path exist in an embedding image, it must not inherit the server's
+// secrets.
+func containmentProbe(cgroupFD int) *exec.Cmd {
+	cmd := exec.CommandContext(context.Background(), "/nonexistent/web-terminal-engine-containment-probe")
+	cmd.Env = []string{}
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: cgroupFD}
+	return cmd
+}
+
 // scratchCgroup creates (or recreates) the throwaway cgroup the two probes use.
 func (c *Containment) scratchCgroup() (string, error) {
 	dir := c.path(containProbeLeaf)
@@ -204,9 +214,7 @@ func (c *Containment) scratchCgroup() (string, error) {
 // to borrow: ENOENT means clone3 succeeded and only exec failed, the pass.
 // ENOSYS is usually a seccomp profile; any other error is reported as-is.
 func probeCloneIntoCgroup(cgroupFD int) error {
-	cmd := exec.CommandContext(context.Background(), "/nonexistent/web-terminal-engine-containment-probe")
-	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: cgroupFD}
-	err := cmd.Run()
+	err := containmentProbe(cgroupFD).Run()
 	switch {
 	case errors.Is(err, syscall.ENOENT):
 		return nil

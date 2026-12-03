@@ -101,6 +101,7 @@ func TestOSC7501DiscardRules(t *testing.T) {
 		{"msg over 2732 bytes encoded", "state=done:msg=" + strings.Repeat("QUFB", 684)},
 		{"msg over 2048 bytes decoded", "state=done:msg=" + strings.TrimRight(b64(strings.Repeat("a", 2049)), "=")},
 		{"title over 256 bytes encoded", "state=done:title=" + strings.Repeat("QUFB", 65)},
+		{"title at 193 bytes decoded", "state=done:title=" + b64(strings.Repeat("a", 193))},
 		{"payload over the OSC cap", "state=done:pad=" + strings.Repeat("a", maxOSCLen)},
 	}
 	for _, c := range cases {
@@ -373,6 +374,7 @@ func TestOSC7501LimitsAccepted(t *testing.T) {
 		{"app at 32 bytes", "state=done:app=" + strings.Repeat("a", 32)},
 		{"msg at 2048 bytes decoded", "state=done:msg=" + strings.TrimRight(b64(strings.Repeat("a", 2048)), "=")},
 		{"title at 192 bytes decoded", "state=done:title=" + b64(strings.Repeat("a", 192))},
+		{"a child with a 192-byte title", "state=blocked:kind=permission:id=m1:title=" + b64(strings.Repeat("é", 96)) + ":app=a"},
 		{"empty msg", "state=done:msg="},
 	}
 	for _, c := range cases {

@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 )
@@ -66,22 +65,6 @@ func (s *sessionReap) envPair() string {
 		return ""
 	}
 	return reapMarkerEnv + "=" + s.marker
-}
-
-// stripReapMarker drops any assignment to the marker key from env. os/exec
-// keeps the last value of a repeated key, so a later assignment would
-// replace the engine's marker and silently disable reaping. childEnv strips
-// both WithEnv and the inherited environment, which carries a live marker for
-// a server started inside a session.
-func stripReapMarker(env []string) []string {
-	prefix := reapMarkerEnv + "="
-	out := env[:0:0]
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, prefix) {
-			out = append(out, kv)
-		}
-	}
-	return out
 }
 
 // teardown reclaims whatever the session's tree left behind. Nil-safe and

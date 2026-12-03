@@ -13,6 +13,7 @@ import (
 const (
 	codeSessionUnknown           httpserver.ErrorCode = "session_unknown"
 	codeSessionShuttingDown      httpserver.ErrorCode = "session_shutting_down"
+	codeSessionCloseUnsaved      httpserver.ErrorCode = "session_close_unsaved"
 	codeSessionBodyInvalid       httpserver.ErrorCode = "session_body_invalid"
 	codeSessionTitleEmpty        httpserver.ErrorCode = "session_title_empty"
 	codeSessionOrderStale        httpserver.ErrorCode = "session_order_stale"
@@ -32,10 +33,12 @@ const ErrorCodeRestoring httpserver.ErrorCode = "session_restoring"
 
 // codeSpecs holds exactly the codes this package answers that httpserver's own
 // CodeSpecs does not list; httpservertest.CheckCodeSpecs holds it to the
-// source. No refusal changes anything, so each is safe to resend once fixed.
+// source. Only session_close_unsaved follows a change, the close; every other
+// refusal changes nothing and is safe to resend once fixed.
 var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 	codeSessionUnknown:           {Status: http.StatusNotFound, Remediation: "List the sessions again: this one was closed or never existed.", NoEffect: true},
 	codeSessionShuttingDown:      {Status: http.StatusServiceUnavailable, Remediation: "Retry once the server has restarted.", NoEffect: true},
+	codeSessionCloseUnsaved:      {Status: http.StatusServiceUnavailable, Remediation: "The session is closed, but the saved session set still holds it and the server keeps retrying the save; check the server's storage, or the session returns at the next start."},
 	ErrorCodeRestoring:           {Status: http.StatusServiceUnavailable, Remediation: "Retry after Retry-After: the server is restoring its saved sessions.", NoEffect: true},
 	codeSessionBodyInvalid:       {Status: http.StatusBadRequest, Remediation: "Send one JSON object with the fields this route documents, and nothing after it.", NoEffect: true},
 	codeSessionTitleEmpty:        {Status: http.StatusBadRequest, Remediation: "Send a title with visible text, or DELETE the pinned title to clear it.", NoEffect: true},

@@ -94,13 +94,14 @@ func oscCommand(payload []byte) int {
 	return int(n)
 }
 
-// dispatchOsc processes the buffered OSC payload and resets the buffer. A
-// payload over its cap is dropped whole: its cut prefix would apply a
-// different value, such as a shorter clipboard text or another link target.
-// An OSC 52 over MaxOSC52Len is refused instead, so the client can say so.
+// dispatchOsc processes the buffered OSC payload and resets the buffer; end
+// is the byte that ended it, BEL or the ESC of a terminator. A payload over
+// its cap is dropped whole: its cut prefix would apply a different value,
+// such as a shorter clipboard text or another link target. An OSC 52 over
+// MaxOSC52Len is refused instead, so the client can say so.
 //
 //nolint:gocyclo // flat dispatch over the OSC command ids
-func (s *Screen) dispatchOsc() {
+func (s *Screen) dispatchOsc(end byte) {
 	payload := s.oscBuf
 	s.resetOscBuf()
 
@@ -159,6 +160,8 @@ func (s *Screen) dispatchOsc() {
 		}
 	case 7501:
 		s.handleOsc7501(data)
+	case 7577:
+		s.handleOsc7577(data, end)
 	case 110, 111, 112, 113, 114, 115, 116, 117, 118, 119:
 		// OSC 11x resets OSC 1x (slot id-100) by dropping its stored override.
 		if s.dynColors != nil {

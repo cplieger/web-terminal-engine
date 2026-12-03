@@ -56,7 +56,7 @@ func ExampleSessionManager_CaptureSessionSet() {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for range tick.C {
-		data, err := json.Marshal(m.CaptureSessionSet(func(terminal.SessionInfo) string { return "" }))
+		data, err := json.Marshal(m.CaptureSessionSet(nil))
 		if err != nil || bytes.Equal(data, last) {
 			continue
 		}

@@ -5,6 +5,7 @@ package vt
 // Write() calls so partial sequences split across reads are handled correctly.
 
 func (s *Screen) feed(b byte) {
+	s.settleResumeReport(b)
 	// UTF-8 continuation handling (only in Ground state).
 	if s.utf8Len > 0 {
 		if b&0xC0 == 0x80 {
@@ -91,7 +92,7 @@ func (s *Screen) doAction(act action, b byte) {
 	case actOscPut:
 		s.oscPut(b)
 	case actOscEnd:
-		s.dispatchOsc()
+		s.dispatchOsc(b)
 	case actIgnore:
 		// do nothing
 	}

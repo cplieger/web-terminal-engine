@@ -14,6 +14,7 @@ const (
 	dropped
 	cancelled
 	ignored
+	cut
 	payload
 )
 
@@ -34,6 +35,9 @@ func TestStringTermination(t *testing.T) {
 		{"OSC", []kind{
 			{"osc", "\x1b]2;t", "\x1b]2;" + pad},
 		}, [6]stringOutcome{applied, applied, applied, payload, cancelled, dropped}},
+		{"OSC_7577", []kind{
+			{"osc7577", "\x1b]7577;x", "\x1b]7577;" + pad},
+		}, [6]stringOutcome{applied, applied, cut, payload, cancelled, dropped}},
 		{"DCS_query", []kind{
 			{"decrqss", "\x1bP$qm", "\x1bP$q" + strings.Repeat("m", maxDCSLen+1)},
 			{"xtgettcap", "\x1bP+q436F", "\x1bP+q" + strings.Repeat("436F;", maxDCSLen/5+1)},
@@ -70,13 +74,13 @@ func TestStringTermination(t *testing.T) {
 				want := row.cells[ci]
 				for _, tm := range col.terms {
 					t.Run(row.name+"_"+k.name+"_"+tm.name, func(t *testing.T) {
-						s := New(2, 10)
+						s := New(2, 10, WithProgramResume(true))
 						in := k.open
 						if col.overCap {
 							in = k.over
 						}
 						s.Write([]byte(in + tm.bytes + "X"))
-						gotApplied := s.Title != "" || len(s.response) > 0
+						gotApplied := s.Title != "" || len(s.response) > 0 || len(s.TakeProgramResumeReports()) > 0
 						if gotApplied != (want == applied) {
 							t.Errorf("handler ran = %v, want %v (Title %q, reply %q)", gotApplied, want == applied, s.Title, s.response)
 						}

@@ -192,7 +192,13 @@ func TestManagerShutdownNamesTheOutstandingCount(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Shutdown(expired ctx) = %v, want an error wrapping context.DeadlineExceeded", err)
 	}
-	if want := "2 of 2 session teardowns unfinished"; !strings.Contains(err.Error(), want) {
+	if !errors.Is(err, ErrTeardownUnfinished) {
+		t.Errorf("Shutdown(expired ctx) = %v, want an error wrapping ErrTeardownUnfinished", err)
+	}
+	if errors.Is(err, ErrSaveUnfinished) {
+		t.Errorf("Shutdown(expired ctx) = %v with no saver, want no ErrSaveUnfinished", err)
+	}
+	if want := "2 of 2 sessions"; !strings.Contains(err.Error(), want) {
 		t.Errorf("Shutdown(expired ctx) error = %q, want it to contain %q", err.Error(), want)
 	}
 }

@@ -183,8 +183,11 @@ export interface MouseController {
   touchOwned?(e: Event): boolean;
   /**
    * Ends a touch swipe or fling and drops a queued hover; a tap already lifted
-   * stays the program's. The host calls it when another control in the same
-   * window takes focus from the terminal. Optional, like `touchOwned`.
+   * stays the program's. The host calls it whenever focus moves to another
+   * control in the same window, from the terminal or not (a capture `focusin`
+   * on the document); where focus already rests is no signal, because a swipe
+   * moves no focus. `setClientFocus` does not call it. Optional, like
+   * `touchOwned`.
    */
   interruptGesture?(): void;
   /**

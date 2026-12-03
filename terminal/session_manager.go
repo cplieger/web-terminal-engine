@@ -1069,15 +1069,11 @@ var ErrTeardownUnfinished = errors.New("terminal: session teardown unfinished")
 
 // Shutdown ends every session and waits for their teardown, bounded by ctx;
 // its error wraps ctx.Err() and ErrTeardownUnfinished, naming the unfinished
-// teardowns. With
-// WithSessionSetSave it first saves the set as it stood at the call, records
-// read before each close included, and wraps ErrSaveUnfinished when that save
-// failed or outlasted ctx; no save starts after a nil return. A manager is
-// single-use: later creates return ErrManagerClosed. Sessions are all
-// signalled before any is waited on, so their teardown windows overlap.
-// Calls share the first call's teardown and save: a later or concurrent call
-// returns that save's error, or ErrSaveUnfinished when ctx ends first, and
-// waits for the teardown within its own ctx.
+// teardowns. With WithSessionSetSave it first saves the set as it stood at
+// the call and wraps ErrSaveUnfinished when that save failed or outlasted ctx;
+// no save starts after a nil return. Later creates return ErrManagerClosed.
+// Every call shares the first call's teardown and save, each waiting within
+// its own ctx. docs/sessions.md and docs/session-restore.md give the rules.
 func (m *SessionManager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	if run := m.shutdown; run != nil {

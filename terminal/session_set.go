@@ -458,15 +458,12 @@ type RestoreResult struct {
 
 // RestoreSessionSet re-creates set through plan, then applies the stored order
 // and layout unless a client set its own while the restore ran. It blocks until
-// done, while POST /api/sessions and GET /api/sessions/layout answer 503
-// (RestoringMessage). It returns ErrRestoreRunning while another call runs,
-// ErrRestoreDone while a saving manager still saves an earlier call's
-// deferred, failed or unreached entries, and ctx.Err() or ErrManagerClosed
-// with the partial result when it stopped early.
-// set is only read. plan gets an entry's record only when set.UID is this
-// process's effective user id and before its Expires; an Exited entry whose
-// record expired never reaches plan, and one whose record is withheld for
-// another user's set reaches it as a fresh entry.
+// done, while POST /api/sessions and GET /api/sessions/layout answer 503. It
+// returns ErrRestoreRunning while another call runs, ErrRestoreDone while a
+// saving manager still saves an earlier call's entries, and ctx.Err() or
+// ErrManagerClosed with the partial result when it stopped early. set is only
+// read. plan gets an entry's record only when set.UID is this process's
+// effective user id and before its Expires; docs/session-restore.md has more.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {

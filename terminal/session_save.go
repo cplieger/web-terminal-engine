@@ -16,12 +16,11 @@ import (
 // WithSessionSetSave has the manager keep its session set saved through save,
 // called one capture at a time on a worker of its own, never on a session's
 // reader, after every change; resume, the host's token for a session, runs on
-// the same worker. A record change is published (ProgramResume,
-// List, CaptureSessionSet) only once a save holding it returned nil; a failed
-// save is retried a second later. save gets a context Shutdown's return
-// cancels, and may call List but not Shutdown. docs/session-restore.md
-// "Saving the set" lists the changes, the restore and DELETE rules; Shutdown
-// makes the last save.
+// the same worker. A record change is published (ProgramResume, List,
+// CaptureSessionSet) only once a save holding it returned nil; a failed save
+// is retried a second later. save gets a context Shutdown's return cancels,
+// and may call List but not Shutdown. docs/session-restore.md "Saving the
+// set" has the rules; Shutdown makes the last save.
 func WithSessionSetSave(save func(context.Context, SessionSet) error, resume func(SessionInfo) string) ManagerOption {
 	return func(c *managerConfig) { c.save, c.saveResume = save, resume }
 }

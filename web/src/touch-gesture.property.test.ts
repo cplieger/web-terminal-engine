@@ -49,6 +49,7 @@ type Command =
   | { readonly c: "disarm" }
   | { readonly c: "frame" }
   | { readonly c: "hidden" }
+  | { readonly c: "blur" }
   // A mouse event far from every finger, physical or touch-derived.
   | {
       readonly c: "mouse";
@@ -114,6 +115,7 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 1, arbitrary: fc.constant({ c: "disarm" as const }) },
   { weight: 4, arbitrary: fc.constant({ c: "frame" as const }) },
   { weight: 1, arbitrary: fc.constant({ c: "hidden" as const }) },
+  { weight: 1, arbitrary: fc.constant({ c: "blur" as const }) },
   {
     weight: 2,
     arbitrary: fc.record({
@@ -484,6 +486,14 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
           resetAll("reset");
         }
         yield* apply({ type: "hidden" });
+        break;
+      case "blur":
+        // As on a hidden page, but what each touch landed on is unchanged.
+        for (const k of [...fingers.keys()]) {
+          liftUnseen(k);
+        }
+        fling = "none";
+        yield* apply({ type: "blur" });
         break;
       case "mouse":
         if (cmd.source === "physical" && (cmd.kind === "down" || cmd.kind === "wheel")) {

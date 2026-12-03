@@ -183,7 +183,8 @@ export interface MouseController {
   touchOwned?(e: Event): boolean;
   /**
    * Ends a touch swipe or fling and drops a queued hover, for a terminal that
-   * lost input focus while its window kept it. Optional, like `touchOwned`.
+   * lost input focus while its window kept it; a tap already lifted stays the
+   * program's. Optional, like `touchOwned`.
    */
   interruptGesture?(): void;
   /**
@@ -413,7 +414,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     doc.removeEventListener("freeze", onLeave);
     win?.removeEventListener("pagehide", onLeave);
     win?.removeEventListener("pageshow", onShow);
-    win?.removeEventListener("blur", onLeave);
+    win?.removeEventListener("blur", onInterrupt);
     if (gesture.cancelling) {
       setCancelling(false);
     }
@@ -653,7 +654,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // Another control taking a touch's pointer capture takes its drag.
   function onLostCapture(e: PointerEvent): void {
     if (!endedPointers.delete(e.pointerId) && e.pointerType === "touch") {
-      onLeave();
+      onInterrupt();
     }
   }
 
@@ -662,7 +663,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // the terminal's even outside the element, and a child's own dispatch inside
   // it cannot interleave a second classification.
   function onButtonCapture(e: MouseEvent): void {
-    if (classified.has(e)) {
+    if (classified.has(e) || deferToElement(e)) {
       return;
     }
     classified.add(e);
@@ -671,6 +672,13 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       return;
     }
     heardAt.set(e, epoch);
+  }
+
+  // At the document an event from inside a shadow root is retargeted to its
+  // host (https://dom.spec.whatwg.org/#retarget), so while the terminal is
+  // shown only the element's own listener sees whether the event is its.
+  function deferToElement(e: MouseEvent): boolean {
+    return e.currentTarget === doc && !inside(e.target) && shown();
   }
 
   // Whether the element's own listener may report `e`: the capture listener let
@@ -695,7 +703,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // Captured on the document, so a suppressed touch's click is stopped before
   // any link handler runs.
   function onClick(e: MouseEvent): void {
-    if (classified.has(e)) {
+    if (classified.has(e) || deferToElement(e)) {
       return;
     }
     classified.add(e);
@@ -1058,7 +1066,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
 
   // A hidden page delivers no frames and may deliver no lift: the first frame
   // after it returns would send a whole fling at once, or one launched unseen.
-  // A window that lost focus to another window or a frame takes the input with it.
   function onVisibility(): void {
     if (doc.visibilityState === "hidden") {
       onLeave();
@@ -1076,6 +1083,13 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     invalidate();
     if (touch) {
       dispatch({ type: "hidden" });
+    }
+  }
+
+  function onInterrupt(): void {
+    invalidate();
+    if (touch) {
+      dispatch({ type: "blur" });
     }
   }
 
@@ -1242,7 +1256,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     doc.addEventListener("freeze", onLeave);
     win?.addEventListener("pagehide", onLeave);
     win?.addEventListener("pageshow", onShow);
-    win?.addEventListener("blur", onLeave);
+    win?.addEventListener("blur", onInterrupt);
     if (modes.subscribe !== undefined) {
       for (const type of POINTER_EVENTS) {
         termEl.addEventListener(type, onPointer, { passive: true, capture: true });
@@ -1268,7 +1282,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     disarmGesture,
     touchClaimed: () => gesture.claimed,
     touchOwned,
-    interruptGesture: onLeave,
+    interruptGesture: onInterrupt,
     dispose,
   };
 }

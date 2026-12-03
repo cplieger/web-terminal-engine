@@ -126,8 +126,14 @@ export type GestureEvent =
   /** The terminal now shows another session. */
   | { readonly type: "disarm" }
   | (Clock & { readonly type: "frame" })
-  /** The page was hidden or lost input focus: it may deliver no frames and no lift. */
+  /** The page was hidden: it may deliver no frames and no lift. */
   | { readonly type: "hidden" }
+  /**
+   * The terminal lost input focus or its touch's pointer capture while the page
+   * stayed shown: the gesture ends as on a hidden page, but what is under each
+   * finger is unchanged, so every touch keeps its own compatibility events.
+   */
+  | { readonly type: "blur" }
   | {
       readonly type: "mouse";
       readonly t: number;
@@ -379,7 +385,8 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       reset(d, "disarm");
       break;
     case "hidden":
-      reset(d, "hidden");
+    case "blur":
+      reset(d, event.type);
       break;
     case "frame":
       onFrame(d, event);
@@ -416,16 +423,16 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
 // Ends whatever the gesture was doing, and makes every earlier touch's
 // compatibility events the terminal's (`owned`): they were aimed at what the
 // terminal showed before. A finger still down is ignored until it lifts; after
-// a session switch its end is cancelled too. A hidden page may never deliver
-// the lifts, so its paths are let go; its contacts and their open guards stay
-// until they lift or a later touch list shows them gone, as compatibility
-// events follow a lift, not a hide. With tracking off a hidden page owns no
-// touch, as no program saw it.
-function reset(d: Draft, kind: "disarm" | "rekey" | "hidden"): void {
-  if (kind !== "hidden" || d.mode !== "off") {
+// a session switch its end is cancelled too. A hidden or blurred page may never
+// deliver the lifts, so its paths are let go; its contacts and their open
+// guards stay until they lift or a later touch list shows them gone, as
+// compatibility events follow a lift, not a hide. With tracking off a hidden
+// page owns no touch, as no program saw it; a blur owns none either way.
+function reset(d: Draft, kind: "disarm" | "rekey" | "hidden" | "blur"): void {
+  if (kind === "disarm" || kind === "rekey" || (kind === "hidden" && d.mode !== "off")) {
     d.generation++;
   }
-  if (kind === "hidden") {
+  if (kind === "hidden" || kind === "blur") {
     for (const c of [...d.contacts.values()]) {
       d.contacts.set(c.id, { ...c, unheard: true });
     }

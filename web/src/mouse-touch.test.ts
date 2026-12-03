@@ -1200,6 +1200,7 @@ function mouseAt(
     buttons: type === "mousedown" ? 1 : 0,
     bubbles: true,
     cancelable: true,
+    composed: true,
   });
   Object.defineProperty(ev, "timeStamp", { value: t });
   now = t;
@@ -3619,4 +3620,110 @@ describe("a payload sender that stalls", () => {
     expect(allowed(times)).toBe(true);
     expect(sent).toEqual(Array<string>(1200).fill(wheel(65, 3, 3001)));
   });
+});
+
+// A tap at (16, 200) under tracking, `between` after its end, then the
+// browser's press, release and click on the terminal.
+describe("a tap whose input is interrupted before its mouse events", () => {
+  function tap(between: (term: HTMLElement, mouse: MouseController) => void): {
+    sent: string[];
+    clickStopped: boolean;
+  } {
+    track(1000);
+    const { term, sent, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    end(term, { x: 16, y: 200 }, 1040);
+    between(term, mouse);
+    mouseAt("mousedown", term, 16, 200, 1050);
+    mouseAt("mouseup", term, 16, 200, 1051);
+    const click = mouseAt("click", term, 16, 200, 1052);
+    return { sent, clickStopped: click.defaultPrevented };
+  }
+  const reported = { sent: [press(3, 13), release(3, 13)], clickStopped: false };
+
+  it("by its window losing focus, reports the press and release and keeps the click", () => {
+    expect(
+      tap(() => {
+        window.dispatchEvent(new FocusEvent("blur"));
+      }),
+    ).toEqual(reported);
+  });
+
+  it("by the host reporting the terminal lost focus, reports the press and release and keeps the click", () => {
+    expect(
+      tap((_term, mouse) => {
+        mouse.interruptGesture();
+      }),
+    ).toEqual(reported);
+  });
+
+  it("by another control taking its pointer capture, reports the press and release and keeps the click", () => {
+    expect(
+      tap((term) => {
+        term.dispatchEvent(
+          new PointerEvent("lostpointercapture", {
+            pointerType: "touch",
+            pointerId: 7,
+            bubbles: true,
+          }),
+        );
+      }),
+    ).toEqual(reported);
+  });
+
+  it("by the page hiding, reports nothing and stops the click", () => {
+    expect(
+      tap(() => {
+        const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        vis.mockRestore();
+      }),
+    ).toEqual({ sent: [], clickStopped: true });
+  });
+});
+
+describe("a terminal inside a shadow root", () => {
+  function mount(mode: ShadowRootMode): { term: HTMLElement; sent: string[] } {
+    const host = document.createElement("div");
+    document.body.append(host);
+    onTestFinished(() => {
+      host.remove();
+    });
+    const root = host.attachShadow({ mode });
+    const term = document.createElement("div");
+    term.style.height = "400px";
+    root.append(term);
+    return { term, sent: setup(term).sent };
+  }
+
+  it.each(["open", "closed"] as const)(
+    "%s: a tap that stops a fling, its end uncancelable, reports no press and its click is stopped",
+    (mode) => {
+      track(1000);
+      const { term, sent } = mount(mode);
+      const { lift } = flick(term, 1000, 6, 2);
+      frame(lift + 16);
+      const atStop = sent.length;
+      start(term, { x: 16, y: 200 }, lift + 20);
+      fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+      mouseAt("mousedown", term, 16, 200, lift + 45);
+      mouseAt("mouseup", term, 16, 200, lift + 46);
+      const click = mouseAt("click", term, 16, 200, lift + 47);
+      expect([sent.length - atStop, click.defaultPrevented]).toEqual([0, true]);
+    },
+  );
+
+  it.each(["open", "closed"] as const)(
+    "%s: a plain tap reports its press and release and keeps its click",
+    (mode) => {
+      track(1000);
+      const { term, sent } = mount(mode);
+      start(term, { x: 16, y: 200 }, 1000);
+      end(term, { x: 16, y: 200 }, 1040);
+      mouseAt("mousedown", term, 16, 200, 1045);
+      mouseAt("mouseup", term, 16, 200, 1046);
+      const click = mouseAt("click", term, 16, 200, 1047);
+      expect([sent.length, click.defaultPrevented]).toEqual([2, false]);
+    },
+  );
 });

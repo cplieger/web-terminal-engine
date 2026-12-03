@@ -94,6 +94,7 @@ const eventTypes: Record<EventType, true> = {
   disarm: true,
   frame: true,
   hidden: true,
+  blur: true,
   mouse: true,
   history: true,
   unsent: true,
@@ -217,6 +218,7 @@ type Variant =
   | "disarm"
   | "frame"
   | "hidden"
+  | "blur"
   | MouseVariant
   | "history room 0"
   | "history room 40"
@@ -281,6 +283,7 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
   disarm: () => ({ type: "disarm" }),
   frame: (f) => ({ type: "frame", ...at(f.t + 16) }),
   hidden: () => ({ type: "hidden" }),
+  blur: () => ({ type: "blur" }),
   ...mouseVariants,
   "history room 0": () => ({ type: "history", room: 0 }),
   "history room 40": () => ({ type: "history", room: 40 }),
@@ -341,6 +344,7 @@ const table: Record<FixtureName, Rows> = {
       "tracking pixels",
       "disarm",
       "hidden",
+      "blur",
       ...allMouse,
     ],
   },
@@ -360,6 +364,7 @@ const table: Record<FixtureName, Rows> = {
       "tracking pixels",
       "disarm",
       "hidden",
+      "blur",
       ...allMouse.filter((m) => !/(down|move|click) touch/.test(m)),
     ],
   },
@@ -377,6 +382,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1",
+    blur: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
     quiet: [...unsentQuiet, ...steady, ...allMouse],
@@ -393,6 +399,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1, unlisten 2",
+    blur: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
     quiet: [...unsentQuiet, "rest", ...steady, ...allMouse],
@@ -410,6 +417,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1",
+    blur: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
     unsent: "wheel-drag: frames true",
@@ -428,6 +436,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 1, unlisten 2",
+    blur: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
     quiet: [...unsentQuiet, ...steady, ...allMouse],
@@ -445,6 +454,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 2",
+    blur: "released: unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 2",
     quiet: [...unsentQuiet, ...steady, ...allMouse],
@@ -458,6 +468,7 @@ const table: Record<FixtureName, Rows> = {
     // 812.5 px to coast; 16 ms in, 39.0 px of it: two rows.
     frame: "fling: wheel 65x2, frames true",
     hidden: "idle: frames false",
+    blur: "idle: frames false",
     "mouse down physical": "idle: frames false",
     "mouse wheel physical": "idle: frames false",
     "tracking 1003": "idle: frames false",
@@ -479,6 +490,7 @@ const table: Record<FixtureName, Rows> = {
     disarm: "idle: frames false",
     frame: "fling: history 39, frames true",
     hidden: "idle: frames false",
+    blur: "idle: frames false",
     "mouse down physical": "idle: frames false",
     "mouse wheel physical": "idle: frames false",
     "history room 0": "idle: frames false",
@@ -506,6 +518,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 3",
+    blur: "released: unlisten 3",
     // A compatibility press or click shows the catch lifted unheard.
     "mouse down touch": "idle: suppress, unlisten 3",
     "mouse move touch": "pending: suppress",
@@ -529,6 +542,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released: listen 1",
     disarm: "released: listen 1",
     hidden: "released:",
+    blur: "released:",
     "tracking 1003": "released: listen 1",
     quiet: [
       ...unsentQuiet,
@@ -546,6 +560,7 @@ const table: Record<FixtureName, Rows> = {
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
     hidden: "released: unlisten 1",
+    blur: "released: unlisten 1",
     quiet: [
       ...unsentQuiet,
       "tracking 1003",
@@ -1215,5 +1230,48 @@ describe("a two-finger drag left to its second finger", () => {
       end(48, [point(B, 124, 180)]),
     ]);
     expect([lifted.phase.kind, lifted.frames]).toEqual(["idle", false]);
+  });
+});
+
+describe("a terminal that loses input focus while the page stays shown", () => {
+  const mouse = (kind: "down" | "up" | "click", t: number): GestureEvent => ({
+    type: "mouse",
+    t,
+    kind,
+    source: "touch",
+    x: 50,
+    y: 50,
+  });
+
+  it("ends a fling", () => {
+    const r = step(fixtures["wheel fling"]().state, { type: "blur" });
+    expect([r.state.phase.kind, r.effects]).toEqual(["idle", [{ type: "frames", on: false }]]);
+  });
+
+  it("leaves a lifted tap's press, release and click to be reported", () => {
+    let s = run(tracking(), [
+      start(0, point(C, 50, 50)),
+      end(10, [point(C, 50, 50)], [], false),
+      { type: "blur" },
+    ]);
+    const effects: string[][] = [];
+    for (const [i, kind] of (["down", "up", "click"] as const).entries()) {
+      const r = step(s, mouse(kind, 20 + i));
+      effects.push(r.effects.map(describeEffect));
+      s = r.state;
+    }
+    expect([s.phase.kind, effects]).toEqual(["idle", [[], [], []]]);
+  });
+
+  it("leaves a finger still down no part of a later gesture, and its own tap", () => {
+    const s = run(fixtures["pending one"]().state, [{ type: "blur" }]);
+    const r = step(s, {
+      ...start(3000, point(D, 60, 300)),
+      active: [{ id: A, x: 100, y: 200, target: null }, point(D, 60, 300)],
+    });
+    expect([r.state.phase.kind, ownsTouch(s, { t: 3000, x: 100, y: 200, ids: [A] })]).toEqual([
+      "released",
+      false,
+    ]);
   });
 });

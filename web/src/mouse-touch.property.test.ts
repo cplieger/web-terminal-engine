@@ -48,6 +48,7 @@ type Command =
   | { readonly c: "known"; readonly known: boolean }
   | { readonly c: "disarm" }
   | { readonly c: "hidden" }
+  | { readonly c: "blur" }
   | { readonly c: "repaint"; readonly row: number }
   | { readonly c: "trackpad" }
   | { readonly c: "frames"; readonly n: number }
@@ -112,6 +113,7 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ c: fc.constant("known" as const), known: fc.boolean() }) },
   { weight: 1, arbitrary: fc.constant({ c: "disarm" as const }) },
   { weight: 1, arbitrary: fc.constant({ c: "hidden" as const }) },
+  { weight: 1, arbitrary: fc.constant({ c: "blur" as const }) },
   { weight: 1, arbitrary: fc.record({ c: fc.constant("repaint" as const), row }) },
   { weight: 1, arbitrary: fc.constant({ c: "trackpad" as const }) },
   {
@@ -613,6 +615,14 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
         hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
         hidden = false;
+        return;
+      case "blur":
+        // As on a hidden page, but what each touch landed on is unchanged.
+        for (const k of [...fingers.keys()]) {
+          lift(k, false, false);
+        }
+        fling = "none";
+        window.dispatchEvent(new FocusEvent("blur"));
         return;
       case "repaint": {
         const old = rows[cmd.row];

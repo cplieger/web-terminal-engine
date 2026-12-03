@@ -49,6 +49,15 @@ func run(logPath string, alt bool, mouse, lines int) error {
 		return fmt.Errorf("raw mode: %w", err)
 	}
 
+	if err := writeStart(alt, mouse, lines); err != nil {
+		return err
+	}
+	return serve(sink)
+}
+
+// writeStart prints the numbered history lines, then turns on the requested
+// screen and mouse modes.
+func writeStart(alt bool, mouse, lines int) error {
 	var out strings.Builder
 	for i := range lines {
 		fmt.Fprintf(&out, "line %d\r\n", i)
@@ -62,7 +71,12 @@ func run(logPath string, alt bool, mouse, lines int) error {
 	if _, err := os.Stdout.WriteString(out.String()); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
+	return nil
+}
 
+// serve logs every byte read from stdin and repaints after each read until
+// stdin ends.
+func serve(sink *os.File) error {
 	// It paints at start and on each resize too, so the rows are full-width
 	// spans before the first touch whenever the server sizes the PTY.
 	var mu sync.Mutex

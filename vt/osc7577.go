@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -132,7 +131,7 @@ func programResumeTime(signed string, now time.Time) (unix int64, reason string)
 		if key != "time" {
 			continue
 		}
-		t, ok := parseProgramResumeNumber(value, math.MaxInt64)
+		t, ok := parseProgramResumeNumber(value, 64)
 		if !ok {
 			return 0, "time malformed or too large"
 		}
@@ -145,13 +144,14 @@ func programResumeTime(signed string, now time.Time) (unix int64, reason string)
 	return 0, "time missing"
 }
 
-// parseProgramResumeNumber reads [1-9][0-9]* up to limit.
-func parseProgramResumeNumber(v string, limit int64) (int64, bool) {
+// parseProgramResumeNumber reads [1-9][0-9]* that fits a signed bitSize-bit
+// integer.
+func parseProgramResumeNumber(v string, bitSize int) (int64, bool) {
 	if v == "" || v[0] == '0' || !isAllDigits(v) {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n > limit {
+	n, err := strconv.ParseInt(v, 10, bitSize)
+	if err != nil {
 		return 0, false
 	}
 	return n, true
@@ -237,7 +237,7 @@ func (f *programResumeFields) owner() int {
 	case 0:
 		f.fail("pid missing")
 	case 1:
-		if pid, ok := parseProgramResumeNumber(f.pid, math.MaxInt32); ok {
+		if pid, ok := parseProgramResumeNumber(f.pid, 32); ok {
 			return int(pid)
 		}
 		f.fail("pid malformed or too large")

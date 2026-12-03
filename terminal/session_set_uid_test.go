@@ -77,8 +77,8 @@ func TestRestoreSessionSet_recordOfAnotherUser(t *testing.T) {
 	}
 }
 
-// The capture names the user its records were accepted under, and a platform
-// with no user id stores none.
+// The capture names the process effective user id, and a platform with no
+// user id stores no uid.
 func TestCaptureSessionSet_namesTheUser(t *testing.T) {
 	withProcessUID(t, 1000)
 	list := []SessionInfo{{ID: "id-0", Alias: "alias-0"}}

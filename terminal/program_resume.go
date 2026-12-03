@@ -248,8 +248,8 @@ func (r *resumeRecords) expired() {
 }
 
 // attachSaver makes r report its changes through wake and publish only what
-// a save committed. The record it holds now, a restored one, came from the
-// stored set and counts as saved. Called before the session starts.
+// a save committed: a record it starts with stays unpublished until then.
+// Called before the session starts.
 func (r *resumeRecords) attachSaver(wake func() uint64) {
 	if r == nil {
 		return
@@ -257,8 +257,20 @@ func (r *resumeRecords) attachSaver(wake func() uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.wake, r.durable = wake, true
-	if r.rec != nil {
-		pub := r.rec.clone()
+}
+
+// publishStored makes rec, the record of the stored entry a restore replaces
+// with this session, the one readers see until a save commits the session's
+// own: the stored set still holds it, Expires included. Called before the
+// session is listed, so no capture has published yet.
+func (r *resumeRecords) publishStored(rec *ProgramResume) {
+	if r == nil || rec == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.durable {
+		pub := rec.clone()
 		r.pub = &pub
 	}
 }
@@ -287,19 +299,15 @@ func (r *resumeRecords) capturedLocked(now time.Time) *ProgramResume {
 	return &c
 }
 
-// publish makes rec, captured at seq, the record readers see, unless a later
-// capture was already published.
+// publish makes rec, captured at seq and owned by r from now on, the record
+// readers see, unless a later capture was already published.
 func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if seq < r.pubSeq {
 		return
 	}
-	r.pubSeq, r.pub = seq, nil
-	if rec != nil {
-		pub := rec.clone()
-		r.pub = &pub
-	}
+	r.pubSeq, r.pub = seq, rec
 }
 
 // open reports whether the session is not yet closed. The reader asks it

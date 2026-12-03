@@ -147,6 +147,9 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
 		err = s.save(s.ctx, job.set)
 	}
 	if err != nil {
+		// A save that failed may still have written its bytes, so nothing
+		// known is on disk: the next save writes even an unchanged set.
+		s.last = nil
 		level := slog.LevelWarn
 		if s.failing {
 			level = slog.LevelDebug
@@ -246,29 +249,46 @@ func (m *SessionManager) saveCapture() *saveJob {
 // saveJobOf builds the job for list, finishList's result over items, with
 // each exit read again: an exit latched since finishList counts. A session in
 // undrained keeps its tab but stores no record: a read it had taken may hold
-// a clear.
+// a clear. Each session publishes its own copy of the record the set
+// serializes for it, nil when the set left it out.
 func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items []listItem, layout PaneLayout, pending *restoreSnapshot, undrained map[*Handler]bool) *saveJob {
 	now := time.Now()
-	var pubs []publishedRecord
+	seqs := make([]uint64, len(items))
 	for i := range items {
+		rec, seq := items[i].handler.resume.applied(now)
+		seqs[i] = seq
 		if undrained[items[i].handler] {
 			list[i].ProgramResume = nil
 			cleanExit[i] = false
 			continue
 		}
 		cleanExit[i] = items[i].handler.exitedCleanly()
-		r := items[i].handler.resume
-		rec, seq := r.applied(now)
 		list[i].ProgramResume = rec
-		if r != nil {
-			pubs = append(pubs, publishedRecord{r: r, rec: rec, seq: seq})
-		}
 	}
 	set, ids := buildSessionSet(list, cleanExit, layout, m.saver.resume)
 	if pending != nil {
-		pending.merge(&set, ids)
+		ids = pending.merge(&set, ids)
 	}
 	fitSessionSet(&set)
+	stored := make(map[SessionID]*ProgramResume, len(ids))
+	for k, id := range ids {
+		if id != "" {
+			stored[id] = set.Sessions[k].ProgramResume
+		}
+	}
+	var pubs []publishedRecord
+	for i := range items {
+		r := items[i].handler.resume
+		if r == nil {
+			continue
+		}
+		var rec *ProgramResume
+		if s := stored[items[i].info.ID]; s != nil {
+			own := s.clone()
+			rec = &own
+		}
+		pubs = append(pubs, publishedRecord{r: r, rec: rec, seq: seqs[i]})
+	}
 	return &saveJob{set: set, pubs: pubs}
 }
 
@@ -365,15 +385,17 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 
 // merge places live, built with ids, into the stored order: each stored entry
 // becomes the live session that replaced it, or stays as stored when the
-// restore has not reached it, deferred it or failed to create it, and the other live
-// sessions follow.
-func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
+// restore has not reached it, deferred it or failed to create it, and the
+// other live sessions follow. It returns the ids in the merged order, "" for
+// a stored entry.
+func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 	pos := make(map[SessionID]int, len(ids))
 	for j, id := range ids {
 		pos[id] = j
 	}
 	storedAt, liveAt := unplaced(len(p.entries)), unplaced(len(ids))
 	out := make([]SessionSetEntry, 0, len(p.entries)+len(ids))
+	outIDs := make([]SessionID, 0, cap(out))
 	for i := range p.entries {
 		j, ok := -1, false
 		if id := p.created[i]; id != nil {
@@ -382,19 +404,20 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 		switch {
 		case ok:
 			storedAt[i], liveAt[j] = len(out), len(out)
-			out = append(out, live.Sessions[j])
+			out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
 		case p.created[i] == nil && (i >= p.next || p.failed[i] || p.deferred[i]):
 			storedAt[i] = len(out)
-			out = append(out, p.pendingEntry(i))
+			out, outIDs = append(out, p.pendingEntry(i)), append(outIDs, "")
 		}
 	}
 	for j := range ids {
 		if liveAt[j] < 0 {
 			liveAt[j] = len(out)
-			out = append(out, live.Sessions[j])
+			out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
 		}
 	}
-	out = out[:min(len(out), MaxSessionSetSessions)]
+	n := min(len(out), MaxSessionSetSessions)
+	out, outIDs = out[:n], outIDs[:n]
 	dropDuplicateAliases(out)
 	at, l := liveAt, live.Layout
 	if p.storedLayout {
@@ -402,6 +425,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 	}
 	live.Sessions = out
 	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
+	return outIDs
 }
 
 // pendingEntry is stored entry i as a save keeps it, entryForPlan's view.

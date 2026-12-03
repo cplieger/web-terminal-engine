@@ -446,7 +446,7 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 // at once at 80x24; a REST create (deferred) starts it at its first client's
 // first resize (Handler.deferStart). onInsert, when not nil, runs under m.mu
 // as the session is inserted.
-func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID)) (SessionInfo, error) {
+func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
 	id, h := m.buildHandler(spec.Build)
 	if h == nil {
 		return SessionInfo{}, ErrManagerClosed
@@ -502,7 +502,7 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert fun
 	}
 	n := len(m.sessions)
 	if onInsert != nil {
-		onInsert(id)
+		onInsert(id, h)
 	}
 	m.mu.Unlock()
 	m.saver.changed()

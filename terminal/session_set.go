@@ -545,9 +545,10 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			res.Deferred++
 			continue
 		}
-		info, err := m.createWith(spec, false, func(id SessionID) {
+		info, err := m.createWith(spec, false, func(id SessionID, h *Handler) {
 			progress.created[i] = &id
 			progress.next = i + 1
+			h.resume.publishStored(planned.ProgramResume)
 		})
 		switch {
 		case errors.Is(err, ErrManagerClosed):

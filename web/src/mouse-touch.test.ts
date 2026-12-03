@@ -3396,7 +3396,7 @@ describe("a fling the page stops being able to show", () => {
     return sent.length - at + frames.size;
   };
 
-  it("stops when the host reports the terminal lost focus", () => {
+  it("stops when the host says another control took the terminal's focus", () => {
     expect(stopsWith((m) => m.interruptGesture())).toBe(0);
   });
 
@@ -3649,7 +3649,7 @@ describe("a tap whose input is interrupted before its mouse events", () => {
     ).toEqual(reported);
   });
 
-  it("by the host reporting the terminal lost focus, reports the press and release and keeps the click", () => {
+  it("by the host saying another control took the terminal's focus, reports the press and release and keeps the click", () => {
     expect(
       tap((_term, mouse) => {
         mouse.interruptGesture();

@@ -678,3 +678,95 @@ describe("connection: a standalone mouse controller on a socket without best-eff
     }
   });
 });
+
+describe("connection: a focus report beside a touch swipe", () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    modes = createModeState({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
+  });
+
+  afterEach(() => {
+    conn.disconnect();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // A host can let go of focus inside its own press, so the focus state it
+  // reports says nothing about whether the finger's gesture should end.
+  it("keeps a swipe under way sending wheel reports after the terminal reports focus lost", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback): number => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", (): void => undefined);
+    const frame = (): void => {
+      for (const cb of frames.splice(0)) {
+        cb(performance.now());
+      }
+    };
+    const term = document.createElement("div");
+    Object.assign(term.style, {
+      position: "fixed",
+      left: "0px",
+      top: "0px",
+      width: "400px",
+      height: "320px",
+    });
+    document.body.appendChild(term);
+    const mouse = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (data) => conn.sendEphemeral(data),
+        sendReportBatch: (data) => conn.sendEphemeralOnly(data),
+        cellSize: () => ({ width: 8, height: 16 }),
+        termElement: () => term,
+      }),
+    );
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps(),
+        modes,
+        mouse,
+        callbacks: {
+          onMessage: () => undefined,
+          onOpen: () => undefined,
+          onClose: () => undefined,
+          computeSize: () => ({ cols: 80, rows: 24 }),
+        },
+      }),
+    );
+    try {
+      const sock = openSession(ACK_FLAG_EPHEMERAL_INPUT | ACK_FLAG_SERVER_FOCUS);
+      sock.fireMessage(modesFrame({ focusReporting: true, mouseSGR: true }));
+      const move = (type: string, y: number, down: boolean): void => {
+        const tp = new Touch({ identifier: 1, target: term, clientX: 20, clientY: y });
+        term.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: down ? [tp] : [],
+            changedTouches: [tp],
+          }),
+        );
+        frame();
+      };
+      const wheel = new RegExp(`^${"\x1b"}\\[<6[45];`);
+      const wheels = (): number =>
+        controlsOfType(sock, "ephemeralInput").filter((c) => wheel.test(String(c["data"]))).length;
+      move("touchstart", 300, true);
+      move("touchmove", 250, true);
+      expect(wheels()).toBeGreaterThan(0);
+      conn.setClientFocus(true);
+      conn.setClientFocus(false);
+      const atReport = wheels();
+
+      move("touchmove", 150, true);
+
+      expect(controlsOfType(sock, "focus").at(-1)).toEqual({ type: "focus", focused: false });
+      expect(wheels()).toBeGreaterThan(atReport);
+      move("touchend", 150, false);
+    } finally {
+      term.remove();
+    }
+  });
+});

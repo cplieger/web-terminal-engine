@@ -460,10 +460,9 @@ export interface ConnectionOptions {
   modes: Pick<ModeState, "applySnapshot" | "setKnown" | "isKnown">;
   /**
    * `disarmGesture`, when given, runs before the socket moves to another
-   * session; `interruptGesture` when the terminal reports it lost focus.
+   * session.
    */
-  mouse: Pick<MouseController, "resyncGesture"> &
-    Partial<Pick<MouseController, "disarmGesture" | "interruptGesture">>;
+  mouse: Pick<MouseController, "resyncGesture"> & Partial<Pick<MouseController, "disarmGesture">>;
   /** `dropPress`, when given, runs before the socket moves to another session. */
   scroll?: Partial<Pick<HistoryScrollController, "dropPress">>;
   callbacks: ConnectionCallbacks;
@@ -969,9 +968,6 @@ export function createConnection(
   function setClientFocus(focused: boolean): void {
     if (isDisposed()) {
       return;
-    }
-    if (clientFocused && !focused) {
-      mouse.interruptGesture?.();
     }
     clientFocused = focused;
     // Focus is STATE, so a report with no socket, or for a server that does not

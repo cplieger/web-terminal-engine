@@ -591,6 +591,28 @@ describe("touch gesture machine properties", () => {
   // A compatibility event may also retire the contact whose lift it shows, letting go of its path.
   const suppressions = (fx: readonly GestureEffect[]) => fx.filter((f) => f.type === "suppress");
 
+  // One sequence per counted branch, so the count below never rests on what the generator happened to draw.
+  const compat = (n: number): Command[] =>
+    Array.from({ length: n }, () => ({ c: "compat", pick: 0, heard: true }));
+  const lifted = (between: Command): Command[] => [
+    { c: "down", id: 1, node: 1, x: 40, y: 40 },
+    between,
+    { c: "up", id: 1, cancelable: false, seen: true },
+    ...compat(3),
+  ];
+  const everyOwner: [{ history: boolean; commands: Command[] }][] = [
+    // The flick's own lift is owed first.
+    [{ history: false, commands: [{ c: "stop", id: 1 }, ...compat(6)] }],
+    [{ history: false, commands: lifted({ c: "disarm" }) }],
+    [{ history: false, commands: lifted({ c: "tracking", mode: "pixels" }) }],
+    [
+      {
+        history: false,
+        commands: [{ c: "tap", id: 1, cancelable: false, far: false }, ...compat(3)],
+      },
+    ],
+  ];
+
   it("lets no compatibility event out of a touch that stopped a fling or outlived a reset, and keeps every other touch's", () => {
     const owners = new Map<Cause, number>();
     let free = 0;
@@ -610,6 +632,7 @@ describe("touch gesture machine properties", () => {
           }
         }
       }),
+      { examples: everyOwner },
     );
     const seen = [
       owners.get("stop") ?? 0,

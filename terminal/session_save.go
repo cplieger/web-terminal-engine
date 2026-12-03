@@ -18,7 +18,7 @@ import (
 // reader, after every change; resume, the host's token for a session, runs on
 // the same worker. A record change is published (ProgramResume,
 // List, CaptureSessionSet) only once a save holding it returned nil; a failed
-// save is retried every second. save gets a context Shutdown's return
+// save is retried a second later. save gets a context Shutdown's return
 // cancels, and may call List but not Shutdown. docs/session-restore.md
 // "Saving the set" lists the changes, the restore and DELETE rules; Shutdown
 // makes the last save.
@@ -128,9 +128,12 @@ func (s *sessionSaver) run(capture func() *saveJob) {
 				return
 			}
 			gen := s.gen.Load()
-			f.result <- s.commit(gen, f.build())
+			f.result <- s.commit(gen, f.build(), true)
 			return
 		case <-s.wake:
+			if retry != nil {
+				continue // the retry's capture holds this change
+			}
 		case <-retry:
 		case <-s.ctx.Done():
 			return
@@ -140,16 +143,17 @@ func (s *sessionSaver) run(capture func() *saveJob) {
 			return
 		}
 		gen := s.gen.Load() // before the capture, so the capture holds every change up to gen
-		if job := capture(); !job.skip && s.commit(gen, job) != nil {
+		if job := capture(); !job.skip && s.commit(gen, job, false) != nil {
 			retry = time.After(saveRetry)
 		}
 	}
 }
 
 // commit saves job's set unless it equals the last one saved, then publishes
-// its records and marks gen saved. It starts no save once Shutdown returned,
-// which a token callback that outlived Shutdown's budget would otherwise do.
-func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
+// its records and marks gen saved; final is Shutdown's last save, which is
+// not retried. It starts no save once Shutdown returned, which a token
+// callback that outlived Shutdown's budget would otherwise do.
+func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
@@ -161,12 +165,7 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
 		// A save that failed may still have written its bytes, so nothing
 		// known is on disk: the next save writes even an unchanged set.
 		s.last = nil
-		level := slog.LevelWarn
-		if s.failing {
-			level = slog.LevelDebug
-		}
-		s.failing = true
-		s.logger.Log(s.ctx, level, "terminal: session set save failed; retrying", "error", err)
+		s.logFailure(err, final)
 		return err
 	}
 	if s.failing {
@@ -183,6 +182,21 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob) error {
 	s.savedCh = make(chan struct{})
 	s.mu.Unlock()
 	return nil
+}
+
+// logFailure logs a failed save: a retried one at Warn while saves were
+// working, then at Debug until one succeeds; the last save at Warn.
+func (s *sessionSaver) logFailure(err error, final bool) {
+	if final {
+		s.logger.Warn("terminal: the session set's last save failed", "error", err)
+		return
+	}
+	level := slog.LevelWarn
+	if s.failing {
+		level = slog.LevelDebug
+	}
+	s.failing = true
+	s.logger.Log(s.ctx, level, "terminal: session set save failed; retrying", "error", err)
 }
 
 // awaitSaved blocks until a save covering gen returned nil, ctx expires or

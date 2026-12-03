@@ -70,14 +70,11 @@ func TestShutdown_waiterKeepsItsOwnDeadline(t *testing.T) {
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
 	reportedSession(t, m, "alias-r", "a")
 	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
-	for len(l.calls) > 0 {
-		<-l.calls
-	}
 	release := l.hold(t)
 	if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
 		t.Fatal(err)
 	}
-	l.awaitCall(t, "held for the new tab")
+	l.awaitHeld(t, "of the new tab", holdsTab("alias-plain"))
 	first := make(chan error, 1)
 	go func() { first <- m.Shutdown(context.Background()) }()
 	for deadline := time.Now().Add(waitPatience); len(m.List()) != 0; {
@@ -172,8 +169,8 @@ func TestShutdown_blockedTokenCallback(t *testing.T) {
 	release()
 	time.Sleep(200 * time.Millisecond)
 	select {
-	case at := <-l.calls:
-		t.Fatalf("a save started %v after Shutdown returned", at.Sub(returned))
+	case c := <-l.calls:
+		t.Fatalf("a save started %v after Shutdown returned", c.at.Sub(returned))
 	default:
 	}
 }

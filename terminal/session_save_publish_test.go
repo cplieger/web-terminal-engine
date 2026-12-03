@@ -89,7 +89,7 @@ func TestSessionSetSave_publishesTheSerializedRecords(t *testing.T) {
 		var cleanExit []bool
 		list := finishList(items, &cleanExit)
 		job := m.saveJobOf(list, cleanExit, items, PaneLayout{Selected: PaneLeft, Handle: 0.5}, nil, undrained)
-		if err := s.commit(1, job); err != nil {
+		if err := s.commit(1, job, false); err != nil {
 			t.Fatal(err)
 		}
 		return job.set
@@ -147,7 +147,7 @@ func TestSessionSetSave_seedUnpublishedUntilSaved(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := handlerOf(t, m, info.ID)
-		l.awaitCall(t, "after the create")
+		l.awaitCall(t, "after the create", holdsTab("alias-b"))
 		if info.ProgramResume != nil {
 			t.Errorf("CreateWith = %+v before any save held it", info.ProgramResume)
 		}
@@ -209,7 +209,7 @@ func (s *installingStore) last() SessionSet {
 // and then failed leaves nothing known on disk, so DELETE of the tab it added
 // answers 204 only after a set without it was written.
 func TestSessionSetSave_uncertainWriteIsRewritten(t *testing.T) {
-	setSaveRetry(t, time.Hour)
+	setSaveRetry(t, 200*time.Millisecond)
 	st := &installingStore{}
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(st.save, nil))
 	t.Cleanup(func() { shutdownManager(t, m) })

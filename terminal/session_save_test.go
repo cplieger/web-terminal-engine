@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,21 +24,34 @@ import (
 // fail, and can hold a save until released.
 type saveLog struct {
 	gate    atomic.Pointer[chan struct{}]
-	calls   chan time.Time
+	calls   chan saveCall
+	held    chan SessionSet
 	sets    []SessionSet
 	mu      sync.Mutex
 	fail    atomic.Bool
 	ignores bool // a held save ignores its context
 }
 
-func newSaveLog() *saveLog { return &saveLog{calls: make(chan time.Time, 256)} }
+// saveCall is one save call as it started.
+type saveCall struct {
+	at  time.Time
+	set SessionSet
+}
+
+func newSaveLog() *saveLog {
+	return &saveLog{calls: make(chan saveCall, 256), held: make(chan SessionSet, 256)}
+}
 
 func (l *saveLog) save(ctx context.Context, set SessionSet) error {
 	select {
-	case l.calls <- time.Now():
+	case l.calls <- saveCall{at: time.Now(), set: set}:
 	default:
 	}
 	if g := l.gate.Load(); g != nil {
+		select {
+		case l.held <- set:
+		default:
+		}
 		if l.ignores {
 			<-*g
 		} else {
@@ -56,9 +71,13 @@ func (l *saveLog) save(ctx context.Context, set SessionSet) error {
 	return nil
 }
 
-// hold makes the next saves wait until the returned func is called.
+// hold makes the next saves wait until the returned func is called; each
+// save held reports its set to awaitHeld.
 func (l *saveLog) hold(t *testing.T) (release func()) {
 	t.Helper()
+	for len(l.held) > 0 {
+		<-l.held
+	}
 	g := make(chan struct{})
 	l.gate.Store(&g)
 	var once sync.Once
@@ -92,13 +111,51 @@ func (l *saveLog) awaitSaved(t *testing.T, what string, ok func(SessionSet) bool
 	}
 }
 
-// awaitCall waits for the next save call to start.
-func (l *saveLog) awaitCall(t *testing.T, what string) {
+// awaitCall waits for a save call of a set satisfying ok to start.
+func (l *saveLog) awaitCall(t *testing.T, what string, ok func(SessionSet) bool) saveCall {
 	t.Helper()
-	select {
-	case <-l.calls:
-	case <-time.After(waitPatience):
-		t.Fatalf("no save call %s within %v", what, waitPatience)
+	deadline := time.After(waitPatience)
+	for {
+		select {
+		case c := <-l.calls:
+			if ok(c.set) {
+				return c
+			}
+		case <-deadline:
+			t.Fatalf("no save call %s within %v", what, waitPatience)
+		}
+	}
+}
+
+// awaitHeld waits for a save of a set satisfying ok to reach hold's gate.
+func (l *saveLog) awaitHeld(t *testing.T, what string, ok func(SessionSet) bool) {
+	t.Helper()
+	deadline := time.After(waitPatience)
+	for {
+		select {
+		case set := <-l.held:
+			if ok(set) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no save %s held within %v", what, waitPatience)
+		}
+	}
+}
+
+// withoutRecord is whether set holds alias's tab without a record.
+func withoutRecord(alias string) func(SessionSet) bool {
+	return func(set SessionSet) bool {
+		rec, ok := recordOf(set, alias)
+		return ok && rec == nil
+	}
+}
+
+// holdsTab is whether set holds alias's tab.
+func holdsTab(alias string) func(SessionSet) bool {
+	return func(set SessionSet) bool {
+		_, ok := recordOf(set, alias)
+		return ok
 	}
 }
 
@@ -166,8 +223,8 @@ func TestSessionSetSave_publishesOnlyWhatIsSaved(t *testing.T) {
 
 	l.fail.Store(true)
 	h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), "clear=1"))
-	l.awaitCall(t, "after the clear")
-	l.awaitCall(t, "retrying the failed save")
+	l.awaitCall(t, "after the clear", withoutRecord("alias-r"))
+	l.awaitCall(t, "retrying the failed save", withoutRecord("alias-r"))
 	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
 	if rec := listedInfo(t, m, id).ProgramResume; rec == nil {
 		t.Fatal("List dropped the record before any save of the clear returned nil")
@@ -175,7 +232,7 @@ func TestSessionSetSave_publishesOnlyWhatIsSaved(t *testing.T) {
 
 	release := l.hold(t)
 	l.fail.Store(false)
-	l.awaitCall(t, "the retry that will succeed")
+	l.awaitHeld(t, "of the retry that will succeed", withoutRecord("alias-r"))
 	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
 	release()
 	l.awaitSaved(t, "without the record", func(s SessionSet) bool {
@@ -183,6 +240,53 @@ func TestSessionSetSave_publishesOnlyWhatIsSaved(t *testing.T) {
 		return ok && rec == nil
 	})
 	awaitResume(t, h, "dropped once saved", func(_ ProgramResume, ok bool) bool { return !ok })
+}
+
+// TestSessionSetSave_retryWaitsOutChanges: changes made after a failed save
+// start no save before the retry delay has passed, and the retry holds them.
+func TestSessionSetSave_retryWaitsOutChanges(t *testing.T) {
+	setSaveRetry(t, 400*time.Millisecond)
+	l := newSaveLog()
+	m := savingManager(t, l)
+	l.fail.Store(true)
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-0"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := l.awaitCall(t, "of the first tab", holdsTab("alias-0"))
+	for _, alias := range []string{"alias-1", "alias-2", "alias-3"} {
+		if _, err := m.CreateWith(CreateSpec{Alias: alias}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	l.fail.Store(false)
+	next := l.awaitCall(t, "after the failure", func(SessionSet) bool { return true })
+	if gap := next.at.Sub(failed.at); gap < saveRetry {
+		t.Errorf("a save started %v after the failed one, before the %v retry delay", gap, saveRetry)
+	}
+	l.awaitSaved(t, "holding every tab", func(s SessionSet) bool { return len(s.Sessions) == 4 })
+}
+
+// TestSessionSetSave_lastSaveFailureIsNotRetried: a failed last save logs
+// that the last save failed, never that it is retrying.
+func TestSessionSetSave_lastSaveFailureIsNotRetried(t *testing.T) {
+	buf := &lockedBuffer{}
+	l := newSaveLog()
+	var token atomic.Value
+	token.Store("before")
+	resume := func(SessionInfo) string { return token.Load().(string) }
+	m := NewSessionManager(catFactory, WithManagerLogger(slog.New(slog.NewTextHandler(buf, nil))), WithSessionSetSave(l.save, resume))
+	reportedSession(t, m, "alias-r", "a")
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	token.Store("at shutdown") // the last set differs from the one saved, so it is written
+	l.fail.Store(true)
+	if err := m.Shutdown(t.Context()); !errors.Is(err, ErrSaveUnfinished) {
+		t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "last save failed") || strings.Contains(logged, "retrying") {
+		t.Errorf("log = %q; want the last save's failure, not a retry", logged)
+	}
 }
 
 // TestSessionSetSave_slowSaveKeepsTheReaderDraining: a save that outlasts
@@ -202,7 +306,7 @@ exit 0`)
 	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	l.awaitCall(t, "for the clear")
+	l.awaitHeld(t, "of the clear", withoutRecord("alias-r"))
 	time.Sleep(exitDrainBound + time.Second)
 	awaitExited(t, h)
 	if !screenContains(h, "TAIL-OUTPUT") {
@@ -226,7 +330,7 @@ func TestSessionSetSave_blockedSaveThroughShutdown(t *testing.T) {
 	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
 	release := l.hold(t)
 	other := reportedSession(t, m, "alias-other", "b")
-	l.awaitCall(t, "stuck on the second session")
+	l.awaitHeld(t, "stuck on the second session", holdsTab("alias-other"))
 	oh := handlerOf(t, m, other)
 	oh.handlePTYData([]byte("STILL-FLOWING"))
 	if !screenContains(oh, "STILL-FLOWING") {
@@ -263,9 +367,9 @@ exit 0`)
 	time.Sleep(3 * programResumeGrace)
 	for {
 		select {
-		case at := <-l.calls:
-			if at.After(returned) {
-				t.Fatalf("a save started %v after Shutdown returned", at.Sub(returned))
+		case c := <-l.calls:
+			if c.at.After(returned) {
+				t.Fatalf("a save started %v after Shutdown returned", c.at.Sub(returned))
 			}
 			continue
 		default:
@@ -284,10 +388,10 @@ func TestSessionSetSave_shutdownWithAReaderStillHeld(t *testing.T) {
 while [ ! -e go ]; do sleep 0.05; done
 report 'clear=1'
 exec sleep 60`)
-	if _, err := m.CreateWith(CreateSpec{Alias: "alias-plain"}); err != nil {
-		t.Fatal(err)
-	}
-	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+	reportedSession(t, m, "alias-plain", "plain")
+	l.awaitSaved(t, "holding prog and plain", func(s SessionSet) bool {
+		return holdsArgv(s, "alias-r", "prog") && holdsArgv(s, "alias-plain", "plain")
+	})
 	held, unblock := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	hold := func() { once.Do(func() { close(held); <-unblock }) }
@@ -318,6 +422,9 @@ exec sleep 60`)
 	rec, kept := recordOf(boot, "alias-r")
 	if !kept || rec != nil {
 		t.Fatalf("next boot: tab kept=%v record=%+v; want the tab without its record", kept, rec)
+	}
+	if !holdsArgv(boot, "alias-plain", "plain") {
+		t.Errorf("next boot: %+v; want the drained sibling's record kept", boot.Sessions)
 	}
 	if boot.Layout.Left == nil || boot.Sessions[*boot.Layout.Left].Alias != "alias-r" {
 		t.Fatalf("next boot layout = %+v over %+v; want the held tab still shown", boot.Layout, boot.Sessions)

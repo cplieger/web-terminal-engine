@@ -10,7 +10,7 @@ import "golang.org/x/sys/unix"
 type headProbe struct{ fd int }
 
 // openHeadProbe opens the probe for pid, the just-started child no one has
-// reaped yet; a probe that could not open reports no exit.
+// reaped yet; nil when it could not open.
 func openHeadProbe(pid int) *headProbe {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
@@ -19,15 +19,21 @@ func openHeadProbe(pid int) *headProbe {
 	return &headProbe{fd: fd}
 }
 
-// exited reports whether the process has terminated, without waiting. A nil
-// probe reports no exit.
-func (p *headProbe) exited() bool {
+// state reports whether the process has terminated, without waiting. A nil
+// probe or a failed poll knows neither.
+func (p *headProbe) state() headState {
 	if p == nil {
-		return false
+		return headUnknown
 	}
 	fds := []unix.PollFd{{Fd: int32(p.fd), Events: unix.POLLIN}} // #nosec G115 -- a descriptor fits an int32
 	n, err := unix.Poll(fds, 0)
-	return err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0
+	switch {
+	case err != nil:
+		return headUnknown
+	case n > 0 && fds[0].Revents&unix.POLLIN != 0:
+		return headGone
+	}
+	return headRunning
 }
 
 func (p *headProbe) close() {

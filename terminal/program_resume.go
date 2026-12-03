@@ -177,6 +177,8 @@ type resumeRecords struct {
 	pubSeq  uint64
 	mu      sync.Mutex
 	durable bool
+	// void is set by endUnseen: no report applies from then on.
+	void bool
 }
 
 // newResumeRecords returns the session's record set, or nil when cfg leaves
@@ -333,7 +335,7 @@ func (r *resumeRecords) freeze(now time.Time) {
 	if r.frozenAt.IsZero() {
 		r.frozenAt = now
 		if r.rec != nil && !r.exitedAt.IsZero() {
-			r.seq++
+			r.changedLocked()
 		}
 	}
 	if r.expiry != nil {
@@ -341,18 +343,21 @@ func (r *resumeRecords) freeze(now time.Time) {
 	}
 }
 
-// dropUnseenExit removes the record when Close finds the first process
-// already terminated though the monitor has not seen it: that exit preceded
-// the close by a time no one observed, which may exceed the grace.
-func (r *resumeRecords) dropUnseenExit() {
+// endUnseen ends the record for good when the first process may have ended
+// before the close at a time no one observed, which may exceed the grace:
+// Close found it terminated though the monitor had not seen it, or could not
+// probe it and it then died otherwise than by Close's kill. A report of a
+// read begun before the close no longer applies either.
+func (r *resumeRecords) endUnseen() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.frozenAt.IsZero() && r.exitedAt.IsZero() && r.rec != nil {
+	r.void = true
+	if r.rec != nil && r.exitedAt.IsZero() {
 		r.rec = nil
-		r.seq++
+		r.changedLocked()
 	}
 }
 
@@ -378,7 +383,7 @@ func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (change
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !open {
+	if !open || r.void {
 		r.log.Debug("terminal: program resume report not accepted",
 			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
 		return false
@@ -436,7 +441,7 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.durable {
-		if r.pub == nil {
+		if r.pub == nil || r.pub.expiredAt(now) {
 			return ProgramResume{}, false
 		}
 		return r.pub.clone(), true
@@ -451,8 +456,8 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 // ProgramResume returns the session's OSC 7577 record, a copy the caller
 // owns; false when the session holds none or was built without
 // WithProgramResume(true). In a manager with WithSessionSetSave it is the
-// record last saved. docs/program-resume.md describes how long a record
-// lasts.
+// record last saved, until its Expires. docs/program-resume.md describes how
+// long a record lasts.
 func (h *Handler) ProgramResume() (ProgramResume, bool) {
 	return h.resume.chosen(time.Now())
 }

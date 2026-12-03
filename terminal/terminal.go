@@ -587,9 +587,10 @@ type Handler struct {
 	// endedBeforeStart latches once endBeforeStart has ended the session; every
 	// later start and input is refused. Guarded by h.mu.
 	endedBeforeStart bool
-	// unseenExitAtClose is set when Close found the first process already
-	// terminated though the monitor had not seen it. Guarded by h.mu.
-	unseenExitAtClose bool
+	// headAtClose is what Close's probe found of a started first process
+	// whose exit the monitor had not latched; headRunning otherwise. Guarded
+	// by h.mu.
+	headAtClose headState
 	// focusTold is the DEC 1004 state this session's process has been told, so
 	// the derivation writes on transitions only (see focusReportLocked), and
 	// focusEnableSeen the screen's FocusEnableSeq it last saw. Guarded by h.mu.
@@ -683,9 +684,11 @@ func (h *Handler) Close() {
 	// triggers, and therefore ahead of the cmd.Wait() return the monitor
 	// classifies.
 	h.shutdownRequested.Store(true)
-	if h.exit.Load() == nil && h.head.exited() {
-		h.unseenExitAtClose = true
-		h.resume.dropUnseenExit()
+	if h.started.Load() && h.exit.Load() == nil && h.headAtClose == headRunning {
+		h.headAtClose = h.head.state()
+		if h.headAtClose == headGone {
+			h.resume.endUnseen()
+		}
 	}
 	h.resume.freeze(time.Now())
 	if h.startTimer != nil {
@@ -818,6 +821,15 @@ func (h *Handler) setExitError(werr error) {
 	h.mu.Unlock()
 }
 
+// headState is what a headProbe knows of the first process.
+type headState uint8
+
+const (
+	headRunning headState = iota
+	headGone
+	headUnknown
+)
+
 // exitLatch is a first process's end as the process monitor saw it.
 type exitLatch struct {
 	err error
@@ -826,30 +838,45 @@ type exitLatch struct {
 	beforeClose bool
 }
 
-// latchExit records the reaped child's wait status and when the monitor saw
-// it, before the PTY drains, so a capture taken during the drain already
-// counts the exit. Under h.mu it is ordered against Close, which decides
-// whether the exit preceded the close. Called exactly once, by the process
-// monitor.
-func (h *Handler) latchExit(werr error) {
+// latchExit records the reaped child's wait status, and reapedAt, when the
+// wait returned, before the PTY drains, so a capture taken during the drain
+// already counts the exit. Under h.mu it is ordered against Close, which
+// decides whether the exit preceded the close. Called exactly once, by the
+// process monitor.
+func (h *Handler) latchExit(werr error, reapedAt time.Time) {
 	if hold := testWaitHold.Load(); hold != nil {
 		(*hold)()
 	}
-	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.exit.Store(&exitLatch{err: werr, beforeClose: !h.shutdownRequested.Load() || h.unseenExitAtClose})
+	closed := h.shutdownRequested.Load()
+	h.exit.Store(&exitLatch{err: werr, beforeClose: !closed || h.headAtClose == headGone})
 	close(h.exitLatched)
 	h.head.close()
 	h.head = nil
-	h.resume.headExited(now)
+	if closed && h.headAtClose == headUnknown && !killedByClose(werr) {
+		h.resume.endUnseen()
+	}
+	h.resume.headExited(reapedAt)
+}
+
+// killedByClose reports whether werr is the death Close deals, SIGKILL or
+// the PTY's SIGHUP: a process Close found unprobed and then killed was
+// running at the close. Any other end may have preceded it.
+func killedByClose(werr error) bool {
+	ee, ok := errors.AsType[*exec.ExitError](werr)
+	if !ok {
+		return false
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && (ws.Signal() == syscall.SIGKILL || ws.Signal() == syscall.SIGHUP)
 }
 
 // awaitUnseenExit waits, bounded by ctx, for the monitor to latch an exit
-// Close found before the monitor saw it; nil at once for any other session.
+// Close could not place before the close; nil at once for any other session.
 func (h *Handler) awaitUnseenExit(ctx context.Context) error {
 	h.mu.Lock()
-	unseen := h.unseenExitAtClose
+	unseen := h.headAtClose != headRunning
 	h.mu.Unlock()
 	if !unseen {
 		return nil
@@ -1322,9 +1349,10 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// exit so the scheduler goroutine does not leak after the process dies.
 	h.wg.Go(func() {
 		werr := cmd.Wait() // reap; werr carries the exit status
+		reapedAt := time.Now()
 		// Nothing in latchExit or setExitError can panic, so both are safe
 		// ahead of the teardown defer below.
-		h.latchExit(werr)
+		h.latchExit(werr, reapedAt)
 		awaitReadDrain(readDone)
 		// Retain the outcome BEFORE procExitCh closes, so any reader that sees
 		// Exited() == true also sees the final exit error (exitOutcome reads

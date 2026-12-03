@@ -1904,3 +1904,29 @@ describe("each native touch path lasts until its own contact ends", () => {
     expect(live.el.scrollTop).toBe(5417);
   });
 });
+
+describe("a host that restores another view from its follow callback", () => {
+  it("inside scrollBy's settle, keeps the restored offset and gets no room", () => {
+    const live = makeLiveScroller(6000, 600);
+    onTestFinished(() => {
+      live.el.remove();
+    });
+    let armed = false;
+    const ctl: HistoryScrollController = registerForDispose(
+      createScrollController({
+        scrollEl: live.el,
+        onUserScrollChange: () => {
+          if (armed) {
+            armed = false;
+            ctl.restoreView({ top: 400, following: false });
+          }
+        },
+      }),
+    );
+    live.userScrollTo(5400);
+    live.fire();
+    live.userScrollTo(5000);
+    armed = true;
+    expect([ctl.scrollBy(-40), live.el.scrollTop]).toEqual([0, 400]);
+  });
+});

@@ -176,6 +176,8 @@ interface Finger {
   cause: Cause | "unknown" | null;
   // Started a flick with no other finger down or lifted unheard, so its lift launches a fling.
   readonly flick: boolean;
+  // Moved while tracking was on: the machine may have taken it as a swipe, which fires no mouse events.
+  swiped?: boolean;
   readonly key: number;
 }
 
@@ -275,7 +277,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
   let unseen = false;
   let keys = 0;
   let t = 0;
-  const clock = () => ({ t, now: t, batch: true });
+  const clock = () => ({ t, now: t });
   const key = () => (known ? mode : "off");
   const points = () => [...fingers].map(([k, f]) => ({ id: k, x: f.x, y: f.y, target: f.target }));
   const apply = function* (
@@ -314,7 +316,8 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       f.cause = owner(f.cause) ? f.cause : cause;
     }
     for (const l of owed) {
-      l.cause = owner(l.cause) ? l.cause : cause;
+      // A lift the history cannot place may have been a fling's cancelled catch, which fires nothing.
+      l.cause = owner(l.cause) || l.cause === "unknown" ? l.cause : cause;
     }
   };
   // No program saw a touch while tracking was off before and after the change.
@@ -381,6 +384,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
             f.x += cmd.dx;
             f.y += cmd.dy;
             groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
+            f.swiped ||= key() !== "off" && (cmd.dx !== 0 || cmd.dy !== 0);
             follow(f);
           }
         }
@@ -404,7 +408,14 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
           c.until = prevented ? t : t + COMPAT_MOUSE_MS;
         }
         if (!prevented && fingers.size === 0) {
-          owed.push({ key: f.key, x: f.x, y: f.y, t, cause: f.cause, next: "down" });
+          owed.push({
+            key: f.key,
+            x: f.x,
+            y: f.y,
+            t,
+            cause: f.swiped === true ? "unknown" : f.cause,
+            next: "down",
+          });
         }
         if (!seen) {
           unseen = true;
@@ -472,7 +483,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         if (key() !== "off") {
           resetAll("reset");
         }
-        yield* apply({ type: "hidden", t });
+        yield* apply({ type: "hidden" });
         break;
       case "mouse":
         if (cmd.source === "physical" && (cmd.kind === "down" || cmd.kind === "wheel")) {
@@ -526,7 +537,14 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         c.until = t + COMPAT_MOUSE_MS;
       }
       if (fingers.size === 0) {
-        owed.push({ key: f.key, x: f.x, y: f.y, t, cause: f.cause, next: "down" });
+        owed.push({
+          key: f.key,
+          x: f.x,
+          y: f.y,
+          t,
+          cause: f.swiped === true ? "unknown" : f.cause,
+          next: "down",
+        });
       }
     }
   }
@@ -560,6 +578,9 @@ describe("touch gesture machine properties", () => {
     );
   });
 
+  // A compatibility event may also retire the contact whose lift it shows, letting go of its path.
+  const suppressions = (fx: readonly GestureEffect[]) => fx.filter((f) => f.type === "suppress");
+
   it("lets no compatibility event out of a touch that stopped a fling or outlived a reset, and keeps every other touch's", () => {
     const owners = new Map<Cause, number>();
     let free = 0;
@@ -572,10 +593,10 @@ describe("touch gesture machine properties", () => {
           }
           if (owner(l.cause) && a.event.t - l.t <= COMPAT_MOUSE_MS) {
             owners.set(l.cause, (owners.get(l.cause) ?? 0) + 1);
-            expect(a.effects).toEqual([{ type: "suppress" }]);
+            expect(suppressions(a.effects)).toEqual([{ type: "suppress" }]);
           } else if (l.cause === null) {
             free++;
-            expect(a.effects).toEqual([]);
+            expect(suppressions(a.effects)).toEqual([]);
           }
         }
       }),

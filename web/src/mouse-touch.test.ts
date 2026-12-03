@@ -105,6 +105,24 @@ function setup(
   return { term, sent, payloads, mouse };
 }
 
+// The client's payload allowance replayed over cumulative payload counts: a
+// bucket of 120 refilled at a quarter of one a millisecond and never above 120,
+// so a burst after idle is held to the bucket too.
+function bucketHolds(samples: readonly { readonly t: number; readonly n: number }[]): boolean {
+  let tokens = 120;
+  let at = samples[0]?.t ?? 0;
+  let sent = 0;
+  for (const { t, n } of samples) {
+    tokens = Math.min(120, tokens + (t - at) * 0.25) - (n - sent);
+    at = t;
+    sent = n;
+    if (tokens < -1e-9) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // One payload may carry a run of reports; each SGR report ends in M or m.
 function splitReports(data: string): string[] {
   return data.match(new RegExp(`${ESC}\\[<[\\d;]+[Mm]`, "g")) ?? [data];
@@ -1226,6 +1244,7 @@ describe("an unusable cell measurement starts no swipe", () => {
         createMouseController({
           modes,
           sendReport: (d) => sent.push(d) > 0,
+          sendReportBatch: (d) => sent.push(d) > 0,
           cellSize: () => ({ width: 8, height }),
           termElement: () => term,
         }),
@@ -1567,25 +1586,23 @@ describe("a fling's stopping touch held across a session switch", () => {
 });
 
 describe("an embedder without a batch callback", () => {
-  it("gets each touch-wheel report through sendReport alone", () => {
+  it("leaves a one-finger swipe to the browser and gets no report through sendReport", () => {
     track();
     const term = document.createElement("div");
     const calls: string[] = [];
     registerForDispose(
       createMouseController({
         modes,
-        sendReport: (data) => {
-          expect(splitReports(data)).toEqual([data]);
-          calls.push(data);
-          return true;
-        },
+        sendReport: (data) => calls.push(data) > 0,
         cellSize: () => ({ width: 8, height: CELL_H }),
         termElement: () => term,
       }),
     );
     start(term, { x: 16, y: 600 });
-    move(term, { x: 16, y: 600 - 20 * CELL_H });
-    expect(calls).toEqual(Array<string>(20).fill(wheel(65, 3, 38)));
+    const m = move(term, { x: 16, y: 600 - 20 * CELL_H });
+    end(term, { x: 16, y: 600 - 20 * CELL_H });
+    runFrames(clock + 16, clock + 16 * 40);
+    expect([calls, m.defaultPrevented]).toEqual([[], false]);
   });
 });
 
@@ -1888,7 +1905,9 @@ describe("a two-finger drag on distinct nodes", () => {
     // instant on its own node, its end still to come. B's last-seen Y (408)
     // must not stand in for its real endpoint (376), which a stale compare
     // would read as a 27 degree twist and release, losing the final travel.
+    const beforeEnds = sum(deltas);
     fire("touchend", spanA, [], [mkTouch(1, spanA, 16, 376)], 1100);
+    expect(sum(deltas)).toBe(beforeEnds);
     fire("touchend", spanB, [], [mkTouch(2, spanB, 80, 376)], 1104);
     // Midpoint 600 -> 376 is 224 px up, applied in full; the quick lift coasts.
     expect(sum(deltas)).toBe(224);
@@ -1976,9 +1995,7 @@ describe("a fast swipe at 1 px rows", () => {
     expect(Math.abs(sent.length - (800 + 8 * TAU_MS))).toBeLessThanOrEqual(1);
     expect(new Set(sent)).toEqual(new Set([wheel(65, 3, 1001)]));
     // Half the server's ephemeral budget: a burst of 120, then 0.25 a millisecond.
-    for (const { t, payloads: n } of log) {
-      expect(n).toBeLessThanOrEqual(120 + 0.25 * (t - 1010));
-    }
+    expect(bucketHolds(log.map(({ t, payloads: n }) => ({ t, n })))).toBe(true);
   });
 });
 
@@ -2217,7 +2234,7 @@ describe("two fingers that stop a fling", () => {
 });
 
 describe("the payload allowance runs on the clock of dispatch", () => {
-  function onePx(batch: boolean): {
+  function onePx(): {
     term: HTMLElement;
     sent: string[];
     log: { now: number; payloads: number }[];
@@ -2237,16 +2254,14 @@ describe("the payload allowance runs on the clock of dispatch", () => {
         note();
         return sent.push(d) > 0;
       },
-      cellSize: () => ({ width: 8, height: 1 }),
-      termElement: () => term,
-    };
-    if (batch) {
-      handler.sendReportBatch = (d) => {
+      sendReportBatch: (d) => {
         note();
         sent.push(...splitReports(d));
         return true;
-      };
-    }
+      },
+      cellSize: () => ({ width: 8, height: 1 }),
+      termElement: () => term,
+    };
     const opts = { ...handler, modes };
     registerForDispose(createMouseController(opts));
     return {
@@ -2261,10 +2276,10 @@ describe("the payload allowance runs on the clock of dispatch", () => {
   // Half the server's ephemeral bucket, clocked apart from the controller: a
   // burst of 120 payloads, then a quarter of one a millisecond.
   const withinAllowance = (log: readonly { now: number; payloads: number }[]): boolean =>
-    log.every(({ now: n, payloads }) => payloads <= 120 + 0.25 * (n - (log[0]?.now ?? n)));
+    bucketHolds(log.map(({ now: t, payloads: n }) => ({ t, n })));
 
   it("a delayed move and the frame at once after it share one burst", () => {
-    const { term, sent, log } = onePx(true);
+    const { term, sent, log } = onePx();
     start(term, { x: 16, y: 2000 }, 1000);
     // Delivered late: stamped 1016, handled with the clock still at 1000.
     const late = new Touch({ identifier: 1, target: term, clientX: 16, clientY: 1000 });
@@ -2288,19 +2303,19 @@ describe("the payload allowance runs on the clock of dispatch", () => {
     expect(sent.length).toBeLessThan(1000);
   });
 
-  it("a batch sender removed after touchdown is charged one payload per report", () => {
-    const { term, sent, log, dropBatch } = onePx(true);
+  it("a batch sender removed after touchdown sends the swipe nowhere, and nothing through sendReport", () => {
+    const { term, sent, log, dropBatch } = onePx();
     start(term, { x: 16, y: 2000 }, 1000);
     dropBatch();
     move(term, { x: 16, y: 1000 }, 1016);
-    expect(withinAllowance(log)).toBe(true);
-    expect(sent).toHaveLength(120);
+    runFrames(1032, 1032 + 16 * 40);
+    expect([sent, log]).toEqual([[], []]);
   });
 
   it("a reversal before the next token keeps its order: every row up, then every row down", () => {
-    const { term, sent } = onePx(false);
+    const { term, sent } = onePx();
     now = 1000;
-    start(term, { x: 16, y: 1000 }, 1000);
+    start(term, { x: 16, y: 3000 }, 1000);
     const at = (y: number, t: number) => {
       const p = new Touch({ identifier: 1, target: term, clientX: 16, clientY: y });
       const ev = new TouchEvent("touchmove", {
@@ -2312,9 +2327,9 @@ describe("the payload allowance runs on the clock of dispatch", () => {
       Object.defineProperty(ev, "timeStamp", { value: t });
       term.dispatchEvent(ev);
     };
-    at(800, 1010);
-    at(880, 1020);
-    const lift = new Touch({ identifier: 1, target: term, clientX: 16, clientY: 880 });
+    at(2200, 1010);
+    at(2520, 1020);
+    const lift = new Touch({ identifier: 1, target: term, clientX: 16, clientY: 2520 });
     const ev = new TouchEvent("touchend", {
       bubbles: true,
       cancelable: true,
@@ -2323,18 +2338,18 @@ describe("the payload allowance runs on the clock of dispatch", () => {
     });
     Object.defineProperty(ev, "timeStamp", { value: 1100 });
     term.dispatchEvent(ev);
-    expect(sent).toHaveLength(120);
+    expect(sent).toHaveLength(480);
     runFrames(1116, 1116 + 16 * 60);
     expect(sent).toEqual([
-      ...Array<string>(200).fill(wheel(65, 3, 1001)),
-      ...Array<string>(80).fill(wheel(64, 3, 1001)),
+      ...Array<string>(800).fill(wheel(65, 3, 3001)),
+      ...Array<string>(320).fill(wheel(64, 3, 3001)),
     ]);
     expect(frames.size).toBe(0);
   });
 });
 
 describe("a batch sender that changes inside a step", () => {
-  it("removing itself in its first call sends no more payloads than the allowance, then every row it owed", () => {
+  it("removing itself in its first call gets that one payload, and nothing more goes out", () => {
     track();
     const term = document.createElement("div");
     const sent: string[] = [];
@@ -2363,10 +2378,9 @@ describe("a batch sender that changes inside a step", () => {
     start(term, { x: 16, y: 2000 }, 1000);
     // 480 rows due: 120 four-report payloads were charged for them.
     move(term, { x: 16, y: 1520 }, 1016);
-    expect(payloads).toBeLessThanOrEqual(120);
     runFrames(1032, 1032 + 16 * 200);
-    expect(sent).toEqual(Array<string>(480).fill(wheel(65, 3, 2001)));
-    expect(log.every(({ now: n, payloads: p }) => p <= 120 + 0.25 * (n - 1016))).toBe(true);
+    expect([payloads, sent]).toEqual([1, Array<string>(4).fill(wheel(65, 3, 2001))]);
+    expect(log).toHaveLength(1);
   });
 });
 
@@ -2379,6 +2393,7 @@ describe("a swipe that owes more rows than the server can take", () => {
       createMouseController({
         modes,
         sendReport: (d) => sent.push(d) > 0,
+        sendReportBatch: (d) => sent.push(...splitReports(d)) > 0,
         cellSize: () => ({ width: 8, height: 1 }),
         termElement: () => term,
       }),
@@ -2413,14 +2428,15 @@ describe("a swipe that owes more rows than the server can take", () => {
 });
 
 describe("a host callback that ends the gesture mid-step", () => {
-  it("turning tracking off in the first sendReport of a 20-row move gets no more reports", () => {
+  it("turning tracking off in the first payload of a 20-row move gets no more payloads", () => {
     track();
     const term = document.createElement("div");
     const sent: string[] = [];
     registerForDispose(
       createMouseController({
         modes,
-        sendReport: (d) => {
+        sendReport: () => true,
+        sendReportBatch: (d) => {
           sent.push(d);
           modes.applySnapshot(POWER_ON_MODES);
           return true;
@@ -2750,13 +2766,13 @@ describe("a tap with tracking off, then a session switch", () => {
     expect(opened()).toBe(2);
   });
 
-  it("whose row was repainted away before its lift, leaves the next tap's click to the host", () => {
+  it("whose row was repainted away before its lift, leaves a tap there after its window to the host", () => {
     const { term, row, link, mouse, opened } = linked();
     start(row, { x: 16, y: 200 }, 1000);
     term.replaceChildren(link);
     end(row, { x: 16, y: 200 }, 1040);
     mouse.disarmGesture();
-    const trio = tap(link, link, 1200);
+    const trio = tap(link, link, 2100);
     expect(trio.map((e) => e.defaultPrevented)).toEqual([false, false, false]);
     expect(opened()).toBe(1);
   });
@@ -2960,6 +2976,10 @@ describe("a swipe outlives no change to what its reports describe", () => {
           sent.push(d);
           return true;
         },
+        sendReportBatch: (d) => {
+          sent.push(...splitReports(d));
+          return true;
+        },
         cellSize: () => ({ ...cell }),
         gridSize: () => ({ ...grid }),
         termElement: () => term,
@@ -2977,14 +2997,15 @@ describe("a swipe outlives no change to what its reports describe", () => {
     end(term, { x: 596, y: 600 - 192 }, 1100);
   }
 
-  it("a change from mode 1002 to 1003 inside the first report of a 20-row move sends no more", () => {
+  it("a change from mode 1002 to 1003 inside the first payload of a 20-row move sends no more", () => {
     track(1002);
     const term = document.createElement("div");
     const sent: string[] = [];
     registerForDispose(
       createMouseController({
         modes,
-        sendReport: (d) => {
+        sendReport: () => true,
+        sendReportBatch: (d) => {
           sent.push(d);
           if (sent.length === 1) {
             track(1003);
@@ -3210,5 +3231,392 @@ describe("a host callback that switches session inside a report", () => {
     const { term, sent } = reentrant();
     physicalClick(term, 16, 200, 1000);
     expect(sent).toEqual([press(3, 13)]);
+  });
+});
+
+describe("a tap's compatibility events after the page replaced the terminal under it", () => {
+  // Two terminals on their own wrappers in the page, each with a link the host opens on click.
+  function pair(): {
+    a: { wrap: HTMLElement; term: HTMLElement; mouse: MouseController };
+    b: { term: HTMLElement; sent: string[]; link: HTMLElement; opened: () => number };
+  } {
+    const mk = (): { wrap: HTMLElement; term: HTMLElement } => {
+      const wrap = document.createElement("div");
+      const term = document.createElement("div");
+      term.style.height = "400px";
+      wrap.append(term);
+      document.body.append(wrap);
+      onTestFinished(() => {
+        wrap.remove();
+      });
+      return { wrap, term };
+    };
+    const b = mk();
+    const link = document.createElement("a");
+    link.className = "term-link";
+    b.term.append(link);
+    let opened = 0;
+    b.wrap.addEventListener("click", (e) => {
+      if (e.target === link && !e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const bCtl = setup(b.term);
+    b.wrap.style.display = "none";
+    const a = mk();
+    const aCtl = setup(a.term);
+    return {
+      a: { ...a, mouse: aCtl.mouse },
+      b: { term: b.term, sent: bCtl.sent, link, opened: () => opened },
+    };
+  }
+  const trio = (target: HTMLElement, t: number): MouseEvent[] =>
+    (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, target, 16, 200, t + i, "touch"),
+    );
+
+  it("hidden in the tap's end and another terminal shown there, reports nothing to that terminal and opens none of its links", () => {
+    track(1000);
+    const { a, b } = pair();
+    a.term.addEventListener("touchend", () => {
+      a.wrap.style.display = "none";
+      (b.term.parentElement as HTMLElement).style.display = "";
+      a.mouse.disarmGesture();
+    });
+    start(a.term, { x: 16, y: 200 }, 1000);
+    end(a.term, { x: 16, y: 200 }, 1040);
+    const [, , click] = trio(b.link, 1045);
+    expect([b.sent, click?.defaultPrevented, b.opened()]).toEqual([[], true, 0]);
+  });
+
+  it("disposed in the tap's end and another terminal shown there, reports nothing to that terminal and opens none of its links", () => {
+    track(1000);
+    const { a, b } = pair();
+    a.term.addEventListener("touchend", () => {
+      a.mouse.dispose();
+      a.wrap.remove();
+      (b.term.parentElement as HTMLElement).style.display = "";
+    });
+    start(a.term, { x: 16, y: 200 }, 1000);
+    end(a.term, { x: 16, y: 200 }, 1040);
+    const [, , click] = trio(b.link, 1045);
+    expect([b.sent, click?.defaultPrevented, b.opened()]).toEqual([[], true, 0]);
+  });
+
+  it("a later tap on the shown terminal, past the window, is its own again", () => {
+    track(1000);
+    const { a, b } = pair();
+    a.term.addEventListener("touchend", () => {
+      a.mouse.dispose();
+      a.wrap.remove();
+      (b.term.parentElement as HTMLElement).style.display = "";
+    });
+    // Far later than any earlier test's clock, whose disposed controllers still listen out their window.
+    const t0 = 1e9;
+    start(a.term, { x: 16, y: 200 }, t0);
+    end(a.term, { x: 16, y: 200 }, t0 + 40);
+    start(b.link, { x: 16, y: 200 }, t0 + 2000);
+    end(b.link, { x: 16, y: 200 }, t0 + 2040);
+    const [, , click] = trio(b.link, t0 + 2045);
+    expect([click?.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+});
+
+describe("a stopping touch's press whose child dispatches its own release", () => {
+  it("reports no press, so no button is left down", () => {
+    track(1000);
+    const term = document.createElement("div");
+    const kid = document.createElement("span");
+    term.append(kid);
+    kid.addEventListener("mousedown", () => {
+      mouseAt("mouseup", kid, 16, 200, 2000, "physical");
+    });
+    const { sent } = setup(term);
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    start(term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", term, [], [mkTouch(1, term, 16, 200)], lift + 40, false);
+    const atStop = sent.length;
+    mouseAt("mousedown", kid, 16, 200, lift + 45, "touch");
+    expect(sent.slice(atStop)).toEqual([]);
+  });
+});
+
+describe("a tap whose end the terminal missed", () => {
+  it("lets go of its row once its compatibility events show it lifted", () => {
+    track(1000);
+    const term = document.createElement("div");
+    const row = document.createElement("span");
+    term.append(row);
+    const removed = vi.spyOn(row, "removeEventListener");
+    setup(term);
+    start(row, { x: 16, y: 200 }, 1000);
+    term.replaceChildren();
+    for (const type of ["mousedown", "mouseup", "click"] as const) {
+      mouseAt(type, term, 16, 200, 1100, "touch");
+    }
+    const touchTypes = removed.mock.calls.map((c) => c[0]).filter((t) => t.startsWith("touch"));
+    expect(touchTypes).toEqual(["touchmove", "touchend", "touchcancel"]);
+  });
+});
+
+describe("a swipe the terminal took", () => {
+  it("is the terminal's at its touchend, so a host opens no menu for it", () => {
+    track();
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 591 }, 1100);
+    const lift = fire("touchend", term, [], [mkTouch(1, term, 16, 591)], 1600);
+    expect(mouse.touchOwned(lift)).toBe(true);
+  });
+
+  it("is the terminal's at its pointerup", () => {
+    track();
+    const { term, mouse } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 591 }, 1100);
+    // The browser fires a touch's pointerup before its touchend.
+    const up = new PointerEvent("pointerup", { pointerType: "touch", clientX: 16, clientY: 591 });
+    Object.defineProperty(up, "timeStamp", { value: 1600 });
+    expect(mouse.touchOwned(up)).toBe(true);
+    end(term, { x: 16, y: 591 }, 1600);
+  });
+});
+
+describe("a fling the page stops being able to show", () => {
+  const stopsWith = (cause: (mouse: MouseController, term: HTMLElement) => void): number => {
+    track();
+    const { term, sent, mouse } = setup();
+    const { lift } = flick(term, 1000, 6, 2);
+    frame(lift + 16);
+    const at = sent.length;
+    cause(mouse, term);
+    runFrames(lift + 32, lift + 20 * TAU_MS);
+    return sent.length - at + frames.size;
+  };
+
+  it("stops when the host reports the terminal lost focus", () => {
+    expect(stopsWith((m) => m.interruptGesture())).toBe(0);
+  });
+
+  it("stops when the page freezes", () => {
+    expect(stopsWith(() => document.dispatchEvent(new Event("freeze")))).toBe(0);
+  });
+
+  it("stops when the page is shown again from the back-forward cache", () => {
+    expect(
+      stopsWith(() =>
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+      ),
+    ).toBe(0);
+  });
+
+  it("keeps going on a pageshow that is no restore", () => {
+    expect(
+      stopsWith(() =>
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })),
+      ),
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("a drag whose touch pointer another control captures", () => {
+  it("sends nothing more after the capture moves away", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+    const at = sent.length;
+    term.dispatchEvent(
+      new PointerEvent("lostpointercapture", { pointerType: "touch", pointerId: 7, bubbles: true }),
+    );
+    move(term, { x: 16, y: 600 - 6 * CELL_H }, 1032);
+    expect(sent).toHaveLength(at);
+  });
+
+  it("keeps its fling when the capture ends at its own pointerup", () => {
+    track();
+    const { term, sent } = setup();
+    start(term, { x: 16, y: 600 }, 1000);
+    for (let k = 1; k <= 6; k++) {
+      move(term, { x: 16, y: 600 - 32 * k }, 1000 + 16 * k);
+    }
+    const ptr = (type: string): void => {
+      term.dispatchEvent(
+        new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
+      );
+    };
+    ptr("pointerup");
+    end(term, { x: 16, y: 408 }, 1100);
+    ptr("lostpointercapture");
+    const at = sent.length;
+    runFrames(1116, 1200);
+    expect(sent.length).toBeGreaterThan(at);
+  });
+});
+
+describe("a controller given only the four mode readers", () => {
+  it("drops a hover queued before the page hides", () => {
+    track(1003);
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes: {
+          getMouseMode: () => modes.getMouseMode(),
+          isMouseSGR: () => modes.isMouseSGR(),
+          isMousePixels: () => modes.isMousePixels(),
+          isKnown: () => modes.isKnown(),
+        },
+        sendReport: (d) => sent.push(d) > 0,
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+      }),
+    );
+    term.dispatchEvent(new MouseEvent("mousemove", { clientX: 80, clientY: 40, bubbles: true }));
+    const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    vis.mockRestore();
+    frame(5000);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("a grid that changes and changes back between two frames", () => {
+  it("ends a fling launched under the first grid", () => {
+    track();
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    const grid = { cols: 80, rows: 40 };
+    let revision = 0;
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => sent.push(d) > 0,
+        sendReportBatch: (d) => sent.push(...splitReports(d)) > 0,
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        gridSize: () => ({ ...grid }),
+        layoutRevision: () => revision,
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 596, y: 600 }, 1000);
+    for (let k = 1; k <= 6; k++) {
+      move(term, { x: 596, y: 600 - 32 * k }, 1000 + 16 * k);
+    }
+    end(term, { x: 596, y: 408 }, 1100);
+    frame(1116);
+    const before = sent.length;
+    grid.cols = 40;
+    revision++;
+    grid.cols = 80;
+    revision++;
+    runFrames(1132, 1100 + 20 * TAU_MS);
+    expect(sent).toHaveLength(before);
+  });
+});
+
+describe("a pressed button and the program that saw the press", () => {
+  it("a program that stops and starts tracking between press and release gets no release", () => {
+    track(1002);
+    const { term, sent } = setup();
+    mouseAt("mousedown", term, 16, 200, 1000, "physical");
+    modes.applySnapshot(POWER_ON_MODES);
+    track(1002);
+    mouseAt("mouseup", term, 16, 200, 1010, "physical");
+    expect(sent).toEqual([press(3, 13)]);
+  });
+
+  it("a release whose report switches session and presses the button again keeps that new press", () => {
+    track(1002);
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    let mouse: MouseController | null = null;
+    mouse = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => {
+          sent.push(d);
+          if (d === release(3, 13)) {
+            mouse?.disarmGesture();
+            mouseAt("mousedown", term, 16, 300, 1020, "physical");
+          }
+          return true;
+        },
+        sendReportBatch: () => true,
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+      }),
+    );
+    mouseAt("mousedown", term, 16, 200, 1000, "physical");
+    mouseAt("mouseup", term, 16, 200, 1010, "physical");
+    mouseAt("mouseup", term, 16, 300, 1030, "physical");
+    expect(sent).toEqual([press(3, 13), release(3, 13), press(3, 19), release(3, 19)]);
+  });
+});
+
+describe("a host callback inside a fling's payload", () => {
+  it("that wheels a physical mouse there sends no more of that frame's payloads", () => {
+    track();
+    const term = document.createElement("div");
+    const payloads: string[] = [];
+    let armed = false;
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: (d) => {
+          payloads.push(d);
+          if (armed) {
+            armed = false;
+            term.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: 10, clientX: 16, clientY: 200, bubbles: true }),
+            );
+          }
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    const { lift } = flick(term, 1000, 6, 2);
+    const atLift = payloads.length;
+    armed = true;
+    frame(lift + 16);
+    runFrames(lift + 32, lift + 20 * TAU_MS);
+    expect(payloads.length - atLift).toBe(1);
+  });
+});
+
+describe("a payload sender that stalls", () => {
+  const allowed = (times: readonly number[]): boolean =>
+    bucketHolds(times.map((t, i) => ({ t, n: i + 1 })));
+
+  it("480 ms in its first payload sends no payload the allowance has not refilled for", () => {
+    track();
+    const term = document.createElement("div");
+    const times: number[] = [];
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: (d) => {
+          times.push(now);
+          sent.push(...splitReports(d));
+          if (times.length === 1) {
+            now += 480;
+          }
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 3000 }, 1000);
+    move(term, { x: 16, y: 1800 }, 1016);
+    runFrames(1512, 1512 + 16 * 400);
+    expect(allowed(times)).toBe(true);
+    expect(sent).toEqual(Array<string>(1200).fill(wheel(65, 3, 3001)));
   });
 });

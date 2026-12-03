@@ -935,6 +935,8 @@ describe("construction rollback", () => {
       "pointerdown",
       "pointermove",
       "pointerup",
+      "pointercancel",
+      "lostpointercapture",
       "click",
       "mousedown",
       "mouseup",
@@ -951,6 +953,8 @@ describe("construction rollback", () => {
       "pointerdown",
       "pointermove",
       "pointerup",
+      "pointercancel",
+      "lostpointercapture",
       "click",
       "mousedown",
       "mouseup",
@@ -1369,5 +1373,70 @@ describe("native touch paths on output rows in the composed engine", () => {
       expect(touchTypes(on.mock.calls)).not.toEqual([]);
       expect(touchTypes(off.mock.calls).toSorted()).toEqual(touchTypes(on.mock.calls).toSorted());
     }
+  });
+});
+
+describe("a native touch on the outgoing session, through connection.setSession", () => {
+  it("holds no bottom pin of the incoming session", () => {
+    const fx = createEngineFixture();
+    Object.assign(fx.termWrap.style, { height: "100px", overflowY: "auto" });
+    const filler = document.createElement("div");
+    filler.style.height = "1000px";
+    fx.output.append(filler);
+    openSession(fx, "a");
+    fx.engine.scroll.scrollToBottom();
+    const t = new Touch({ identifier: 1, target: fx.output, clientX: 4, clientY: 50 });
+    fx.output.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [t], changedTouches: [t] }),
+    );
+    fx.engine.connection.setSession("b");
+    filler.style.height = "1500px";
+    fx.engine.scroll.stickToBottom();
+    const w = fx.termWrap;
+    expect(w.scrollHeight - w.clientHeight - w.scrollTop).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("a tap on the outgoing session with tracking off on both sides of connection.setSession", () => {
+  it("opens no link of the incoming session with its late click", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    openSession(fx, "a");
+    fx.engine.modes.setKnown(true);
+    let opened = 0;
+    fx.termWrap.addEventListener("click", (e) => {
+      if (!e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const r = fx.termWrap.getBoundingClientRect();
+    const t = new Touch({
+      identifier: 1,
+      target: fx.termWrap,
+      clientX: r.left + 4,
+      clientY: r.bottom - 4,
+    });
+    for (const [type, down] of [
+      ["touchstart", [t]],
+      ["touchend", []],
+    ] as const) {
+      fx.termWrap.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: [...down],
+          changedTouches: [t],
+        }),
+      );
+    }
+    fx.engine.connection.setSession("b");
+    fx.engine.modes.setKnown(true);
+    for (const type of ["mousedown", "mouseup", "click"]) {
+      fx.termWrap.dispatchEvent(
+        mouseEvent(type, fx.termWrap, { buttons: type === "mousedown" ? 1 : 0 }),
+      );
+    }
+    expect(opened).toBe(0);
   });
 });

@@ -27,8 +27,8 @@ function point(id: number, x: number, y: number): StartPoint {
   return { id, x, y, target: null, anchor: { col: 3, row: 13, perPayload: 4 } };
 }
 
-// Handled at its own timestamp, with a batch sender.
-const at = (t: number) => ({ t, now: t, batch: true });
+// Handled at its own timestamp.
+const at = (t: number) => ({ t, now: t });
 
 /** The state after `events`, and the time of the last one. */
 interface Fixture {
@@ -280,7 +280,7 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
   geometry: () => ({ type: "context", mode: "cells", modes: MODES, geometry: "8x32:40x40" }),
   disarm: () => ({ type: "disarm" }),
   frame: (f) => ({ type: "frame", ...at(f.t + 16) }),
-  hidden: (f) => ({ type: "hidden", t: f.t + 16 }),
+  hidden: () => ({ type: "hidden" }),
   ...mouseVariants,
   "history room 0": () => ({ type: "history", room: 0 }),
   "history room 40": () => ({ type: "history", room: 40 }),
@@ -506,9 +506,10 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 3",
-    "mouse down touch": "pending: suppress",
+    // A compatibility press or click shows the catch lifted unheard.
+    "mouse down touch": "idle: suppress, unlisten 3",
     "mouse move touch": "pending: suppress",
-    "mouse click touch": "pending: suppress",
+    "mouse click touch": "idle: suppress, unlisten 3",
     "tracking 1003": "released:",
     geometry: "released:",
     quiet: [
@@ -641,7 +642,7 @@ describe("the compatibility events of a touch that stopped a fling", () => {
   it("are suppressed even when the stopping touch's end was never heard", () => {
     const s = fixtures.stopper().state;
     expect(effects(s, [mouse("down", "touch", 50, 300), mouse("click", "touch", 50, 310)])).toEqual(
-      [["suppress"], ["suppress"]],
+      [["suppress", "unlisten 3"], ["suppress"]],
     );
   });
 
@@ -887,7 +888,7 @@ describe("a change to what the gesture's reports describe", () => {
   });
 
   it("a hidden page keeps a finger still down as no gesture beside a fresh one", () => {
-    const s = run(fixtures["pending one"]().state, [{ type: "hidden", t: 16 }]);
+    const s = run(fixtures["pending one"]().state, [{ type: "hidden" }]);
     const r = step(s, {
       ...start(3000, point(D, 60, 300)),
       active: [{ id: A, x: 100, y: 200, target: null }, point(D, 60, 300)],
@@ -928,7 +929,7 @@ describe("a tap with tracking off keeps its compatibility events", () => {
   };
   it.each([
     ["the modes becoming unknown and known again, as a reconnect does", [off(false), off(true)]],
-    ["the page hiding", [{ type: "hidden", t: 20 }]],
+    ["the page hiding", [{ type: "hidden" }]],
   ] as const)("across %s", (_name, between) => {
     expect(tap(between)).toEqual({ owned: false, effects: [[], [], []] });
   });
@@ -943,14 +944,19 @@ describe("a tap with tracking off keeps its compatibility events", () => {
 
 describe("a swipe owing more than the server can take", () => {
   // The admission bound: 4096 rows or 64 runs owed. Handled with the clock
-  // stopped, the allowance never refills past its first burst of 120.
-  const still = (t: number) => ({ t, now: 0, batch: false });
+  // stopped, the allowance never refills past its first burst of 120 payloads
+  // of one report each.
+  const still = (t: number) => ({ t, now: 0 });
+  const single = (id: number, x: number, y: number): StartPoint => ({
+    ...point(id, x, y),
+    anchor: { col: 3, row: 13, perPayload: 1 },
+  });
   const swipeStart = (y: number): GestureEvent => ({
     type: "start",
     ...still(0),
     cancelable: true,
-    changed: [point(A, 100, y)],
-    active: [point(A, 100, y)],
+    changed: [single(A, 100, y)],
+    active: [single(A, 100, y)],
     rowPx: 1,
   });
   const to = (t: number, y: number): GestureEvent => ({
@@ -985,7 +991,7 @@ describe("a swipe owing more than the server can take", () => {
     let state = s;
     const wheels: string[] = [];
     for (let t = t0; state.frames && t < t0 + 1_000_000; t += 16) {
-      const r = step(state, { type: "frame", t, now: t, batch: false });
+      const r = step(state, { type: "frame", t, now: t });
       state = r.state;
       for (const f of r.effects) {
         if (f.type === "wheel") {
@@ -1029,6 +1035,31 @@ describe("a swipe owing more than the server can take", () => {
     expect([...lifted.wheels, ...drained.wheels]).toEqual(reversals);
   });
 
+  it("cancelled past the bound, sends none of what it owed", () => {
+    const y0 = 10_000;
+    const over = drive(tracking(), [
+      swipeStart(y0),
+      to(16, y0 - 120),
+      to(32, y0 - 120 - 4096),
+      to(48, y0 - 120 - 4106),
+    ]);
+    expect(over.prevented).toBe(false);
+    const cancelled = drive(over.state, [
+      {
+        type: "cancel",
+        ...still(64),
+        cancelable: false,
+        changed: [single(A, 100, y0 - 4226)],
+        active: [],
+      },
+    ]);
+    expect([cancelled.state.phase.kind, cancelled.state.frames, cancelled.wheels]).toEqual([
+      "idle",
+      false,
+      [],
+    ]);
+  });
+
   it("a fling whose owed rows reach 4096 coasts no further and still sends what it owed", () => {
     const y0 = 20_000;
     const events: GestureEvent[] = [swipeStart(y0)];
@@ -1056,8 +1087,8 @@ describe("a swipe owing more than the server can take", () => {
 });
 
 describe("rows a batch sender's change left unsent", () => {
-  it("go out at the next frame before the rows owed after them, one payload each", () => {
-    const still = { now: 0, batch: true };
+  it("go out at the next frame before the rows owed after them", () => {
+    const still = { now: 0 };
     // A 30-row swipe at 1 px rows with the allowance spent: 30 rows owed.
     let s = tracking();
     s = step(s, {
@@ -1090,9 +1121,99 @@ describe("rows a batch sender's change left unsent", () => {
       payloads: 1,
     }).state;
     expect(s.frames).toBe(true);
-    // Three tokens refilled plus the one refunded: four single-report payloads.
-    const r = step(s, { type: "frame", t: 48, now: 12, batch: false });
+    // Three tokens refilled plus the one refunded: the refunded run's payload, then three of four reports.
+    const r = step(s, { type: "frame", t: 48, now: 12 });
     const wheels = r.effects.filter((f) => f.type === "wheel");
-    expect(wheels.map((w) => `${String(w.button)}x${String(w.count)}`)).toEqual(["65x3", "64x1"]);
+    expect(wheels.map((w) => `${String(w.button)}x${String(w.count)}`)).toEqual(["65x3", "64x12"]);
+  });
+});
+
+describe("taps on both sides of a session switch at nearby points", () => {
+  const at100 = (kind: "down" | "up" | "click", x: number, t: number): GestureEvent => ({
+    type: "mouse",
+    t,
+    kind,
+    source: "touch",
+    x,
+    y: 100,
+  });
+  const suppressed = (s: GestureState, events: readonly GestureEvent[]): boolean[] => {
+    let state = s;
+    return events.map((e) => {
+      const r = step(state, e);
+      state = r.state;
+      return r.effects.some((f) => f.type === "suppress");
+    });
+  };
+  // A lifted at (100, 100), the switch, then B 12 px away: inside each other's radius.
+  const lifted = (): GestureState =>
+    run(tracking(), [
+      start(0, point(A, 100, 100)),
+      end(40, [point(A, 100, 100)]),
+      { type: "disarm" },
+    ]);
+  const fresh = (s: GestureState): GestureState =>
+    run(s, [start(60, point(B, 112, 100)), end(100, [point(B, 112, 100)])]);
+
+  it("the outgoing tap's late press, release and click, then the fresh tap's, are all the terminal's", () => {
+    const events = [
+      at100("down", 100, 110),
+      at100("up", 100, 111),
+      at100("click", 100, 112),
+      at100("down", 112, 113),
+      at100("up", 112, 114),
+      at100("click", 112, 115),
+    ];
+    expect(suppressed(fresh(lifted()), events)).toEqual(Array<boolean>(6).fill(true));
+  });
+
+  it("the outgoing tap's press before the fresh tap starts, and its release and click after it lifts, are all the terminal's, and so are the fresh tap's", () => {
+    let s = lifted();
+    const first = suppressed(s, [at100("down", 100, 45)]);
+    s = step(s, at100("down", 100, 45)).state;
+    s = fresh(s);
+    const rest = suppressed(s, [
+      at100("up", 100, 110),
+      at100("click", 100, 111),
+      at100("down", 112, 112),
+      at100("up", 112, 113),
+      at100("click", 112, 114),
+    ]);
+    expect([...first, ...rest]).toEqual(Array<boolean>(6).fill(true));
+  });
+});
+
+describe("a finger held across a hidden page and a session switch", () => {
+  it("lifted past the compatibility window with an uncancelable end, gets no click", () => {
+    const s = run(tracking(), [
+      start(0, point(A, 100, 100)),
+      { type: "hidden" },
+      { type: "disarm" },
+      end(1500, [point(A, 100, 100)], [], false),
+    ]);
+    const r = step(s, { type: "mouse", t: 1505, kind: "click", source: "touch", x: 100, y: 100 });
+    expect(r.effects).toContainEqual({ type: "suppress" });
+  });
+});
+
+describe("a two-finger drag left to its second finger", () => {
+  it("whose resting finger twists past the rotation threshold against the lifted one is released at once and coasts nothing", () => {
+    // 24 px apart; after the first lift, B 7 px down turns the pair 16.3 degrees.
+    const s = run(tracking(), [
+      start(0, point(A, 100, 200), point(B, 124, 200)),
+      move(16, [point(A, 100, 180), point(B, 124, 180)]),
+      end(32, [point(A, 100, 180)], [point(B, 124, 180)]),
+    ]);
+    expect(s.phase.kind).toBe("history-pan");
+    const twisted = step(s, move(40, [point(B, 124, 187)]));
+    expect([twisted.state.phase.kind, twisted.effects.some((f) => f.type === "prevent")]).toEqual([
+      "released",
+      false,
+    ]);
+    const lifted = run(twisted.state, [
+      move(44, [point(B, 124, 180)]),
+      end(48, [point(B, 124, 180)]),
+    ]);
+    expect([lifted.phase.kind, lifted.frames]).toEqual(["idle", false]);
   });
 });

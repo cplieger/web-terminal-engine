@@ -2,11 +2,7 @@ import { type Connection, type ConnectionCallbacks, createConnection } from "./c
 import { createModeState, type ModeSnapshot, type ModeState } from "./modes.js";
 import { createMouseController, type MouseController } from "./mouse.js";
 import { createRenderer, type Renderer } from "./render.js";
-import {
-  createScrollController,
-  type HistoryScrollController,
-  type ScrollController,
-} from "./scroll.js";
+import { createScrollController, type ScrollController } from "./scroll.js";
 
 /** What `createTerminalEngine` binds to and forwards to its five parts. */
 export interface TerminalEngineOptions {
@@ -53,11 +49,11 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
   // `renderer` and `connection` are assigned below; every closure that reads them
   // runs from a DOM event or a socket message, none of which can fire before this
   // function returns.
-  let renderer: Renderer;
-  let connection: Connection;
+  let renderer: ReturnType<typeof createRenderer>;
+  let connection: ReturnType<typeof createConnection>;
   const built: { dispose(): void }[] = [];
   let modes: ModeState;
-  let scroll: HistoryScrollController;
+  let scroll: ReturnType<typeof createScrollController>;
   let mouse: MouseController;
   try {
     modes = createModeState(opts.initialModes);
@@ -89,6 +85,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       gridElement: () => opts.output,
       cellSize: () => renderer.cellSize(),
       gridSize: () => renderer.gridSize(),
+      layoutRevision: () => renderer.layoutRevision(),
       sendReport: (data) => connection.sendEphemeral(data),
       sendReportBatch: (data) => connection.sendEphemeralOnly(data),
       scrollHistory: (deltaPx) => scroll.scrollBy(deltaPx),
@@ -114,6 +111,7 @@ export function createTerminalEngine(opts: TerminalEngineOptions): TerminalEngin
       renderer,
       modes,
       mouse,
+      scroll,
       callbacks: routed,
       ...(opts.wsPath === undefined ? {} : { wsPath: opts.wsPath }),
       ...(opts.sessionIdKey === undefined ? {} : { sessionIdKey: opts.sessionIdKey }),

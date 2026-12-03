@@ -61,13 +61,21 @@ export interface HistoryScrollController extends ScrollController {
    * delta moves nothing and returns 0.
    */
   scrollBy(deltaPx: number): number;
+  /**
+   * Ends a press and its quiet window and forgets an owed pin, without
+   * pinning, for a view about to show another session. Optional, so an
+   * earlier implementation still type-checks; the factory's always has it.
+   */
+  dropPress?(): void;
 }
 
 /**
  * Creates the scroll controller for `opts.scrollEl`, following from
  * construction. Throws, holding nothing, when the listener cannot be attached.
  */
-export function createScrollController(opts: ScrollControllerOptions): HistoryScrollController {
+export function createScrollController(
+  opts: ScrollControllerOptions,
+): HistoryScrollController & { dropPress(): void } {
   let scrollEl: HTMLElement | null = opts.scrollEl;
   const win = opts.scrollEl.ownerDocument.defaultView;
   let following = true;
@@ -95,6 +103,9 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   let intentUnconfirmed = false;
   let touchStartY = 0;
   let quietTimer: number | undefined;
+  // Bumped when the view stops being the one a call started on: a restore, a
+  // dropped press or disposal.
+  let view = 0;
   // The container itself never follows: its events reach the window listeners.
   const touchPath = createContactPaths(onDetachedTouch, { passive: true });
   let onFollowChange: ((scrolledUp: boolean) => void) | null = opts.onUserScrollChange ?? null;
@@ -164,15 +175,17 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
 
   // Classifies a movement the page can see before its event: the order "user
   // moves, the library writes, the event dispatches" must not erase the move.
-  // False once the follow callback it may run disposed the controller.
+  // False once the follow callback it may run disposed the controller or
+  // replaced the view.
   function settle(): boolean {
+    const at = view;
     if (scrollEl && classify(scrollEl.scrollTop)) {
       positionOwed = true;
       if (pressHeld) {
         scrolledSincePress = true;
       }
     }
-    return scrollEl !== null;
+    return scrollEl !== null && view === at;
   }
 
   // Every library write ends here, so the baseline is the post-clamp offset.
@@ -309,11 +322,18 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
   // Ends the press and its quiet window without pinning: a view boundary, or a
   // page that will not deliver the press's end.
   function dropHold(): void {
+    view++;
     touchPath.release();
     clearQuietTimer();
     pressHeld = false;
     momentumPending = false;
     scrolledSincePress = false;
+  }
+
+  function dropPress(): void {
+    dropHold();
+    pinOwed = false;
+    intentUnconfirmed = false;
   }
 
   function onTouchStart(e: TouchEvent): void {
@@ -580,21 +600,20 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
    * would coerce NaN to 0 and jump to the top); the follow state still applies.
    * A press held from the previous view holds no pin of this one.
    */
-  function restoreView(view: { top: number; following: boolean }): void {
+  function restoreView(next: { top: number; following: boolean }): void {
     if (!scrollEl) {
       return;
     }
     settle();
-    dropHold();
-    pinOwed = false;
-    if (Number.isFinite(view.top)) {
-      write(view.top, true);
+    dropPress();
+    if (Number.isFinite(next.top)) {
+      write(next.top, true);
     }
-    intentUnconfirmed = false;
-    setFollowing(view.following);
+    setFollowing(next.following);
   }
 
   function dispose(): void {
+    view++;
     if (scrollEl) {
       scrollEl.removeEventListener("scroll", onScroll);
     }
@@ -641,6 +660,7 @@ export function createScrollController(opts: ScrollControllerOptions): HistorySc
     currentScrollTop,
     adjustForContentShift,
     restoreView,
+    dropPress,
     dispose,
   };
 }

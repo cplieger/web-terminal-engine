@@ -23,6 +23,8 @@ const ATTACHED = [
   ["pointerdown", true],
   ["pointermove", true],
   ["pointerup", true],
+  ["pointercancel", true],
+  ["lostpointercapture", true],
   ["click", true],
   ["mousedown", true],
   ["mouseup", true],

@@ -7,8 +7,13 @@ import {
   type MouseController,
   type MouseControllerOptions,
 } from "./mouse.js";
-import { createRenderer } from "./render.js";
-import { createScrollController, type ScrollController } from "./scroll.js";
+import type { Connection } from "./connection.js";
+import { createRenderer, type Renderer } from "./render.js";
+import {
+  createScrollController,
+  type HistoryScrollController,
+  type ScrollController,
+} from "./scroll.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 
 describe("an embedder's own adapters keep working", () => {
@@ -111,40 +116,66 @@ describe("an embedder's own adapters keep working", () => {
     expect(claimed(own)).toBe(false);
   });
 
-  it("a mouse controller with a full ModeState and a one-report sendReport gets one report per call", () => {
+  function swipe(term: HTMLElement): TouchEvent {
+    const at = (y: number): Touch =>
+      new Touch({ identifier: 1, target: term, clientX: 16, clientY: y });
+    const touch = (type: string, y: number): TouchEvent => {
+      const ev = new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches: type === "touchend" ? [] : [at(y)],
+        changedTouches: [at(y)],
+      });
+      term.dispatchEvent(ev);
+      return ev;
+    };
+    touch("touchstart", 200);
+    return touch("touchmove", 120);
+  }
+  function trackingState(): ReturnType<typeof createModeState> {
     const state = registerForDispose(createModeState());
     state.applySnapshot({ ...POWER_ON_MODES, mouseSGR: true, mouseMode: 1002 });
     state.setKnown(true);
+    return state;
+  }
+
+  it("a mouse controller with a full ModeState and only sendReport leaves a swipe to the browser and sends it nothing", () => {
     const term = document.createElement("div");
     const sent: string[] = [];
     registerForDispose(
       createMouseController({
-        modes: state,
-        sendReport: (d) => {
-          if (!d.startsWith("\x1b") || !/^\[<\d+;\d+;\d+[Mm]$/.test(d.slice(1))) {
-            throw new Error(`not one report: ${JSON.stringify(d)}`);
-          }
-          return sent.push(d) > 0;
-        },
+        modes: trackingState(),
+        sendReport: (d) => sent.push(d) > 0,
         cellSize: () => ({ width: 8, height: 16 }),
         termElement: () => term,
       }),
     );
-    const at = (y: number): Touch =>
-      new Touch({ identifier: 1, target: term, clientX: 16, clientY: y });
-    const touch = (type: string, y: number): void => {
-      term.dispatchEvent(
-        new TouchEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          touches: type === "touchend" ? [] : [at(y)],
-          changedTouches: [at(y)],
-        }),
-      );
-    };
-    touch("touchstart", 200);
-    touch("touchmove", 120);
-    expect(sent).toEqual(Array<string>(5).fill("\x1b[<65;3;13M"));
+    const moved = swipe(term);
+    expect([sent, moved.defaultPrevented]).toEqual([[], false]);
+  });
+
+  it("a batch sender written as a method of its own transport object gets every swipe report", () => {
+    const term = document.createElement("div");
+    class Adapter {
+      readonly sent: string[] = [];
+      sendReport(d: string): boolean {
+        return this.sent.push(d) > 0;
+      }
+      sendReportBatch(d: string): boolean {
+        return this.sent.push(d) > 0;
+      }
+      cellSize(): { width: number; height: number } {
+        return { width: 8, height: 16 };
+      }
+      termElement(): HTMLElement {
+        return term;
+      }
+    }
+    const adapter = new Adapter();
+    const opts = Object.assign(adapter, { modes: trackingState() });
+    registerForDispose(createMouseController(opts));
+    swipe(term);
+    expect(adapter.sent.join("")).toBe("\x1b[<65;3;13M".repeat(5));
   });
 
   it("a renderer takes a ScrollController that has no scrollBy", () => {
@@ -167,5 +198,34 @@ describe("an embedder's own adapters keep working", () => {
     const modes = registerForDispose(createModeState());
     const renderer = registerForDispose(createRenderer({ output, termWrap, scroll: own, modes }));
     expect(renderer.gridSize()).toEqual({ cols: expect.any(Number), rows: 0 });
+  });
+});
+
+describe("structural shapes written before touch input still type-check", () => {
+  it("a connection, renderer, scroll and mouse controller without the members touch added", () => {
+    const term = document.createElement("div");
+    const real = registerForDispose(
+      createMouseController({
+        modes: registerForDispose(createModeState()),
+        sendReport: () => true,
+        cellSize: () => ({ width: 8, height: 16 }),
+        termElement: () => term,
+      }),
+    );
+    const scroll = registerForDispose(createScrollController({ scrollEl: term }));
+    const { interruptGesture: _i, touchOwned: _o, touchClaimed: _c, ...earlier } = real;
+    const { dropPress: _d, ...earlierScroll } = scroll;
+    const mouse: MouseController = earlier;
+    const history: HistoryScrollController = earlierScroll;
+    type EarlierConnection = Omit<Connection, "sendEphemeralOnly">;
+    type EarlierRenderer = Omit<Renderer, "layoutRevision">;
+    const asConnection = (c: EarlierConnection): Connection => c;
+    const asRenderer = (r: EarlierRenderer): Renderer => r;
+    expect([typeof asConnection, typeof asRenderer, mouse.dispose, history.dispose]).toEqual([
+      "function",
+      "function",
+      real.dispose,
+      scroll.dispose,
+    ]);
   });
 });

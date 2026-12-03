@@ -210,6 +210,13 @@ export interface Renderer {
   getCursorPx(): { left: number; top: number; cellH: number };
   /** The measured pixel size of one cell; the 8x17 fallback before `updateFontMetrics`. */
   cellSize(): { width: number; height: number };
+  /**
+   * A count bumped by every accepted change of `gridSize()` or `cellSize()`,
+   * so a change and its reversal between two reads still show. For
+   * `MouseInputHandler.layoutRevision`. Optional, so an earlier
+   * implementation still type-checks; `createRenderer`'s always has it.
+   */
+  layoutRevision?(): number;
   /** Show or hide the predicted-cursor overlay at window-relative (row, col). */
   setPredictedCursor(row: number, col: number, active: boolean): void;
   /**
@@ -223,7 +230,7 @@ export interface Renderer {
  * Creates a renderer over `opts.output` inside `opts.termWrap`. Throws, holding
  * nothing, when a listener or timer cannot be acquired.
  */
-export function createRenderer(opts: RendererOptions): Renderer {
+export function createRenderer(opts: RendererOptions): Renderer & { layoutRevision(): number } {
   // Invariant: `scroll` and `modes` are read by member call at each call site, never as captured methods.
   const { scroll, modes } = opts;
   const validCap =
@@ -368,6 +375,7 @@ export function createRenderer(opts: RendererOptions): Renderer {
   }
   let cellWidth = 8;
   let cellHeight = 17;
+  let layoutRev = 0;
   let defaultSpacing = 0;
   let onCursorMove: (() => void) | null = opts.onCursorMove ?? null;
   let pendingFrame: number | undefined;
@@ -864,11 +872,17 @@ export function createRenderer(opts: RendererOptions): Renderer {
 
   function handleGrid(msg: GridMessage): void {
     if (Number.isInteger(msg.cols) && msg.cols > 0 && Number.isInteger(msg.rows) && msg.rows > 0) {
+      if (serverGrid?.cols !== msg.cols || serverGrid.rows !== msg.rows) {
+        layoutRev++;
+      }
       serverGrid = { cols: msg.cols, rows: msg.rows };
     }
   }
 
   function clearGrid(): void {
+    if (serverGrid !== null) {
+      layoutRev++;
+    }
     serverGrid = null;
   }
 
@@ -1716,8 +1730,12 @@ export function createRenderer(opts: RendererOptions): Renderer {
     widthMap.clear();
     resetVariantContexts();
     const measuredW = measureCellWidth(termWrap);
+    const prevCell = `${String(cellWidth)}x${String(cellHeight)}`;
     cellWidth = Math.round(measuredW);
     cellHeight = parseFloat(cs.lineHeight) || 17;
+    if (`${String(cellWidth)}x${String(cellHeight)}` !== prevCell) {
+      layoutRev++;
+    }
     measuredCols = 0;
     defaultSpacing = cellWidth - measuredW;
     output.style.letterSpacing = `${defaultSpacing}px`;
@@ -1762,6 +1780,9 @@ export function createRenderer(opts: RendererOptions): Renderer {
     const contentH = termWrap.clientHeight - padY;
     const cols = Math.max(MIN_COLS, Math.floor(contentW / cellWidth));
     const rows = Math.max(MIN_ROWS, Math.floor(contentH / cellHeight));
+    if (cols !== measuredCols) {
+      layoutRev++;
+    }
     measuredCols = cols;
     return { cols, rows };
   }
@@ -2034,6 +2055,7 @@ export function createRenderer(opts: RendererOptions): Renderer {
     updateFontMetrics,
     computeSize,
     gridSize,
+    layoutRevision: () => layoutRev,
     getCursorPx,
     cellSize,
     setPredictedCursor,

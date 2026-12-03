@@ -25,6 +25,7 @@ import { PAGE_SIZE } from "./store.js";
 import { MAX_REPLAY_LINES } from "./replay.js";
 import type { Renderer } from "./render.js";
 import type { MouseController } from "./mouse.js";
+import type { HistoryScrollController } from "./scroll.js";
 import type { ControlMessage, ScrollMessage, ServerMessage } from "./types.js";
 import { INITIAL_DELAY_MS, nextBackoffDelay } from "./reconnect.js";
 
@@ -457,8 +458,14 @@ export interface ConnectionOptions {
    * close and teardown, and reset to `POWER_ON_MODES` on a session switch.
    */
   modes: Pick<ModeState, "applySnapshot" | "setKnown" | "isKnown">;
-  /** `disarmGesture`, when given, runs before the socket moves to another session. */
-  mouse: Pick<MouseController, "resyncGesture"> & Partial<Pick<MouseController, "disarmGesture">>;
+  /**
+   * `disarmGesture`, when given, runs before the socket moves to another
+   * session; `interruptGesture` when the terminal reports it lost focus.
+   */
+  mouse: Pick<MouseController, "resyncGesture"> &
+    Partial<Pick<MouseController, "disarmGesture" | "interruptGesture">>;
+  /** `dropPress`, when given, runs before the socket moves to another session. */
+  scroll?: Partial<Pick<HistoryScrollController, "dropPress">>;
   callbacks: ConnectionCallbacks;
   /** WebSocket endpoint path (default "/ws"). */
   wsPath?: string;
@@ -513,7 +520,7 @@ export interface Connection {
    * a touch scroll's wheel runs, that must never reach the program as typed
    * input or be replayed after a reconnect.
    */
-  sendEphemeralOnly(text: string): boolean;
+  sendEphemeralOnly?(text: string): boolean;
   /**
    * Report whether the terminal widget is focused. Reconciled, not replayed: a
    * repeat sends nothing, a report with no live socket is dropped, a reconnect
@@ -590,7 +597,9 @@ const DISPOSED_CALLBACKS: ConnectionCallbacks = {
 };
 
 /** Creates a connection; it does not connect until `connect()` or `setSession()`. */
-export function createConnection(opts: ConnectionOptions): Connection {
+export function createConnection(
+  opts: ConnectionOptions,
+): Connection & { sendEphemeralOnly(text: string): boolean } {
   // Invariant: `renderer`, `modes` and `mouse` are read by member call at each call site, never as captured methods.
   const { renderer, modes, mouse } = opts;
   modes.setKnown(false);
@@ -961,6 +970,9 @@ export function createConnection(opts: ConnectionOptions): Connection {
     if (isDisposed()) {
       return;
     }
+    if (clientFocused && !focused) {
+      mouse.interruptGesture?.();
+    }
     clientFocused = focused;
     // Focus is STATE, so a report with no socket, or for a server that does not
     // derive the DEC 1004 answer, is DROPPED rather than held: the resumeAck
@@ -1218,6 +1230,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
       return; // already serving this session
     }
     mouse.disarmGesture?.();
+    opts.scroll?.dropPress?.();
     activeId = id;
     // Another session's modes never carry over, and neither does an old
     // snapshot of this one: the server may have changed them since.
@@ -1239,6 +1252,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
     sessions.delete(id);
     if (id === activeId) {
       mouse.disarmGesture?.();
+      opts.scroll?.dropPress?.();
       activeId = null;
       teardown();
       reportPending();
@@ -1573,12 +1587,23 @@ export function createConnection(opts: ConnectionOptions): Connection {
       { signal: connectAbort.signal },
     );
 
+    // Whether this socket still serves the session: a mode subscriber or a host
+    // callback may have switched session, torn down or disposed meanwhile.
+    function current(): boolean {
+      return (
+        !isDisposed() &&
+        !connectAbort.signal.aborted &&
+        connState.status === "connected" &&
+        connState.sock === sock
+      );
+    }
+
     function markModesKnown(): void {
       if (modes.isKnown()) {
         return;
       }
       modes.setKnown(true);
-      if (isDisposed()) {
+      if (!current()) {
         return;
       }
       pumpInput();
@@ -1746,8 +1771,11 @@ export function createConnection(opts: ConnectionOptions): Connection {
           keyboardFlags: msg.keyboardFlags,
         };
         modes.applySnapshot(snap);
+        if (!current()) {
+          return;
+        }
         markModesKnown();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
         if (typeof msg.inputAck === "number") {
@@ -1774,7 +1802,7 @@ export function createConnection(opts: ConnectionOptions): Connection {
       if (msg.type === "screen") {
         // A server that sends no modes frame must not hold input forever.
         markModesKnown();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
       }

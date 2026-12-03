@@ -72,13 +72,11 @@ export interface StartPoint extends TouchPoint {
  * When a touch event or frame is handled. `t` is its DOM timestamp, which the
  * fling physics read; `now` is `performance.now()` at dispatch on the same
  * origin, which meters the payload allowance, since a delayed event's stamp
- * says nothing about when its reports leave. `batch` is whether a run of
- * identical wheel reports goes out as one payload right now.
+ * says nothing about when its reports leave.
  */
 interface Clock {
   readonly t: number;
   readonly now: number;
-  readonly batch: boolean;
 }
 
 /** Wheel steps of one direction: button 64 scrolls up, 65 down. */
@@ -129,7 +127,7 @@ export type GestureEvent =
   | { readonly type: "disarm" }
   | (Clock & { readonly type: "frame" })
   /** The page was hidden or lost input focus: it may deliver no frames and no lift. */
-  | { readonly type: "hidden"; readonly t: number }
+  | { readonly type: "hidden" }
   | {
       readonly type: "mouse";
       readonly t: number;
@@ -138,13 +136,15 @@ export type GestureEvent =
       readonly source: "physical" | "touch";
       readonly x: number;
       readonly y: number;
+      /** It landed outside a terminal the page no longer shows: a touch it fits owns it. */
+      readonly outside?: boolean;
     }
   /** The answer to the last `history` effect: the pixels the history can still move that way. */
   | { readonly type: "history"; readonly room: number }
   /**
-   * Wheel steps a `wheel` effect charged for but did not send, because the
-   * batch sender changed while they went out, and the payloads charged for
-   * them. They are owed again, ahead of the rows owed after them.
+   * Wheel steps a `wheel` effect charged for but did not send, because they
+   * would have left later than the allowance charged them, and the payloads
+   * charged for them. They are owed again, ahead of the rows owed after them.
    */
   | {
       readonly type: "unsent";
@@ -161,8 +161,6 @@ export type GestureEffect =
       readonly col: number;
       readonly row: number;
       readonly count: number;
-      /** Whether the allowance was charged one payload per `perPayload` reports, or one per report. */
-      readonly batch: boolean;
     }
   /** Move the history by `deltaPx`, positive toward later lines, then report the room left. */
   | { readonly type: "history"; readonly deltaPx: number }
@@ -192,6 +190,8 @@ interface Contact {
   readonly anchor: WheelAnchor | null;
   /** Its end and its compatibility mouse events must not click: it stopped a fling or outlived a session. */
   readonly suppress: boolean;
+  /** A hidden page let go of its paths: only the terminal's own listeners can still hear it. */
+  readonly unheard: boolean;
 }
 
 interface Sample {
@@ -274,11 +274,15 @@ type Phase =
 // (`open` while it is down, at its finger) until its click or `until` after its
 // end, at the lift point; `stage` is how far its press got. The events are the
 // terminal's, never reported, when the contact stopped a fling or outlived a
-// reset (`suppress`) or started under an older `generation`.
+// reset (`suppress`), started under an older `generation`, or shared an event
+// with a touch on the other side of a reset (`ambiguous`). `claimed`: the
+// terminal took its swipe.
 interface CompatGuard {
   readonly id: number;
   readonly generation: number;
   readonly suppress: boolean;
+  readonly ambiguous: boolean;
+  readonly claimed: boolean;
   readonly open: boolean;
   readonly x: number;
   readonly y: number;
@@ -310,6 +314,11 @@ export interface GestureState {
   readonly generation: number;
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
+  /**
+   * Bumped when the gesture ends or another replaces it, so a host applying a
+   * step's effects can tell that a callback it ran ended their gesture.
+   */
+  readonly serial: number;
   readonly cancelling: boolean;
   readonly frames: boolean;
 }
@@ -333,6 +342,7 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     bucket: { tokens: TOUCH_PAYLOAD_BURST, at: null },
     generation: 0,
     claimed: false,
+    serial: 0,
     cancelling: false,
     frames: false,
   };
@@ -366,10 +376,10 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
       onContext(d, event);
       break;
     case "disarm":
-      reset(d, "disarm", 0);
+      reset(d, "disarm");
       break;
     case "hidden":
-      reset(d, "hidden", event.t);
+      reset(d, "hidden");
       break;
     case "frame":
       onFrame(d, event);
@@ -397,7 +407,7 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
   d.modes = e.modes;
   d.geometry = e.geometry;
   if (modes) {
-    reset(d, "rekey", 0);
+    reset(d, "rekey");
   } else if (geometry) {
     d.phase = d.contacts.size === 0 ? IDLE : RELEASED;
   }
@@ -407,17 +417,18 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
 // compatibility events the terminal's (`owned`): they were aimed at what the
 // terminal showed before. A finger still down is ignored until it lifts; after
 // a session switch its end is cancelled too. A hidden page may never deliver
-// the lifts, so its guards close at `t` and its paths are let go; its contacts
-// stay, ignored, until they lift or a later touch list shows them gone. With
-// tracking off a hidden page owns no touch, as no program saw it.
-function reset(d: Draft, kind: "disarm" | "rekey" | "hidden", t: number): void {
+// the lifts, so its paths are let go; its contacts and their open guards stay
+// until they lift or a later touch list shows them gone, as compatibility
+// events follow a lift, not a hide. With tracking off a hidden page owns no
+// touch, as no program saw it.
+function reset(d: Draft, kind: "disarm" | "rekey" | "hidden"): void {
   if (kind !== "hidden" || d.mode !== "off") {
     d.generation++;
   }
   if (kind === "hidden") {
-    d.guards = d.guards.map((g) =>
-      g.open ? { ...g, open: false, until: t + COMPAT_MOUSE_MS } : g,
-    );
+    for (const c of [...d.contacts.values()]) {
+      d.contacts.set(c.id, { ...c, unheard: true });
+    }
   } else if (kind === "disarm") {
     for (const c of [...d.contacts.values()]) {
       suppress(d, c);
@@ -435,7 +446,12 @@ function suppress(d: Draft, c: Contact): void {
 }
 
 function owned(d: Pick<GestureState, "generation">, g: CompatGuard): boolean {
-  return g.suppress || g.generation !== d.generation;
+  return g.suppress || g.ambiguous || g.generation !== d.generation;
+}
+
+function claim(d: Draft, ids: readonly number[]): void {
+  d.claimed = true;
+  d.guards = d.guards.map((g) => (g.open && ids.includes(g.id) ? { ...g, claimed: true } : g));
 }
 
 function prune(d: Draft, t: number): void {
@@ -471,6 +487,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
       y: p.y,
       anchor: p.anchor,
       suppress: false,
+      unheard: false,
     });
     d.guards = [
       ...d.guards.filter((g) => !(g.open && g.id === p.id)),
@@ -478,6 +495,8 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
         id: p.id,
         generation: d.generation,
         suppress: false,
+        ambiguous: false,
+        claimed: false,
         open: true,
         x: p.x,
         y: p.y,
@@ -639,7 +658,7 @@ function movePendingOne(d: Draft, p: PendingPhase, clock: Clock): void {
     d.phase = RELEASED;
     return;
   }
-  d.claimed = true;
+  claim(d, [c.id]);
   d.fx.splice(mark, 0, { type: "prevent" });
 }
 
@@ -683,7 +702,7 @@ function movePendingTwo(d: Draft, p: PendingPhase, clock: Clock): void {
     d.phase = RELEASED;
     return;
   }
-  d.claimed = true;
+  claim(d, [ia, ib]);
   const pan: PanPhase = {
     kind: "history-pan",
     ids: [ia, ib],
@@ -709,11 +728,18 @@ function movePan(d: Draft, p: PanPhase, t: number): void {
   const a = contact(d, p.ids[0]);
   const b = contact(d, p.ids[1]);
   if (p.rest !== null) {
-    // One finger lifted: the gesture holds the other only while it rests.
+    // One finger lifted: the gesture holds the other only while it rests, and
+    // its pinch or twist against the lifted endpoint releases it at once.
     const resting = a ?? b;
+    const ea = a ?? p.lifted;
+    const eb = b ?? p.lifted;
+    const shape =
+      ea === null || eb === null ? "undecided" : classifyTwoFinger(p.base[0], p.base[1], ea, eb);
     if (
-      resting !== undefined &&
-      Math.hypot(resting.x - p.rest.x, resting.y - p.rest.y) >= TOUCH_SLOP_PX
+      shape === "pinch" ||
+      shape === "rotation" ||
+      (resting !== undefined &&
+        Math.hypot(resting.x - p.rest.x, resting.y - p.rest.y) >= TOUCH_SLOP_PX)
     ) {
       d.phase = RELEASED;
       return;
@@ -775,7 +801,7 @@ function onEnd(
     case "wheel-drag":
       if (gone.has(phase.id)) {
         if (phase.full) {
-          d.phase = draining(phase.scroll);
+          d.phase = ended ? draining(phase.scroll) : IDLE;
         } else {
           d.phase = ended ? liftDrag(d, phase, clock) : IDLE;
         }
@@ -799,11 +825,11 @@ function onEnd(
   }
 }
 
-// A suppressed contact's cancelable end is cancelled. A cancelled touchend,
-// and a touchcancel, fire no compatibility events (Touch Events,
-// https://w3c.github.io/touch-events/#mouse-events), so the guard closes at the
-// lift and answers only for this end; any other end leaves it at the lift
-// point for the compatibility window.
+// A suppressed contact's cancelable end is cancelled. A cancelled touchend, a
+// touchcancel and a swipe, which is no tap, fire no compatibility events
+// (Touch Events, https://w3c.github.io/touch-events/#mouse-events), so the
+// guard closes at the lift and answers only for this end; any other end leaves
+// it at the lift point for the compatibility window.
 function settleGuard(d: Draft, c: Contact, ended: boolean, cancelable: boolean, t: number): void {
   const prevented = c.suppress && ended && cancelable;
   if (prevented && !d.fx.some((f) => f.type === "prevent")) {
@@ -812,7 +838,7 @@ function settleGuard(d: Draft, c: Contact, ended: boolean, cancelable: boolean, 
   const none = prevented || (!ended && !c.suppress);
   d.guards = d.guards.map((g) =>
     g.open && g.id === c.id
-      ? { ...g, open: false, x: c.x, y: c.y, until: none ? t : t + COMPAT_MOUSE_MS }
+      ? { ...g, open: false, x: c.x, y: c.y, until: none || g.claimed ? t : t + COMPAT_MOUSE_MS }
       : g,
   );
 }
@@ -946,23 +972,30 @@ function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
   if (e.kind === "wheel") {
     return;
   }
-  // The newest touch at the point owns the event: compatibility events follow
-  // their own touch's end, so an older guard there is one whose events never came.
-  // A heard lift, or a touch the terminal owns, is matched first; a guard still
-  // open is a lift the terminal missed, so it takes what no heard lift claims and
-  // keeps its sequence's stage across a reset.
+  // Compatibility events follow their touches' ends in order, so the oldest
+  // heard tap at the point takes the event; where taps from both sides of a
+  // reset fit, it cannot be told whose it is, and each is the terminal's. A
+  // touch whose events may never come (a fling's catch, a lift the terminal
+  // missed) takes only what no heard tap does, newest first.
   const guards = [...d.guards];
   const fits = (g: CompatGuard) =>
     e.t <= g.until &&
     Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
     (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down");
+  const firm = guards.flatMap((g, i) => (!g.open && !g.suppress && fits(g) ? [i] : []));
+  if (new Set(firm.map((k) => guards.at(k)).map((g) => g !== undefined && owned(d, g))).size > 1) {
+    for (const k of firm) {
+      guards.splice(k, 1, ...guards.slice(k, k + 1).map((g) => ({ ...g, ambiguous: true })));
+    }
+  }
   const heard = guards.findLastIndex((g) => (!g.open || owned(d, g)) && fits(g));
-  const i = heard >= 0 ? heard : guards.findLastIndex(fits);
+  const i = firm[0] ?? (heard >= 0 ? heard : guards.findLastIndex(fits));
   const g = guards[i];
   if (g === undefined) {
+    d.guards = guards;
     return;
   }
-  if (owned(d, g)) {
+  if (owned(d, g) || e.outside === true) {
     d.fx.push({ type: "suppress" });
   }
   if (e.kind === "click") {
@@ -971,6 +1004,11 @@ function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
     guards[i] = { ...g, stage: e.kind };
   }
   d.guards = guards;
+  // A compatibility press or click follows its touch's end, so that touch lifted unheard.
+  const c = g.open && e.kind !== "move" ? d.contacts.get(g.id) : undefined;
+  if (c !== undefined) {
+    lostLift(d, c, { t: e.t, now: e.t });
+  }
 }
 
 /**
@@ -992,7 +1030,7 @@ export function ownsTouch(
     q.ids === undefined
       ? live.findLast((g) => Math.hypot(q.x - g.x, q.y - g.y) <= COMPAT_MOUSE_PX)
       : live.findLast((g) => q.ids?.includes(g.id) === true);
-  return g !== undefined && owned(s, g);
+  return g !== undefined && (owned(s, g) || g.claimed);
 }
 
 // The refund is exact: the reducer charged these payloads and none went out.
@@ -1041,7 +1079,8 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   // A contact the terminal owns is heard to its end, wherever its node went,
   // so its guard moves to the lift point.
   const ownedIds = d.guards.filter((g) => g.open && owned(d, g)).map((g) => g.id);
-  const want = new Set([...listenedBy(d.phase), ...ownedIds].filter((id) => d.contacts.has(id)));
+  const heard = (id: number) => d.contacts.get(id)?.unheard === false;
+  const want = new Set([...listenedBy(d.phase), ...ownedIds].filter(heard));
   // An identifier restarted on another node needs that node's path.
   const moved = (id: number) => prev.contacts.get(id)?.target !== d.contacts.get(id)?.target;
   const kept = new Set([...prev.listened].filter((id) => want.has(id) && !moved(id)));
@@ -1069,8 +1108,25 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   if (frames ? !prev.frames || frameTick : prev.frames) {
     fx.push({ type: "frames", on: frames });
   }
+  const serial = continues(prev.phase, d.phase) ? prev.serial : prev.serial + 1;
   const { fx: _fx, ...rest } = d;
-  return { state: { ...rest, listened: want, cancelling, frames }, effects: fx };
+  return { state: { ...rest, listened: want, cancelling, frames, serial }, effects: fx };
+}
+
+// Whether `next` is still the gesture `prev` was: the same phase, or a pending
+// group's claim, or a drag's fling.
+function continues(prev: Phase, next: Phase): boolean {
+  switch (prev.kind) {
+    case "pending":
+      return next.kind === "pending" || next.kind === "wheel-drag" || next.kind === "history-pan";
+    case "wheel-drag":
+    case "history-pan":
+      return next.kind === prev.kind || next.kind === "fling";
+    case "idle":
+    case "fling":
+    case "released":
+      return next.kind === prev.kind;
+  }
 }
 
 function listenedBy(phase: Phase): readonly number[] {
@@ -1164,7 +1220,7 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
     b.at === null
       ? TOUCH_PAYLOAD_BURST
       : Math.min(TOUCH_PAYLOAD_BURST, b.tokens + (now - b.at) * TOUCH_PAYLOADS_PER_MS);
-  const per = clock.batch ? Math.max(1, s.anchor.perPayload) : 1;
+  const per = Math.max(1, s.anchor.perPayload);
   let { head, sent, rows } = o;
   for (let run = o.runs[head]; run !== undefined; run = o.runs[head]) {
     const due = run.count - sent;
@@ -1180,7 +1236,6 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
       col: s.anchor.col,
       row: s.anchor.row,
       count,
-      batch: clock.batch,
     });
     if (count < due) {
       sent += count;

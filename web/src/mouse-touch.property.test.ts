@@ -126,7 +126,6 @@ const command: fc.Arbitrary<Command> = fc.oneof(
 
 const sequences = fc.record({
   history: fc.boolean(),
-  batch: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
   caps: fc.boolean(),
   commands: fc.array(command, { maxLength: 50 }),
@@ -152,6 +151,8 @@ interface Finger {
   suppressed: boolean | null;
   // Down at a session switch or a change of the tracking modes.
   tainted: boolean;
+  // Moved while tracking was on: the terminal may have taken it as a swipe, which fires no mouse events.
+  swiped?: boolean;
   cause: Cause | "unknown" | null;
 }
 
@@ -227,6 +228,8 @@ interface Replay {
   readonly sent: readonly Sent[];
   // Each suppressed finger's cancelable end that reached the terminal, and whether it was cancelled.
   readonly suppressedEnds: readonly boolean[];
+  // Ends of touches the history knows are no stopper and outlived no session, that the controller cancelled anyway.
+  readonly wrongCancels: number;
   // The button reports and cancellation of each compatibility event, with what
   // the history expects: "free" is a touch under tracking off, which stays the page's.
   readonly compat: readonly {
@@ -241,12 +244,7 @@ interface Replay {
   readonly leftFrames: number;
 }
 
-function replay(
-  history: boolean,
-  batch: boolean,
-  caps: boolean,
-  commands: readonly Command[],
-): Replay {
+function replay(history: boolean, caps: boolean, commands: readonly Command[]): Replay {
   const modes = createModeState();
   const term = document.createElement("div");
   document.body.append(term);
@@ -329,14 +327,16 @@ function replay(
   const mouse = createMouseController({
     modes,
     sendReport: record,
-    ...(batch ? { sendReportBatch: record } : {}),
+    sendReportBatch: record,
     cellSize: () => ({ width: 8, height: CELL_H }),
     termElement: () => term,
     ...(history ? { scrollHistory: () => 1e6 } : {}),
   });
-  let t = 1000;
+  // Event time runs on across replays, as it does across a page's life.
+  let t = replayClock;
   let unseen = false;
   const suppressedEnds: boolean[] = [];
+  let wrongCancels = 0;
   const compatSeen: Replay["compat"][number][] = [];
 
   const touch = (
@@ -401,6 +401,9 @@ function replay(
     let cancelled = false;
     if (seen) {
       cancelled = touch("touchend", f.target, [k], cancelable).defaultPrevented;
+      if (cancelled && f.suppressed === false) {
+        wrongCancels++;
+      }
       if (f.suppressed === true && cancelable) {
         suppressedEnds.push(cancelled);
       }
@@ -440,7 +443,7 @@ function replay(
         t,
         tap,
         seen,
-        cause: f.cause,
+        cause: f.swiped === true ? "unknown" : f.cause,
         next: "down",
         overlapped: false,
       });
@@ -493,7 +496,8 @@ function replay(
       f.cause = owner(f.cause) ? f.cause : cause;
     }
     for (const l of owed) {
-      l.cause = owner(l.cause) ? l.cause : cause;
+      // A lift the history cannot place may have been a fling's cancelled catch, which fires nothing.
+      l.cause = owner(l.cause) || l.cause === "unknown" ? l.cause : cause;
     }
   };
   // No program saw a touch while tracking was off before and after the change.
@@ -556,6 +560,7 @@ function replay(
         f.x += cmd.dx;
         f.y += cmd.dy;
         groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
+        f.swiped ||= tracking() && (cmd.dx !== 0 || cmd.dy !== 0);
         const c = contactOf(f);
         if (c !== undefined) {
           c.x = f.x;
@@ -677,6 +682,7 @@ function replay(
     return {
       sent,
       suppressedEnds,
+      wrongCancels,
       compat: compatSeen,
       leftListeners: [...held.values()].reduce((a, b) => a + b.size, 0),
       leftFrames: frames.size,
@@ -685,14 +691,17 @@ function replay(
     mouse.dispose();
     modes.dispose();
     term.remove();
+    replayClock = t + 2 * COMPAT_MOUSE_MS;
   }
 }
+
+let replayClock = 1000;
 
 describe("the mouse controller over generated touch input", () => {
   it("sends wheel reports only under tracking, and none while a finger from before a reset is down", () => {
     fc.assert(
-      fc.property(sequences, ({ history, batch, caps, commands }) => {
-        for (const s of replay(history, batch, caps, commands).sent) {
+      fc.property(sequences, ({ history, caps, commands }) => {
+        for (const s of replay(history, caps, commands).sent) {
           if (WHEEL.test(s.bytes)) {
             expect([s.tracking, s.tainted]).toEqual([true, false]);
           }
@@ -701,11 +710,13 @@ describe("the mouse controller over generated touch input", () => {
     );
   });
 
-  it("cancels the end of a touch that stopped a fling or outlived its session", () => {
+  it("cancels the end of a touch that stopped a fling or outlived its session, and of no ordinary touch", () => {
     let seen = 0;
     fc.assert(
-      fc.property(sequences, ({ history, batch, caps, commands }) => {
-        const ends = replay(history, batch, caps, commands).suppressedEnds;
+      fc.property(sequences, ({ history, caps, commands }) => {
+        const r = replay(history, caps, commands);
+        expect(r.wrongCancels).toBe(0);
+        const ends = r.suppressedEnds;
         seen += ends.length;
         expect(ends.every(Boolean)).toBe(true);
       }),
@@ -716,8 +727,8 @@ describe("the mouse controller over generated touch input", () => {
   it("turns a stopping or outlived touch's compatibility events into nothing, a plain tap's into its press and release, and leaves an untracked tap's alone", () => {
     const seen = new Map<string, number>();
     fc.assert(
-      fc.property(sequences, ({ history, batch, caps, commands }) => {
-        for (const ev of replay(history, batch, caps, commands).compat) {
+      fc.property(sequences, ({ history, caps, commands }) => {
+        for (const ev of replay(history, caps, commands).compat) {
           seen.set(ev.expect, (seen.get(ev.expect) ?? 0) + 1);
           // A reported press may be cancelled (it starts no native selection); a click never is.
           const clickFree = ev.kind !== "click" || !ev.prevented;
@@ -738,8 +749,8 @@ describe("the mouse controller over generated touch input", () => {
 
   it("holds no row listener and no frame once every lift is known and the motion ran out", () => {
     fc.assert(
-      fc.property(sequences, ({ history, batch, caps, commands }) => {
-        const r = replay(history, batch, caps, commands);
+      fc.property(sequences, ({ history, caps, commands }) => {
+        const r = replay(history, caps, commands);
         expect([r.leftListeners, r.leftFrames]).toEqual([0, 0]);
       }),
     );

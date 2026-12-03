@@ -36,10 +36,6 @@ type ProgramResume struct {
 	// record. ParseSessionSet and RestoreSessionSet drop a record past it,
 	// so a set saved inside the grace cannot outlive it.
 	Expires time.Time `json:"expires,omitzero"`
-	// uid is the effective user id the record was accepted under, or the
-	// saved set's for a record ParseSessionSet decoded; nil when none.
-	// CaptureSessionSet stores the record only under that same user.
-	uid *int
 	// Cwd is the absolute working directory the program asked for; "" when
 	// it named none.
 	Cwd string `json:"cwd,omitempty"`
@@ -129,10 +125,9 @@ func escapedRune(hex string) rune {
 // WithRestoredProgram makes the session start out holding rec, as a session
 // resumed from a saved record does; the record then ends like any other
 // (docs/program-resume.md). It has no effect without WithProgramResume(true),
-// when rec breaks vt.ValidProgramResumeCommand, when its Expires has passed,
-// or when rec came from a set saved under another effective user id than the
-// one the session is created and launched under. A record the host built
-// itself counts as the creating user's.
+// when rec breaks vt.ValidProgramResumeCommand, or when its Expires has
+// passed. Whether rec may run as this process's user is the host's call;
+// RestoreSessionSet hands plan only records of a set saved under it.
 func WithRestoredProgram(rec ProgramResume) Option {
 	rec = rec.clone()
 	return func(c *handlerConfig) { c.restoredProgram = &rec }
@@ -164,10 +159,7 @@ type resumeRecords struct {
 	// otherwise. The record lasts programResumeGrace from it.
 	exitedAt time.Time
 	log      *slog.Logger
-	// principal is the effective user id the first process launched under
-	// (the creating one until then), nil where the platform has none.
-	principal *int
-	rec       *ProgramResume
+	rec      *ProgramResume
 	// pub is the record last saved, which a saving manager's readers see
 	// (durable); pubSeq is the seq it was captured at.
 	pub *ProgramResume
@@ -185,9 +177,6 @@ type resumeRecords struct {
 	pubSeq  uint64
 	mu      sync.Mutex
 	durable bool
-	// revoked is set once the server's effective user id left the
-	// principal: the token no longer authorizes any report.
-	revoked bool
 }
 
 // newResumeRecords returns the session's record set, or nil when cfg leaves
@@ -197,59 +186,14 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		return nil
 	}
 	r := &resumeRecords{
-		log:       cfg.logger,
-		token:     rand.Text(),
-		session:   cfg.containmentID,
-		principal: ownUID(),
+		log:     cfg.logger,
+		token:   rand.Text(),
+		session: cfg.containmentID,
 	}
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) && !rec.expiredAt(time.Now()) {
-		uid := rec.uid
-		if uid == nil {
-			uid = r.principal
-		}
-		if sameUID(uid, r.principal) {
-			r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd, uid: uid}
-		}
+		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}
 	}
 	return r
-}
-
-// sameUID reports whether a and b name one effective user id, or both none.
-func sameUID(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-// launched binds the session's resume authority to before, the effective
-// user id read just before the first process was forked, and after, the one
-// read just after. A restored record from another user is dropped; if the
-// two reads differ the principal is unknown and the authority ends.
-func (r *resumeRecords) launched(before, after *int) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.principal = before
-	if !sameUID(before, after) {
-		r.revokeLocked()
-		return
-	}
-	if r.rec != nil && !sameUID(r.rec.uid, before) {
-		r.rec = nil
-		r.changedLocked()
-	}
-}
-
-// revokeLocked ends the session's resume authority and drops its record.
-func (r *resumeRecords) revokeLocked() {
-	r.revoked = true
-	if r.rec != nil {
-		r.rec = nil
-		r.changedLocked()
-	}
 }
 
 // changedLocked counts a change to the record and signals a saving manager.
@@ -447,18 +391,8 @@ func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (change
 
 // applyLocked applies one report and returns why it was not accepted, or "",
 // and whether it stored or removed the record. A rejected report with a
-// usable pid removes the record, since every pid names it. A report read
-// once the server's effective user id left the principal revokes the
-// session's authority: the token was handed to a process of another user.
+// usable pid removes the record, since every pid names it.
 func (r *resumeRecords) applyLocked(body string, now time.Time) (reason string, changed bool) {
-	if r.revoked {
-		return "effective user id changed since launch", false
-	}
-	if !sameUID(ownUID(), r.principal) {
-		changed = r.rec != nil
-		r.revoked, r.rec = true, nil
-		return "effective user id changed since launch", changed
-	}
 	rep, verdict := vt.ParseProgramResume(body, r.token, now)
 	switch {
 	case verdict == vt.ProgramResumeIgnored:
@@ -482,7 +416,7 @@ func (r *resumeRecords) applyLocked(body string, now time.Time) (reason string, 
 	if !r.liveLocked(now) {
 		return "session process exited", false
 	}
-	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd, uid: r.principal}
+	r.rec = &ProgramResume{Argv: rep.Argv, Cwd: rep.Cwd}
 	return "", true
 }
 

@@ -344,7 +344,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 	}
 	if m.saver != nil {
 		if cfg.pending != nil {
-			m.restore = newRestoreProgress(cfg.pending, m.layoutGen)
+			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.layoutGen)
 		}
 		go m.saver.run(m.saveCapture)
 	}

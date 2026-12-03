@@ -8,6 +8,10 @@
 // 0x00 (no valid terminal input starts with NUL). The server sends binary
 // frames of absolute-indexed cell runs, never raw PTY bytes.
 // docs/wire-protocol.md has the full format.
+//
+// A manager's process credential is fixed for its life: the engine reads the
+// effective user id when it parses, restores or captures a session set, and
+// does not follow a change made while sessions run.
 package terminal
 
 import (
@@ -1267,7 +1271,6 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 		rows = defaultRows
 	}
 	h.contain = h.beginContainment(cmd)
-	principal := ownUID()
 	ptmx, err := startSessionPTY(cmd, cols, rows)
 	// The cgroup fd is only needed at clone time; holding it would leak one
 	// descriptor per session. Released on the failure path too.
@@ -1283,7 +1286,6 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	}
 	h.ptmx = ptmx
 	h.cmd = cmd
-	h.resume.launched(principal, ownUID())
 	h.head = openHeadProbe(cmd.Process.Pid)
 	h.started.Store(true)
 	if h.startTimer != nil {

@@ -284,15 +284,17 @@ type restoreProgress struct {
 	// deferred marks the entries plan deferred; they stay saved until
 	// Shutdown.
 	deferred []bool
-	uid      *int
 	layout   SessionSetLayout
 	// next is the first index the restore has not passed; an entry from it
 	// on without a session is still saved.
 	next      int
 	layoutGen uint64
+	// trusted is whether the set's records may be kept: it was saved under
+	// this process's effective user id.
+	trusted bool
 }
 
-func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
+func newRestoreProgress(set *SessionSet, trusted bool, layoutGen uint64) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {
@@ -302,7 +304,7 @@ func newRestoreProgress(set *SessionSet, layoutGen uint64) *restoreProgress {
 	}
 	return &restoreProgress{
 		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
-		deferred: make([]bool, len(entries)), uid: set.UID, layout: set.Layout, layoutGen: layoutGen,
+		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout, layoutGen: layoutGen,
 	}
 }
 
@@ -357,7 +359,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
 		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
 		storedLayout: m.layoutGen == p.layoutGen,
-		records:      ownsSet(p.uid),
+		records:      p.trusted,
 	}
 }
 
@@ -402,16 +404,9 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) {
 	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
 }
 
-// pendingEntry is stored entry i as a save keeps it: its record only when the
-// stored set was this user's.
+// pendingEntry is stored entry i as a save keeps it, entryForPlan's view.
 func (p *restoreSnapshot) pendingEntry(i int) SessionSetEntry {
-	e := p.entries[i]
-	e.ProgramResume = nil
-	if rec := p.entries[i].ProgramResume; rec != nil && p.records && !rec.expiredAt(time.Now()) {
-		own := rec.clone()
-		e.ProgramResume = &own
-	}
-	return e
+	return entryForPlan(p.entries[i], p.records)
 }
 
 func unplaced(n int) []int {

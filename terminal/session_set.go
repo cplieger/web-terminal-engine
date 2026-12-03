@@ -23,8 +23,8 @@ import (
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
 	// UID is the effective user id at capture, nil where the platform has
-	// none; every record in the set was accepted under it. RestoreSessionSet
-	// hands plan no record unless it is this process's.
+	// none, which stores no record. RestoreSessionSet hands plan no record
+	// unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
 	Layout   SessionSetLayout  `json:"layout"`
@@ -45,8 +45,7 @@ func ownUID() *int {
 // SessionSetEntry is one session of a SessionSet, in display order.
 type SessionSetEntry struct {
 	// ProgramResume is the session's OSC 7577 record at capture; nil when
-	// it held none or accepted it under another effective user id than the
-	// capture's. ParseSessionSet checks it against the record rules, or
+	// it held none. ParseSessionSet checks it against the record rules, or
 	// drops it unread from another user's set; whether to resume it is the
 	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
@@ -55,7 +54,8 @@ type SessionSetEntry struct {
 	Resume        string         `json:"resume,omitempty"` // host-owned; untrusted on read
 	// Exited is whether the session's first process had exited cleanly at
 	// capture: the entry was kept only for its record, so RestoreSessionSet
-	// skips it once it holds none.
+	// skips it once the record has expired. A record dropped because the set
+	// is another user's clears Exited with it: the tab opens fresh.
 	Exited bool `json:"exited,omitempty"`
 }
 
@@ -156,11 +156,10 @@ func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, re
 	return set, ids
 }
 
-// storable reports whether rec was accepted under own, the capture's user:
-// a server that changed its effective user id since must not label another
-// user's record as its own.
+// storable reports whether a capture under own stores rec: a set with no
+// user holds no record.
 func storable(rec *ProgramResume, own *int) bool {
-	return rec != nil && rec.uid != nil && own != nil && *rec.uid == *own
+	return rec != nil && own != nil
 }
 
 // fitSessionSet drops resume tokens, then records, from the last entry
@@ -290,18 +289,18 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
 		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: string(e.PinnedTitle), Resume: string(e.Resume), Exited: e.Exited}
-		if !readRecords || e.ProgramResume == nil {
+		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
+			continue
+		}
+		if !readRecords {
+			out[i].Exited = false
 			continue
 		}
 		if err := json.Unmarshal(e.ProgramResume, &out[i].ProgramResume); err != nil {
 			return nil, fmt.Errorf("%w: entry %d: %w", ErrInvalidSessionSet, i, err)
 		}
-		switch rec := out[i].ProgramResume; {
-		case rec == nil:
-		case rec.expiredAt(now):
+		if rec := out[i].ProgramResume; rec != nil && rec.expiredAt(now) {
 			out[i].ProgramResume = nil
-		default:
-			rec.uid = s.UID
 		}
 	}
 	return out, nil
@@ -467,8 +466,9 @@ type RestoreResult struct {
 // while another call runs, ErrRestoreDone after one, and ctx.Err() or
 // ErrManagerClosed with the partial result when it stopped early.
 // set is only read. plan gets an entry's record only when set.UID is this
-// process's effective user id and before its Expires; an Exited entry left
-// without a record never reaches plan.
+// process's effective user id and before its Expires; an Exited entry whose
+// record expired never reaches plan, and one whose record is withheld for
+// another user's set reaches it as a fresh entry.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {
@@ -481,7 +481,8 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	}
 	m.restoring, m.restoreStarted = true, true
 	orderGen, layoutGen := m.orderGen, m.layoutGen
-	progress := newRestoreProgress(set, layoutGen)
+	trusted := ownsSet(set.UID)
+	progress := newRestoreProgress(set, trusted, layoutGen)
 	m.restore = progress
 	m.mu.Unlock()
 	defer func() {
@@ -490,10 +491,10 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.mu.Unlock()
 	}()
 
-	if !ownsSet(set.UID) && (set.UID != nil || slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil })) {
+	if !trusted && (set.UID != nil || slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil })) {
 		m.logger.Info("session restore: the set was saved under another user; no record is resumed")
 	}
-	res, stop := m.restoreEntries(ctx, set, plan, progress)
+	res, stop := m.restoreEntries(ctx, set, trusted, plan, progress)
 
 	m.mu.Lock()
 	m.applyRestoredLocked(set.Layout, progress.created, orderGen, layoutGen)
@@ -516,13 +517,13 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 
 // restoreEntries creates set's sessions through plan in index order, until
 // ctx or a manager shutdown stops it.
-func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, plan RestorePlan, progress *restoreProgress) (res RestoreResult, stop error) {
+func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, trusted bool, plan RestorePlan, progress *restoreProgress) (res RestoreResult, stop error) {
 	for i, entry := range set.Sessions {
 		if stop = ctx.Err(); stop != nil {
 			res.Skipped += len(set.Sessions) - i
 			return res, stop
 		}
-		planned := entryForPlan(entry, set.UID)
+		planned := entryForPlan(entry, trusted)
 		if planned.Exited && planned.ProgramResume == nil {
 			m.passRestoreEntry(progress, i)
 			res.Skipped++
@@ -563,16 +564,18 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, pl
 	return res, nil
 }
 
-// entryForPlan is e with its own copy of the record carrying uid, the set's
-// user, or none when that is not this process's effective user id now or the
-// record has expired. Read per entry, since plan may block across a change.
-func entryForPlan(e SessionSetEntry, uid *int) SessionSetEntry {
-	if rec := e.ProgramResume; rec != nil && ownsSet(uid) && !rec.expiredAt(time.Now()) {
+// entryForPlan is e with its own copy of the record, or none when the set is
+// not trusted, which also clears Exited, or the record has expired.
+func entryForPlan(e SessionSetEntry, trusted bool) SessionSetEntry {
+	rec := e.ProgramResume
+	e.ProgramResume = nil
+	switch {
+	case rec == nil:
+	case !trusted:
+		e.Exited = false
+	case !rec.expiredAt(time.Now()):
 		own := rec.clone()
-		own.uid = uid
 		e.ProgramResume = &own
-	} else {
-		e.ProgramResume = nil
 	}
 	return e
 }

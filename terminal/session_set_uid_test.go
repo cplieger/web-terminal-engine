@@ -3,13 +3,12 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
-	"time"
 )
 
 // withProcessUID makes the process's effective user id read as uid for one test.
@@ -104,70 +103,6 @@ func TestCaptureSessionSet_namesTheUser(t *testing.T) {
 	}
 }
 
-// A record carries the user it was accepted under: a server that changes its
-// effective user id between acceptance and capture stores no record, while
-// the tab, a record accepted or restored under the capture's user, and the
-// set's uid stay.
-func TestCaptureSessionSet_uidChangedSinceAcceptance(t *testing.T) {
-	withProcessUID(t, 1000)
-	now := time.Now()
-	accepted := newTestRecords(t, nil)
-	accepted.apply([]string{resumeBody(accepted.token, 7, now.Unix(), resumeArgv("prog", "a"))}, now, true)
-	restored := newTestRecords(t, &ProgramResume{Argv: []string{"prog", "r"}})
-	for _, tt := range []struct {
-		name    string
-		capture int
-		kept    bool
-	}{
-		{name: "the same user", capture: 1000, kept: true},
-		{name: "changed to root", capture: 0},
-		{name: "changed to another user", capture: 1001},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			withProcessUID(t, tt.capture)
-			var list []SessionInfo
-			for i, r := range []*resumeRecords{accepted, restored} {
-				rec, ok := r.chosen(now)
-				if !ok {
-					t.Fatalf("record %d not held", i)
-				}
-				list = append(list, SessionInfo{ID: SessionID(fmt.Sprintf("id-%d", i)), Alias: fmt.Sprintf("alias-%d", i), ProgramResume: &rec})
-			}
-			set := captureSessionSet(list, []bool{false, true}, PaneLayout{Left: new(list[0].ID)}, nil)
-			if set.UID == nil || *set.UID != tt.capture {
-				t.Errorf("captured uid = %v, want %d", set.UID, tt.capture)
-			}
-			wantTabs := 2
-			if !tt.kept {
-				wantTabs = 1 // the cleanly exited tab had only its record to keep it
-			}
-			if len(set.Sessions) != wantTabs {
-				t.Fatalf("captured %d tabs, want %d", len(set.Sessions), wantTabs)
-			}
-			for i, e := range set.Sessions {
-				if got := e.ProgramResume != nil; got != tt.kept {
-					t.Errorf("entry %d record stored = %v, want %v", i, got, tt.kept)
-				}
-			}
-		})
-	}
-}
-
-// A record that names no accepting user is stored by no server, root
-// included, while its tab stays.
-func TestCaptureSessionSet_recordWithNoAcceptingUser(t *testing.T) {
-	for _, uid := range []int{0, 1000} {
-		t.Run(fmt.Sprint("uid ", uid), func(t *testing.T) {
-			withProcessUID(t, uid)
-			list := []SessionInfo{{ID: "id-0", Alias: "alias-0", ProgramResume: &ProgramResume{Argv: []string{"prog", "a"}}}}
-			set := captureSessionSet(list, []bool{false}, PaneLayout{Left: new(list[0].ID)}, nil)
-			if len(set.Sessions) != 1 || set.Sessions[0].ProgramResume != nil {
-				t.Errorf("captured %+v, want the tab with no record", set.Sessions)
-			}
-		})
-	}
-}
-
 // A record no one may resume is not read: in another user's set, a set with
 // no user, or bytes the host does not trust, a malformed record, a null or a
 // byte that is not UTF-8 inside its argv, costs no tab, pin or pane, and a
@@ -216,4 +151,68 @@ func testRecordsNoOneMayResume(t *testing.T, bad string) {
 			t.Errorf("ParseSessionSet = %+v, %v; want the malformed record refused", got, err)
 		}
 	})
+}
+
+// A record dropped because its set belongs to another user takes its entry's
+// Exited with it: the tab and its pane come back as a fresh start.
+func TestRestoreSessionSet_foreignRecordKeepsItsTab(t *testing.T) {
+	withProcessUID(t, 1000)
+	data := []byte(`{"version":1,"uid":0,"sessions":[{"alias":"a"},` +
+		`{"alias":"b","exited":true,"programResume":{"argv":["prog","s-1"]}}],` +
+		`"layout":{"left":0,"right":1,"selected":"right","handle":0.5,"open":true}}`)
+	parsed, err := ParseSessionSet(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrusted, err := ParseUntrustedSessionSet(bytes.ReplaceAll(data, []byte(`"uid":0`), []byte(`"uid":1000`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ProgramResume{Argv: []string{"prog", "s-1"}}
+	built := SessionSet{
+		UID:      new(0),
+		Version:  SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "a"}, {Alias: "b", Exited: true, ProgramResume: &rec}},
+		Layout:   SessionSetLayout{Left: new(0), Right: new(1), Selected: PaneRight, Handle: 0.5, Open: true},
+	}
+	for name, set := range map[string]SessionSet{"parsed": parsed, "untrusted": untrusted, "built": built} {
+		t.Run(name, func(t *testing.T) {
+			m := NewSessionManager(catFactory)
+			t.Cleanup(func() { shutdownManager(t, m) })
+			res, err := m.RestoreSessionSet(t.Context(), &set, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+				if e.ProgramResume != nil || e.Exited {
+					t.Errorf("plan got %+v, want a fresh entry", e)
+				}
+				return CreateSpec{Alias: e.Alias, Build: catFactory}, true
+			})
+			if err != nil || len(res.Restored) != 2 {
+				t.Fatalf("RestoreSessionSet = %+v, %v; want both tabs restored", res, err)
+			}
+			layout := m.PaneLayout()
+			if layout.Right == nil || *layout.Right != res.Restored[1].Info.ID || !layout.Open {
+				t.Errorf("layout = %+v, want the right pane on the second tab", layout)
+			}
+		})
+	}
+}
+
+// A save before the restore keeps another user's entry as a fresh start, not
+// as an exited entry no restore would open.
+func TestSessionSetSave_pendingForeignEntryStaysFresh(t *testing.T) {
+	withProcessUID(t, 1000)
+	stored := SessionSet{
+		UID: new(0), Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "alias-0", Exited: true, ProgramResume: &ProgramResume{Argv: []string{"zero"}}}},
+		Layout:   SessionSetLayout{Left: new(0), Selected: PaneLeft, Handle: 0.5},
+	}
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&stored))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	set := l.awaitSaved(t, "the stored entry beside a new session", func(s SessionSet) bool { return len(s.Sessions) == 2 })
+	if e := set.Sessions[0]; e.Alias != "alias-0" || e.Exited || e.ProgramResume != nil {
+		t.Errorf("saved %+v, want alias-0 as a fresh entry", e)
+	}
 }

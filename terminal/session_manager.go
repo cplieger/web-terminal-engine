@@ -305,9 +305,8 @@ type SessionManager struct {
 	// refuses after it so no process starts into a manager nothing tears down.
 	closed bool
 	// restoring is true while RestoreSessionSet runs; create and the layout read
-	// answer 503 meanwhile. restoreStarted stays true once a call has begun.
-	restoring      bool
-	restoreStarted bool
+	// answer 503 meanwhile.
+	restoring bool
 }
 
 // NewSessionManager returns a manager that builds each session's handler with
@@ -347,7 +346,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 	}
 	if m.saver != nil {
 		if cfg.pending != nil {
-			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.layoutGen)
+			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.orderGen, m.layoutGen)
 		}
 		go m.saver.run(m.saveCapture)
 	}

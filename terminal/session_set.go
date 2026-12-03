@@ -86,8 +86,8 @@ var (
 	ErrInvalidSessionSet = errors.New("terminal: invalid session set")
 	// ErrRestoreRunning is returned by RestoreSessionSet while another call runs.
 	ErrRestoreRunning = errors.New("terminal: a session-set restore is already running")
-	// ErrRestoreDone is returned by RestoreSessionSet once an earlier call on
-	// the same manager has run: a manager restores one set.
+	// ErrRestoreDone is returned by RestoreSessionSet while a saving manager
+	// still saves an earlier call's deferred, failed or unreached entries.
 	ErrRestoreDone = errors.New("terminal: this manager already restored a session set")
 )
 
@@ -229,17 +229,14 @@ type storedSessionEntry struct {
 	Exited        bool            `json:"exited"`
 }
 
-// storedText is a kept string of a stored set. encoding/json would read bytes
-// that are not UTF-8 as U+FFFD and hand the host text, a token above all, it
-// never stored, so such a string refuses the set. A record's text is checked
-// only when the record is read, so a damaged record no one may resume cannot
-// cost the tabs.
+// storedText is a kept string of a stored set: absent, or a JSON string.
+// encoding/json would read bytes that are not UTF-8 as U+FFFD and hand the
+// host text, a token above all, it never stored, and would read null as
+// empty, so either refuses the set. A record's text is checked only when the
+// record is read, so a damaged record no one may resume cannot cost the tabs.
 type storedText string
 
 func (t *storedText) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
-		return nil
-	}
 	if !scalarJSONString(raw) {
 		return errStoredText
 	}
@@ -462,9 +459,10 @@ type RestoreResult struct {
 // RestoreSessionSet re-creates set through plan, then applies the stored order
 // and layout unless a client set its own while the restore ran. It blocks until
 // done, while POST /api/sessions and GET /api/sessions/layout answer 503
-// (RestoringMessage). A manager restores once: it returns ErrRestoreRunning
-// while another call runs, ErrRestoreDone after one, and ctx.Err() or
-// ErrManagerClosed with the partial result when it stopped early.
+// (RestoringMessage). It returns ErrRestoreRunning while another call runs,
+// ErrRestoreDone while a saving manager still saves an earlier call's
+// deferred, failed or unreached entries, and ctx.Err() or ErrManagerClosed
+// with the partial result when it stopped early.
 // set is only read. plan gets an entry's record only when set.UID is this
 // process's effective user id and before its Expires; an Exited entry whose
 // record expired never reaches plan, and one whose record is withheld for
@@ -475,15 +473,17 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.mu.Unlock()
 		return RestoreResult{}, ErrRestoreRunning
 	}
-	if m.restoreStarted {
+	if m.restore != nil && m.restore.next > 0 {
 		m.mu.Unlock()
 		return RestoreResult{}, ErrRestoreDone
 	}
-	m.restoring, m.restoreStarted = true, true
+	m.restoring = true
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	trusted := ownsSet(set.UID)
-	progress := newRestoreProgress(set, trusted, layoutGen)
-	m.restore = progress
+	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
+	if m.saver != nil {
+		m.restore = progress
+	}
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()

@@ -310,14 +310,14 @@ type restoreProgress struct {
 	layout   SessionSetLayout
 	// next is the first index the restore has not passed; an entry from it
 	// on without a session is still saved.
-	next      int
-	layoutGen uint64
+	next                int
+	orderGen, layoutGen uint64
 	// trusted is whether the set's records may be kept: it was saved under
 	// this process's effective user id.
 	trusted bool
 }
 
-func newRestoreProgress(set *SessionSet, trusted bool, layoutGen uint64) *restoreProgress {
+func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {
@@ -327,7 +327,8 @@ func newRestoreProgress(set *SessionSet, trusted bool, layoutGen uint64) *restor
 	}
 	return &restoreProgress{
 		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
-		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout, layoutGen: layoutGen,
+		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout,
+		orderGen: orderGen, layoutGen: layoutGen,
 	}
 }
 
@@ -369,7 +370,10 @@ type restoreSnapshot struct {
 	// storedLayout is whether the stored layout still applies: no client
 	// set one since the restore began.
 	storedLayout bool
-	records      bool
+	// clientOrder is whether a client set the order since the restore
+	// began: the live sessions then fill their slots in that order.
+	clientOrder bool
+	records     bool
 }
 
 // pendingRestoreLocked snapshots m.restore, nil when none. Caller holds m.mu.
@@ -382,32 +386,31 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
 		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
 		storedLayout: m.layoutGen == p.layoutGen,
+		clientOrder:  m.orderGen != p.orderGen,
 		records:      p.trusted,
 	}
 }
 
 // merge places live, built with ids, into the stored order: each stored entry
-// becomes the live session that replaced it, or stays as stored when the
-// restore has not reached it, deferred it or failed to create it, and the
-// other live sessions follow. It returns the ids in the merged order, "" for
-// a stored entry.
+// becomes a live session slot when the session that replaced it is live, or
+// stays as stored when the restore has not reached it, deferred it or failed
+// to create it, and the other live sessions follow. A slot holds the session
+// that replaced its entry, or, under clientOrder, the next live session in
+// display order. It returns the ids in the merged order, "" for a stored
+// entry.
 func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
-	pos := make(map[SessionID]int, len(ids))
-	for j, id := range ids {
-		pos[id] = j
-	}
+	fill, replaced := p.slots(ids)
 	storedAt, liveAt := unplaced(len(p.entries)), unplaced(len(ids))
 	out := make([]SessionSetEntry, 0, len(p.entries)+len(ids))
 	outIDs := make([]SessionID, 0, cap(out))
+	place := func(j int) {
+		liveAt[j] = len(out)
+		out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
+	}
 	for i := range p.entries {
-		j, ok := -1, false
-		if id := p.created[i]; id != nil {
-			j, ok = pos[*id]
-		}
 		switch {
-		case ok:
-			storedAt[i], liveAt[j] = len(out), len(out)
-			out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
+		case fill[i] >= 0:
+			place(fill[i])
 		case p.created[i] == nil && (i >= p.next || p.failed[i] || p.deferred[i]):
 			storedAt[i] = len(out)
 			out, outIDs = append(out, p.pendingEntry(i)), append(outIDs, "")
@@ -415,8 +418,12 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 	}
 	for j := range ids {
 		if liveAt[j] < 0 {
-			liveAt[j] = len(out)
-			out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
+			place(j)
+		}
+	}
+	for i, j := range replaced {
+		if j >= 0 {
+			storedAt[i] = liveAt[j]
 		}
 	}
 	n := min(len(out), MaxSessionSetSessions)
@@ -429,6 +436,33 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 	live.Sessions = out
 	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
 	return outIDs
+}
+
+// slots maps each stored entry to the index in ids of the live session
+// placed at its position (fill) and of the one that replaced it (replaced),
+// -1 for none. The two differ only under clientOrder.
+func (p *restoreSnapshot) slots(ids []SessionID) (fill, replaced []int) {
+	pos := make(map[SessionID]int, len(ids))
+	for j, id := range ids {
+		pos[id] = j
+	}
+	fill, replaced = unplaced(len(p.entries)), unplaced(len(p.entries))
+	next := 0
+	for i, id := range p.created {
+		if id == nil {
+			continue
+		}
+		j, ok := pos[*id]
+		if !ok {
+			continue
+		}
+		replaced[i], fill[i] = j, j
+		if p.clientOrder {
+			fill[i] = next
+			next++
+		}
+	}
+	return fill, replaced
 }
 
 // pendingEntry is stored entry i as a save keeps it, entryForPlan's view.

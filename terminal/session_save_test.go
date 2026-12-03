@@ -685,11 +685,20 @@ func TestSessionSetSave_deferredEntry(t *testing.T) {
 	}
 }
 
-// TestSessionSetSave_restoresOnce: a second RestoreSessionSet on a manager is
-// refused, so the first restore's deferred and unreached entries stay in
-// every save.
+// TestSessionSetSave_restoresOnce: a second RestoreSessionSet is refused
+// while the first restore's deferred or unreached entries are saved, so they
+// stay in every save.
 func TestSessionSetSave_restoresOnce(t *testing.T) {
 	own := processUID()
+	var stopAfterFirst struct {
+		ctx    func() context.Context
+		cancel context.CancelFunc
+	}
+	stopAfterFirst.ctx = func() context.Context {
+		ctx, cancel := context.WithCancel(t.Context())
+		stopAfterFirst.cancel = cancel
+		return ctx
+	}
 	for _, tc := range []struct {
 		name string
 		ctx  func() context.Context
@@ -697,11 +706,10 @@ func TestSessionSetSave_restoresOnce(t *testing.T) {
 		want error
 	}{
 		{"after a restore that deferred an entry", t.Context, func(i int) CreateSpec { return CreateSpec{Alias: fmt.Sprintf("alias-%d", i), Defer: i == 1} }, nil},
-		{"after a restore that stopped early", func() context.Context {
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			return ctx
-		}, func(i int) CreateSpec { return CreateSpec{Alias: fmt.Sprintf("alias-%d", i)} }, context.Canceled},
+		{"after a restore that stopped after its first entry", stopAfterFirst.ctx, func(i int) CreateSpec {
+			stopAfterFirst.cancel()
+			return CreateSpec{Alias: fmt.Sprintf("alias-%d", i)}
+		}, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newSaveLog()

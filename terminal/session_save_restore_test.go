@@ -1,0 +1,158 @@
+//go:build linux
+
+package terminal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+)
+
+func aliasesOf(set SessionSet) []string {
+	out := make([]string, len(set.Sessions))
+	for i, e := range set.Sessions {
+		out[i] = e.Alias
+	}
+	return out
+}
+
+func aliasAt(set SessionSet, i *int) string {
+	if i == nil {
+		return ""
+	}
+	return set.Sessions[*i].Alias
+}
+
+// TestSessionSetSave_deferredEntryFollowsAClientReorder: a client order set
+// after the restore places the live sessions in the client's order around
+// the deferred entry's stored position, and the panes keep their sessions
+// through a restart.
+func TestSessionSetSave_deferredEntryFollowsAClientReorder(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{
+			{Alias: "a"},
+			{Alias: "d", ProgramResume: &ProgramResume{Argv: []string{"prog"}}},
+			{Alias: "b"},
+		},
+		Layout: SessionSetLayout{Left: new(0), Right: new(2), Selected: PaneRight, Handle: 0.4, Open: true},
+	}
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Alias: e.Alias, Defer: i == 1}, true
+	})
+	if err != nil || len(res.Restored) != 2 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 2 restored", res, err)
+	}
+	ids := restoredIDs(res)
+	if !m.SetSessionOrder([]SessionID{ids[2], ids[0]}) {
+		t.Fatal("SetSessionOrder(b, a) refused")
+	}
+	want := []string{"b", "d", "a"}
+	saved := l.awaitSaved(t, "in the client's order around the deferred entry", func(s SessionSet) bool {
+		return slices.Equal(aliasesOf(s), want)
+	})
+	if left, right := aliasAt(saved, saved.Layout.Left), aliasAt(saved, saved.Layout.Right); left != "a" || right != "b" {
+		t.Errorf("saved panes left %q right %q, want a and b", left, right)
+	}
+	if !holdsArgv(saved, "d", "prog") {
+		t.Errorf("saved %+v, want the deferred entry's record", saved)
+	}
+
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseSessionSet(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := savingManager(t, newSaveLog())
+	res2, err := m2.RestoreSessionSet(t.Context(), &back, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		return specFor(e), true
+	})
+	if err != nil || len(res2.Restored) != 3 {
+		t.Fatalf("restart RestoreSessionSet = %+v, %v; want 3 restored", res2, err)
+	}
+	alias := make(map[SessionID]string)
+	var order []string
+	for _, info := range m2.List() {
+		alias[info.ID] = info.Alias
+		order = append(order, info.Alias)
+	}
+	if !slices.Equal(order, want) {
+		t.Errorf("order after the restart %v, want %v", order, want)
+	}
+	if lay := m2.PaneLayout(); lay.Left == nil || lay.Right == nil || alias[*lay.Left] != "a" || alias[*lay.Right] != "b" {
+		t.Errorf("panes after the restart %+v, want a left and b right", lay)
+	}
+}
+
+// TestRestoreSessionSet_retryWithNothingRetained: a restore that retained
+// nothing for the saves leaves the manager free to restore again.
+func TestRestoreSessionSet_retryWithNothingRetained(t *testing.T) {
+	own := processUID()
+	first := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "first-0"}, {Alias: "first-1"}}}
+	second := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "second"}}}
+	stopAfterFirst := func(cancel context.CancelFunc) RestorePlan {
+		return func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+			cancel()
+			return specFor(e), true
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		saves bool
+		first func(m *SessionManager) error
+	}{
+		{"a manager that does not save, stopped after one entry", false, func(m *SessionManager) error {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, err := m.RestoreSessionSet(ctx, &first, stopAfterFirst(cancel))
+			return err
+		}},
+		{"a manager that does not save, run to the end", false, func(m *SessionManager) error {
+			_, err := m.RestoreSessionSet(t.Context(), &first, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+				return specFor(e), true
+			})
+			return err
+		}},
+		{"a saving manager, cancelled before planning an entry", true, func(m *SessionManager) error {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := m.RestoreSessionSet(ctx, &first, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) {
+				t.Error("plan called under a cancelled ctx")
+				return CreateSpec{}, false
+			})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSaveLog()
+			m := NewSessionManager(catFactory, WithManagerLogger(nil))
+			if tc.saves {
+				m = savingManager(t, l)
+			} else {
+				t.Cleanup(func() { shutdownManager(t, m) })
+			}
+			if err := tc.first(m); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatalf("first RestoreSessionSet = %v", err)
+			}
+			res, err := m.RestoreSessionSet(t.Context(), &second, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+				return specFor(e), true
+			})
+			if err != nil || len(res.Restored) != 1 {
+				t.Fatalf("retry RestoreSessionSet = %+v, %v; want the second set restored", res, err)
+			}
+			if tc.saves {
+				l.awaitSaved(t, "holding the retried set", func(s SessionSet) bool {
+					return slices.Equal(aliasesOf(s), []string{"second"})
+				})
+			}
+		})
+	}
+}

@@ -314,8 +314,8 @@ type restoreProgress struct {
 	entries []SessionSetEntry
 	// created holds, per stored index, the session that replaced the entry.
 	created []*SessionID
-	// failed marks the entries whose create failed; they stay saved while
-	// the progress lives.
+	// failed marks the entries whose create failed; they stay saved until
+	// Shutdown.
 	failed []bool
 	// deferred marks the entries plan deferred; they stay saved until
 	// Shutdown.
@@ -353,8 +353,7 @@ func (m *SessionManager) passRestoreEntry(p *restoreProgress, i int) {
 	m.saver.changed()
 }
 
-// failRestoreEntry records that entry i's create failed: the entry stays
-// saved, for a next start, while the progress lives.
+// failRestoreEntry records that entry i's create failed: it stays saved.
 func (m *SessionManager) failRestoreEntry(p *restoreProgress, i int) {
 	m.mu.Lock()
 	p.next = i + 1

@@ -156,3 +156,61 @@ func TestRestoreSessionSet_retryWithNothingRetained(t *testing.T) {
 		})
 	}
 }
+
+// TestSessionSetSave_failedEntryBesideRestored: an entry whose create failed
+// stays saved, record, pin and pane included, when a sibling was restored or
+// deferred, so a restart brings it back.
+func TestSessionSetSave_failedEntryBesideRestored(t *testing.T) {
+	for _, deferLast := range []bool{false, true} {
+		name := "beside a restored sibling"
+		if deferLast {
+			name = "beside a restored and a deferred sibling"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := newSaveLog()
+			m := savingManager(t, l)
+			own := processUID()
+			stored := SessionSet{
+				UID: &own, Version: SessionSetVersion,
+				Sessions: []SessionSetEntry{
+					{Alias: "a"},
+					{Alias: "b", PinnedTitle: "pin", ProgramResume: &ProgramResume{Argv: []string{"prog"}}},
+					{Alias: "c"},
+				},
+				Layout: SessionSetLayout{Left: new(0), Right: new(1), Selected: PaneRight, Handle: 0.4, Open: true},
+			}
+			failing := func(SessionID) *Handler { return NewHandler(missingCmd, WithLogger(nil)) }
+			res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+				spec := specFor(e)
+				if i == 1 {
+					spec.Build = failing
+				}
+				spec.Defer = deferLast && i == 2
+				return spec, true
+			})
+			if err != nil || len(res.Restored) == 0 || res.Failed != 1 {
+				t.Fatalf("RestoreSessionSet = %+v, %v; want a restored entry and 1 failed", res, err)
+			}
+			if _, err := m.CreateWith(CreateSpec{Alias: "later"}); err != nil {
+				t.Fatal(err)
+			}
+			saved := l.awaitSaved(t, "keeping the failed entry beside a later session", func(s SessionSet) bool {
+				return slices.Equal(aliasesOf(s), []string{"a", "b", "c", "later"})
+			})
+			data, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := ParseSessionSet(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := back.Sessions[1]; b.PinnedTitle != "pin" || !holdsArgv(back, "b", "prog") {
+				t.Errorf("saved b = %+v, want its pin and record", b)
+			}
+			if right := aliasAt(back, back.Layout.Right); right != "b" {
+				t.Errorf("saved right pane %q, want b", right)
+			}
+		})
+	}
+}

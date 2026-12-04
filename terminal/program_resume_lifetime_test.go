@@ -123,7 +123,7 @@ func TestProgramResume_lifetime(t *testing.T) {
 					r := s.build(t)
 					now := st.enter(r)
 					before := recordArgv0(r, now)
-					changed := r.apply([]string{k.body(r.token)}, now, r.open())
+					changed, _ := r.apply([]string{k.body(r.token)}, now, r.open())
 					want := st.want[k.name]
 					switch want {
 					case "start":

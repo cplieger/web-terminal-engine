@@ -374,32 +374,42 @@ func (r *resumeRecords) liveLocked(now time.Time) bool {
 }
 
 // apply applies the report bodies the reader just took from the screen and
-// reports whether the record changed. The reader calls it under the handler's
-// lock with open from before its read; reports of a read begun after the
-// close are ignored.
-func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool) {
+// reports whether the record changed and why each refused report was not
+// accepted. The reader calls it under the handler's lock with open from before
+// its read; reports of a read begun after the close are ignored. The reasons
+// go to logRefused once that lock is released: a logger that blocks must not
+// hold the locks Close and every record reader need.
+func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool, refused []string) {
 	if r == nil || len(bodies) == 0 {
-		return false
+		return false, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !open || r.void {
-		r.log.Debug("terminal: program resume report not accepted",
-			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
-		return false
+		for range bodies {
+			refused = append(refused, "session closed")
+		}
+		return false, refused
 	}
 	for _, body := range bodies {
 		reason, did := r.applyLocked(body, now)
 		changed = changed || did
 		if reason != "" {
-			r.log.Debug("terminal: program resume report not accepted",
-				"session", LogID(r.session), "reason", reason)
+			refused = append(refused, reason)
 		}
 	}
 	if changed {
 		r.changedLocked()
 	}
-	return changed
+	return changed, refused
+}
+
+// logRefused logs the reasons apply returned. It holds no lock.
+func (r *resumeRecords) logRefused(refused []string) {
+	for _, reason := range refused {
+		r.log.Debug("terminal: program resume report not accepted",
+			"session", LogID(r.session), "reason", reason)
+	}
 }
 
 // applyLocked applies one report and returns why it was not accepted, or "",

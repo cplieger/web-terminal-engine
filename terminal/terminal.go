@@ -1561,8 +1561,9 @@ func (h *Handler) handlePTYRead(data []byte, open bool) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
-	h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
+	_, refused := h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
 	h.mu.Unlock()
+	h.resume.logRefused(refused)
 	// PTY output is the primary dirty source: wake the flush scheduler.
 	h.markDirty()
 	if reply {

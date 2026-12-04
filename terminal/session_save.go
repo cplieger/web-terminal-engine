@@ -295,7 +295,7 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 	fitSessionSet(&set)
 	job := &saveJob{set: set}
 	if pending != nil {
-		job.stored = m.storedRecordsOf(pending.progress, set, from)
+		job.stored = m.storedRecordsOf(pending.progress, set.Sessions, from)
 	}
 	stored := make(map[SessionID]*ProgramResume, len(ids))
 	for k, id := range ids {
@@ -318,14 +318,14 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 	return job
 }
 
-// storedRecordsOf returns the commit step that makes set's copy of each
-// stored entry's record, nil when set left it out, the one a session that
-// later replaces the entry publishes. from maps each entry of set to its
-// stored index, -1 for a live session.
-func (m *SessionManager) storedRecordsOf(p *restoreProgress, set SessionSet, from []int) func() {
+// storedRecordsOf returns the commit step that makes the saved copy of each
+// stored entry's record, nil when the save left it out, the one a session
+// that later replaces the entry publishes. from maps each of the saved
+// sessions to its stored index, -1 for a live session.
+func (m *SessionManager) storedRecordsOf(p *restoreProgress, sessions []SessionSetEntry, from []int) func() {
 	recs := make([]*ProgramResume, len(p.entries))
 	for k, i := range from {
-		if r := set.Sessions[k].ProgramResume; i >= 0 && r != nil {
+		if r := sessions[k].ProgramResume; i >= 0 && r != nil {
 			own := r.clone()
 			recs[i] = &own
 		}

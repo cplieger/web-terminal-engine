@@ -101,7 +101,9 @@ export function createScrollController(
   let pinOwed = false;
   // Intent turned follow off; no movement has confirmed it yet.
   let intentUnconfirmed = false;
-  let touchStartY = 0;
+  // The contacts that began inside the container, oldest first, each with its
+  // start Y: the press is theirs, whatever other fingers the page has down.
+  const ownTouches = new Map<number, number>();
   let quietTimer: number | undefined;
   // Bumped when the view stops being the one a call started on: a restore, a
   // dropped press or disposal.
@@ -132,14 +134,16 @@ export function createScrollController(
     return distanceFromBottom() <= BOTTOM_TOLERANCE_PX;
   }
 
-  function setFollowing(next: boolean): void {
+  // False once the callback disposed the controller or replaced the view: the
+  // caller's next write would land on a view it was not called for.
+  function setFollowing(next: boolean): boolean {
     if (next === following) {
-      return;
+      return true;
     }
     following = next;
-    if (onFollowChange) {
-      onFollowChange(!following);
-    }
+    const at = view;
+    onFollowChange?.(!following);
+    return view === at;
   }
 
   // Returns whether `top` is a real movement. An echo leaves the baseline where
@@ -179,13 +183,17 @@ export function createScrollController(
   // replaced the view.
   function settle(): boolean {
     const at = view;
-    if (scrollEl && classify(scrollEl.scrollTop)) {
+    const moved = scrollEl !== null && classify(scrollEl.scrollTop);
+    if (view !== at) {
+      return false;
+    }
+    if (moved) {
       positionOwed = true;
       if (pressHeld) {
         scrolledSincePress = true;
       }
     }
-    return scrollEl !== null && view === at;
+    return scrollEl !== null;
   }
 
   // Every library write ends here, so the baseline is the post-clamp offset.
@@ -239,7 +247,9 @@ export function createScrollController(
     if (!following || !scrollEl || scrollEl.scrollTop <= CLAMP_EPSILON_PX) {
       return;
     }
-    setFollowing(false);
+    if (!setFollowing(false)) {
+      return;
+    }
     intentUnconfirmed = true;
     if (!pressHeld) {
       momentumPending = true;
@@ -266,7 +276,9 @@ export function createScrollController(
     momentumPending = false;
     if (intentUnconfirmed) {
       intentUnconfirmed = false;
-      setFollowing(true);
+      if (!setFollowing(true)) {
+        return;
+      }
       pinOwed = true;
     }
     if (pinOwed) {
@@ -324,6 +336,7 @@ export function createScrollController(
   function dropHold(): void {
     view++;
     touchPath.release();
+    ownTouches.clear();
     clearQuietTimer();
     pressHeld = false;
     momentumPending = false;
@@ -336,26 +349,53 @@ export function createScrollController(
     intentUnconfirmed = false;
   }
 
-  function onTouchStart(e: TouchEvent): void {
-    if (e.defaultPrevented || !inside(e.target)) {
-      return;
-    }
-    if (scrollEl) {
-      for (const t of e.changedTouches) {
-        if (inside(t.target)) {
-          touchPath.listen(t.identifier, t.target, scrollEl);
-        }
+  function listed(list: TouchList, id: number): Touch | undefined {
+    for (const t of list) {
+      if (t.identifier === id) {
+        return t;
       }
     }
-    if (e.touches.length === 1) {
-      touchStartY = e.touches[0]?.clientY ?? 0;
+    return undefined;
+  }
+
+  // An own contact missing from a later event's list is gone, though its end
+  // never reached the window (a page listener stopped it first). The press
+  // ends with the last own contact; another finger on the page holds nothing.
+  function forget(lifted: TouchList, down: TouchList): void {
+    const held = ownTouches.size > 0;
+    for (const id of ownTouches.keys()) {
+      if (listed(lifted, id) || !listed(down, id)) {
+        ownTouches.delete(id);
+        touchPath.unlisten(id);
+      }
+    }
+    if (held && ownTouches.size === 0) {
+      endPress();
+    }
+  }
+
+  function onTouchStart(e: TouchEvent): void {
+    forget(e.changedTouches, e.touches);
+    if (e.defaultPrevented || !inside(e.target) || !scrollEl) {
+      return;
+    }
+    const before = ownTouches.size;
+    for (const t of e.changedTouches) {
+      if (inside(t.target)) {
+        ownTouches.set(t.identifier, t.clientY);
+        touchPath.listen(t.identifier, t.target, scrollEl);
+      }
+    }
+    if (before === 0 && ownTouches.size > 0) {
       beginPress();
     }
   }
 
+  // Judged on the oldest own contact, whichever finger the page lists first.
   function notePull(e: TouchEvent): void {
-    const y = e.touches[0]?.clientY;
-    if (pressHeld && y !== undefined && y - touchStartY >= TOUCH_SLOP_PX) {
+    const [pull] = ownTouches;
+    const y = pull && listed(e.touches, pull[0])?.clientY;
+    if (pressHeld && pull && y !== undefined && y - pull[1] >= TOUCH_SLOP_PX) {
       disengageForIntent();
     }
   }
@@ -387,14 +427,7 @@ export function createScrollController(
   }
 
   function onTouchEnd(e: TouchEvent): void {
-    for (const t of e.changedTouches) {
-      touchPath.unlisten(t.identifier);
-    }
-    if (e.touches.length > 0) {
-      return;
-    }
-    touchPath.release();
-    endPress();
+    forget(e.changedTouches, e.touches);
   }
 
   function onPointerDown(e: PointerEvent): void {
@@ -446,7 +479,7 @@ export function createScrollController(
     ["keydown", onKeydown, { passive: true }],
     ["touchstart", onTouchStart, { passive: true }],
     ["touchmove", onTouchMove, { passive: true }],
-    // Captured, from wherever the last finger lifts: a release must not depend
+    // Captured, from wherever an own finger lifts: a release must not depend
     // on the page letting the event bubble.
     ["touchend", onTouchEnd, { passive: true, capture: true }],
     ["touchcancel", onTouchEnd, { passive: true, capture: true }],
@@ -493,8 +526,9 @@ export function createScrollController(
       return;
     }
     rangeCorrectionOwed = false;
-    settle();
-    write(bottomOffset(), true);
+    if (settle()) {
+      write(bottomOffset(), true);
+    }
   }
 
   /**
@@ -506,10 +540,9 @@ export function createScrollController(
    * reconcileScrollRange's, and here it would fight an overscroll bounce.
    */
   function stickToBottom(): void {
-    if (!scrollEl) {
+    if (!scrollEl || !settle()) {
       return;
     }
-    settle();
     if (!following || distanceFromBottom() <= 0) {
       return;
     }
@@ -521,12 +554,13 @@ export function createScrollController(
   }
 
   function scrollToBottom(opts?: { smooth?: boolean }): void {
-    if (!scrollEl) {
+    if (!scrollEl || !settle()) {
       return;
     }
-    settle();
     intentUnconfirmed = false;
-    setFollowing(true);
+    if (!setFollowing(true)) {
+      return;
+    }
     if (opts?.smooth !== true || distanceFromBottom() <= 0) {
       write(bottomOffset(), false);
       return;
@@ -563,10 +597,14 @@ export function createScrollController(
     intentUnconfirmed = false;
     const top = scrollEl.scrollTop;
     write(Math.min(bottomOffset(), Math.max(0, top + deltaPx)), false);
+    let next = following;
     if (deltaPx < 0 && expectedTop < top && distanceFromBottom() > CLAMP_EPSILON_PX) {
-      setFollowing(false);
+      next = false;
     } else if (deltaPx > 0 && atBottom()) {
-      setFollowing(true);
+      next = true;
+    }
+    if (!setFollowing(next)) {
+      return 0;
     }
     return deltaPx < 0 ? expectedTop : Math.max(0, bottomOffset() - expectedTop);
   }
@@ -601,10 +639,9 @@ export function createScrollController(
    * A press held from the previous view holds no pin of this one.
    */
   function restoreView(next: { top: number; following: boolean }): void {
-    if (!scrollEl) {
+    if (!scrollEl || !settle()) {
       return;
     }
-    settle();
     dropPress();
     if (Number.isFinite(next.top)) {
       write(next.top, true);
@@ -624,6 +661,7 @@ export function createScrollController(
     }
     windowAttached = false;
     touchPath.release();
+    ownTouches.clear();
     clearQuietTimer();
     pressHeld = false;
     momentumPending = false;

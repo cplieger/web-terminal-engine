@@ -1346,27 +1346,59 @@ describe("follow classification against the library's own writes", () => {
     expect(f.el.scrollTop).toBe(5417);
   });
 
-  it("ends the press when the last finger to lift began outside the container", () => {
-    const f = followAtBottom();
-    const outside = document.createElement("div");
+  function sendTouch(type: string, target: HTMLElement, down: Touch[], changed: Touch): void {
+    target.dispatchEvent(
+      new TouchEvent(type, { bubbles: true, touches: down, changedTouches: [changed] }),
+    );
+  }
+
+  function ownAndOther(f: LiveScroller): { outside: HTMLElement; inner: Touch; outer: Touch } {
+    const outside = document.createElement("button");
     document.body.appendChild(outside);
+    onTestFinished(() => {
+      outside.remove();
+    });
     const inner = new Touch({ identifier: 1, target: f.child, clientX: 10, clientY: 100 });
     const outer = new Touch({ identifier: 2, target: outside, clientX: 10, clientY: 100 });
-    const send = (type: string, target: HTMLElement, down: Touch[], changed: Touch): void => {
-      target.dispatchEvent(
-        new TouchEvent(type, { bubbles: true, touches: down, changedTouches: [changed] }),
-      );
-    };
-    send("touchstart", f.child, [inner], inner);
-    send("touchstart", outside, [inner, outer], outer);
+    return { outside, inner, outer };
+  }
+
+  it("ends the press when its own finger lifts, whatever a finger outside still holds", () => {
+    const f = followAtBottom();
+    const { outside, inner, outer } = ownAndOther(f);
+    sendTouch("touchstart", f.child, [inner], inner);
+    sendTouch("touchstart", outside, [inner, outer], outer);
     f.grow(17);
     scroll.stickToBottom();
-    send("touchend", f.child, [outer], inner);
     expect(f.el.scrollTop).toBe(5400);
 
-    send("touchend", outside, [], outer);
+    sendTouch("touchend", f.child, [outer], inner);
     outside.remove();
+    f.grow(17);
+    scroll.stickToBottom();
+    expect(f.el.scrollTop).toBe(5434);
+  });
+
+  it("ends the press when a later touch list no longer has its finger", () => {
+    const f = followAtBottom();
+    const { outside, outer } = ownAndOther(f);
+    touch("touchstart", f.child, 100);
+    f.grow(17);
+    scroll.stickToBottom();
+    sendTouch("touchstart", outside, [outer], outer);
+
     expect(f.el.scrollTop).toBe(5417);
+  });
+
+  it("holds for a pull of its own finger while a finger outside was down first", () => {
+    const f = followAtBottom();
+    const { outside, inner, outer } = ownAndOther(f);
+    sendTouch("touchstart", outside, [outer], outer);
+    sendTouch("touchstart", f.child, [outer, inner], inner);
+    const pulled = new Touch({ identifier: 1, target: f.child, clientX: 10, clientY: 108 });
+    sendTouch("touchmove", f.child, [outer, pulled], pulled);
+
+    expect(scroll.isUserScrolledUp()).toBe(true);
   });
 
   it("ends the press when a page listener stops the touchend", () => {
@@ -1906,27 +1938,97 @@ describe("each native touch path lasts until its own contact ends", () => {
 });
 
 describe("a host that restores another view from its follow callback", () => {
-  it("inside scrollBy's settle, keeps the restored offset and gets no room", () => {
-    const live = makeLiveScroller(6000, 600);
-    onTestFinished(() => {
-      live.el.remove();
-    });
-    let armed = false;
-    const ctl: HistoryScrollController = registerForDispose(
+  let live: LiveScroller;
+  let ctl: HistoryScrollController;
+  let restore: { top: number; following: boolean } | undefined;
+
+  beforeEach(() => {
+    live = makeLiveScroller(6000, 600);
+    restore = undefined;
+    ctl = registerForDispose(
       createScrollController({
         scrollEl: live.el,
         onUserScrollChange: () => {
-          if (armed) {
-            armed = false;
-            ctl.restoreView({ top: 400, following: false });
+          const next = restore;
+          restore = undefined;
+          if (next) {
+            ctl.restoreView(next);
           }
         },
       }),
     );
     live.userScrollTo(5400);
     live.fire();
+  });
+
+  afterEach(() => {
+    live.el.remove();
+    vi.useRealTimers();
+  });
+
+  it("inside a finger pull's intent, keeps the restored view past the quiet window", () => {
+    vi.useFakeTimers();
+    restore = { top: 400, following: false };
+    touch("touchstart", live.child, 100);
+    touch("touchmove", live.child, 110);
+    touch("touchend", live.child, 110);
+    vi.advanceTimersByTime(200);
+    live.grow(17);
+    ctl.stickToBottom();
+
+    expect([live.el.scrollTop, ctl.isUserScrolledUp()]).toEqual([400, true]);
+  });
+
+  it("inside an upward wheel's intent, keeps the restored view past the quiet window", () => {
+    vi.useFakeTimers();
+    restore = { top: 400, following: false };
+    wheel(live.child, { deltaY: -10 });
+    vi.advanceTimersByTime(200);
+
+    expect([live.el.scrollTop, ctl.isUserScrolledUp()]).toEqual([400, true]);
+  });
+
+  it("inside scrollBy's settle, keeps the restored offset and gets no room", () => {
     live.userScrollTo(5000);
-    armed = true;
+    restore = { top: 400, following: false };
     expect([ctl.scrollBy(-40), live.el.scrollTop]).toEqual([0, 400]);
+  });
+
+  it("inside scrollToBottom's settle, keeps the restored view", () => {
+    live.userScrollTo(5000);
+    restore = { top: 400, following: false };
+    ctl.scrollToBottom();
+
+    expect([live.el.scrollTop, ctl.isUserScrolledUp()]).toEqual([400, true]);
+  });
+
+  it("inside a range correction's settle, keeps the restored offset", () => {
+    live.userScrollTo(5000);
+    restore = { top: 400, following: false };
+    const before = live.el.scrollTop;
+    Object.defineProperty(live.el, "scrollTop", {
+      get: () => 7000,
+      set: () => undefined,
+      configurable: true,
+    });
+    ctl.noteContentShrink(before);
+    Object.defineProperty(live.el, "scrollTop", {
+      value: 5000,
+      writable: true,
+      configurable: true,
+    });
+    ctl.reconcileScrollRange();
+
+    expect(live.el.scrollTop).toBe(400);
+  });
+
+  it("inside a pin's settle, leaves the restored offset to the next pin", () => {
+    live.userScrollTo(5000);
+    restore = { top: 400, following: true };
+    ctl.stickToBottom();
+    expect(live.el.scrollTop).toBe(400);
+
+    ctl.stickToBottom();
+    expect(live.el.scrollTop).toBe(5400);
   });
 });

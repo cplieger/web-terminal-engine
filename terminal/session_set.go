@@ -479,6 +479,11 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
+		if old := m.restore; old != nil && len(old.stored) == len(progress.stored) {
+			// Shared, so a save of WithPendingRestore's set still in flight
+			// records into this restore's view too.
+			progress.stored = old.stored
+		}
 		m.restore = progress
 	}
 	m.mu.Unlock()
@@ -540,7 +545,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 		info, err := m.createWith(spec, false, func(id SessionID, h *Handler) {
 			progress.created[i] = &id
 			progress.next = i + 1
-			h.resume.publishStored(planned.ProgramResume)
+			h.resume.publishStored(progress.stored[i])
 		})
 		switch {
 		case errors.Is(err, ErrManagerClosed):

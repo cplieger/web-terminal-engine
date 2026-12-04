@@ -68,9 +68,12 @@ type sessionSaver struct {
 // saveJob is one capture's set and the records to publish once it is saved;
 // skip is a capture taken after Shutdown emptied the manager.
 type saveJob struct {
-	pubs []publishedRecord
-	set  SessionSet
-	skip bool
+	// stored, when the set merged a restore's entries, records once the set
+	// is saved which records it holds for them.
+	stored func()
+	pubs   []publishedRecord
+	set    SessionSet
+	skip   bool
 }
 
 // finalSave is Shutdown's last save: build runs on the worker, so the host's
@@ -174,6 +177,9 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 	s.last = data
 	for _, p := range job.pubs {
 		p.r.publish(p.seq, p.rec)
+	}
+	if job.stored != nil {
+		job.stored()
 	}
 	s.mu.Lock()
 	s.saved = max(s.saved, gen)
@@ -282,17 +288,21 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 		list[i].ProgramResume = rec
 	}
 	set, ids := buildSessionSet(list, cleanExit, layout, m.saver.resume)
+	var from []int
 	if pending != nil {
-		ids = pending.merge(&set, ids)
+		ids, from = pending.merge(&set, ids)
 	}
 	fitSessionSet(&set)
+	job := &saveJob{set: set}
+	if pending != nil {
+		job.stored = m.storedRecordsOf(pending.progress, set, from)
+	}
 	stored := make(map[SessionID]*ProgramResume, len(ids))
 	for k, id := range ids {
 		if id != "" {
 			stored[id] = set.Sessions[k].ProgramResume
 		}
 	}
-	var pubs []publishedRecord
 	for i := range items {
 		r := items[i].handler.resume
 		if r == nil {
@@ -303,15 +313,38 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 			own := s.clone()
 			rec = &own
 		}
-		pubs = append(pubs, publishedRecord{r: r, rec: rec, seq: seqs[i]})
+		job.pubs = append(job.pubs, publishedRecord{r: r, rec: rec, seq: seqs[i]})
 	}
-	return &saveJob{set: set, pubs: pubs}
+	return job
+}
+
+// storedRecordsOf returns the commit step that makes set's copy of each
+// stored entry's record, nil when set left it out, the one a session that
+// later replaces the entry publishes. from maps each entry of set to its
+// stored index, -1 for a live session.
+func (m *SessionManager) storedRecordsOf(p *restoreProgress, set SessionSet, from []int) func() {
+	recs := make([]*ProgramResume, len(p.entries))
+	for k, i := range from {
+		if r := set.Sessions[k].ProgramResume; i >= 0 && r != nil {
+			own := r.clone()
+			recs[i] = &own
+		}
+	}
+	return func() {
+		m.mu.Lock()
+		copy(p.stored, recs)
+		m.mu.Unlock()
+	}
 }
 
 // restoreProgress is a RestoreSessionSet's state for the save capture.
 // Guarded by the manager's mu.
 type restoreProgress struct {
 	entries []SessionSetEntry
+	// stored holds, per stored index, the record the last saved set held
+	// for the entry, nil for none: what readers see of a session replacing
+	// it until a save commits the session's own.
+	stored []*ProgramResume
 	// created holds, per stored index, the session that replaced the entry.
 	created []*SessionID
 	// failed marks the entries whose create failed; they stay saved until
@@ -332,14 +365,16 @@ type restoreProgress struct {
 
 func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
+	stored := make([]*ProgramResume, len(entries))
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {
 			own := rec.clone()
 			entries[i].ProgramResume = &own
+			stored[i] = entryForPlan(entries[i], trusted).ProgramResume
 		}
 	}
 	return &restoreProgress{
-		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
+		entries: entries, stored: stored, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
 		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}
@@ -373,6 +408,7 @@ func (m *SessionManager) deferRestoreEntry(p *restoreProgress, i int) {
 
 // restoreSnapshot is a restoreProgress copy a capture merges outside mu.
 type restoreSnapshot struct {
+	progress *restoreProgress
 	entries  []SessionSetEntry
 	created  []*SessionID
 	failed   []bool
@@ -395,7 +431,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 		return nil
 	}
 	return &restoreSnapshot{
-		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
+		progress: p, entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
 		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
 		storedLayout: m.layoutGen == p.layoutGen,
 		clientOrder:  m.orderGen != p.orderGen,
@@ -409,15 +445,15 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 // to create it, and the other live sessions follow. A slot holds the session
 // that replaced its entry, or, under clientOrder, the next live session in
 // display order. It returns the ids in the merged order, "" for a stored
-// entry.
-func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
+// entry, and each merged entry's stored index, -1 for a live session.
+func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) (outIDs []SessionID, from []int) {
 	fill, replaced := p.slots(ids)
 	storedAt, liveAt := unplaced(len(p.entries)), unplaced(len(ids))
 	out := make([]SessionSetEntry, 0, len(p.entries)+len(ids))
-	outIDs := make([]SessionID, 0, cap(out))
+	outIDs, from = make([]SessionID, 0, cap(out)), make([]int, 0, cap(out))
 	place := func(j int) {
 		liveAt[j] = len(out)
-		out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
+		out, outIDs, from = append(out, live.Sessions[j]), append(outIDs, ids[j]), append(from, -1)
 	}
 	for i := range p.entries {
 		switch {
@@ -425,7 +461,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 			place(fill[i])
 		case p.created[i] == nil && (i >= p.next || p.failed[i] || p.deferred[i]):
 			storedAt[i] = len(out)
-			out, outIDs = append(out, p.pendingEntry(i)), append(outIDs, "")
+			out, outIDs, from = append(out, p.pendingEntry(i)), append(outIDs, ""), append(from, i)
 		}
 	}
 	for j := range ids {
@@ -439,7 +475,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 		}
 	}
 	n := min(len(out), MaxSessionSetSessions)
-	out, outIDs = out[:n], outIDs[:n]
+	out, outIDs, from = out[:n], outIDs[:n], from[:n]
 	dropDuplicateAliases(out)
 	at, l := liveAt, live.Layout
 	if p.storedLayout {
@@ -447,7 +483,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 	}
 	live.Sessions = out
 	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
-	return outIDs
+	return outIDs, from
 }
 
 // slots maps each stored entry to the index in ids of the live session

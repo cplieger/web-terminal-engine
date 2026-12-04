@@ -214,3 +214,36 @@ func TestSessionSetSave_failedEntryBesideRestored(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreSessionSet_planEditsDoNotPublish: while saves are held, a
+// restored session reports the stored record, not the plan's edit of its
+// copy, and the caller's set is unchanged.
+func TestRestoreSessionSet_planEditsDoNotPublish(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	l.hold(t)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "a", ProgramResume: &ProgramResume{Argv: []string{"prog-a"}}}},
+	}
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		e.ProgramResume.Argv[0] = "prog-b"
+		spec := specFor(e)
+		spec.Build = resumeFactory(t)
+		return spec, true
+	})
+	if err != nil || len(res.Restored) != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 1 restored", res, err)
+	}
+	h := handlerOf(t, m, res.Restored[0].Info.ID)
+	if rec, ok := h.ProgramResume(); !ok || rec.Argv[0] != "prog-a" {
+		t.Errorf("ProgramResume() = %+v, %v; want the stored prog-a", rec, ok)
+	}
+	if infos := m.List(); len(infos) != 1 || infos[0].ProgramResume == nil || infos[0].ProgramResume.Argv[0] != "prog-a" {
+		t.Errorf("List() = %+v; want the stored prog-a", infos)
+	}
+	if got := stored.Sessions[0].ProgramResume.Argv[0]; got != "prog-a" {
+		t.Errorf("the caller's set changed to %q", got)
+	}
+}

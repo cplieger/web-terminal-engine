@@ -821,6 +821,25 @@ describe("disarmGesture: a session switch forgets the gesture", () => {
   });
 });
 
+describe("interruptGesture: a focus move keeps a delivered press's release", () => {
+  it("reports the release when a child's mouseup handler moves focus", () => {
+    enableSGR(1002);
+    const { term, sent } = setup();
+    const child = document.createElement("span");
+    term.append(child);
+    child.addEventListener("mouseup", () => {
+      mouse.interruptGesture?.();
+    });
+    child.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, clientX: 16, clientY: 32, buttons: 1 }),
+    );
+
+    child.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 16, clientY: 32 }));
+
+    expect(sent).toEqual([expectedSGR(0, 3, 3, false), expectedSGR(0, 3, 3, true)]);
+  });
+});
+
 describe("coalescing: motion is one report per frame, buttons and wheel are not", () => {
   it("coalesces three moves in one frame to the LATEST report", () => {
     enableSGR(1003);

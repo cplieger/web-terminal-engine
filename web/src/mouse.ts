@@ -257,8 +257,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   const activeTouchPointers = new Set<number>();
   let arbiter: Membership | null = null;
   // What every report is built for, read again before each event and payload.
-  // `epoch` is bumped by every change of them and every reset; a write made after
-  // a host callback returns holds only under the epoch it started in.
+  // `epoch` is bumped by every change of them and every reset but a focus move;
+  // a write made after a host callback returns holds only under its own epoch.
   let contextModes = "";
   let contextGeometry = "";
   let epoch = 0;
@@ -993,8 +993,11 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
   }
 
+  // No epoch bump: a press already let through keeps its release when a handler
+  // moves focus, and the gesture's serial ends its own effects.
   function onInterrupt(): void {
-    invalidate();
+    cancelPendingMotion();
+    lastMotion = "";
     if (touch) {
       dispatch({ type: "blur" });
     }

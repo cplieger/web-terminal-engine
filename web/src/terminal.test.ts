@@ -206,14 +206,17 @@ function scrollFrame(firstIndex: number, count: number): ArrayBuffer {
   return buf;
 }
 
-/** MSG_MODES with the given flags byte; mouseMode 0 and no kitty flags. */
-function modesFrame(flags: number): ArrayBuffer {
+// The modes frame flag for SGR 1006 (wire_binary.go).
+const MODES_MOUSE_SGR = 4;
+
+/** MSG_MODES with the given flags byte and mouse mode, and no kitty flags. */
+function modesFrame(flags: number, mouseMode = 0): ArrayBuffer {
   const buf = new ArrayBuffer(13);
   const v = new DataView(buf);
   v.setUint8(0, 3);
   v.setBigUint64(1, 0n, true);
   v.setUint8(9, flags);
-  v.setUint16(10, 0, true);
+  v.setUint16(10, mouseMode, true);
   v.setUint8(12, 0);
   return buf;
 }
@@ -1259,6 +1262,39 @@ describe("a touch on the outgoing session, through connection.setSession and for
     touch("touchend", fx.termWrap, false);
     compat(fx.termWrap);
     expect(sends).not.toHaveBeenCalled();
+  });
+});
+
+describe("a delivered press when its own session is attached again", () => {
+  it("is released once the session's modes are known, after a release lost offline", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    const delivered: string[] = [];
+    const real = fx.engine.connection.sendEphemeral.bind(fx.engine.connection);
+    vi.spyOn(fx.engine.connection, "sendEphemeral").mockImplementation((data) => {
+      const ok = real(data);
+      if (ok) {
+        delivered.push(data);
+      }
+      return ok;
+    });
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+
+    fx.engine.connection.setSession("a");
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame());
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]?.endsWith("M")).toBe(true);
+    expect(delivered[1]).toBe(`${delivered[0]?.slice(0, -1) ?? ""}m`);
   });
 });
 

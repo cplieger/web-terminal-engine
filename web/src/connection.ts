@@ -1225,8 +1225,11 @@ export function createConnection(
     ) {
       return; // already serving this session
     }
-    mouse.disarmGesture?.();
-    opts.scroll?.dropPress?.();
+    // The same session's press survives to its resync, which releases it.
+    if (id !== activeId) {
+      mouse.disarmGesture?.();
+      opts.scroll?.dropPress?.();
+    }
     activeId = id;
     // Another session's modes never carry over, and neither does an old
     // snapshot of this one: the server may have changed them since.

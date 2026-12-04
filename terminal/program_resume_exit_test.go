@@ -186,3 +186,25 @@ exit $CODE`)
 		return has && rec.Expires.IsZero()
 	})
 }
+
+// TestSessionSetSave_repeatCloseKeepsTheRecord: a second Close before the
+// monitor latches the kill the first one dealt finds the process gone, and
+// still keeps the record the first Close kept.
+func TestSessionSetSave_repeatCloseKeepsTheRecord(t *testing.T) {
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	h, _ := scriptedSession(t, m, "alias-r", exitScript)
+	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+	held, release := holdOnce(t, &testWaitHold)
+	h.Close()
+	awaitHeld(t, held, "the killed process was never reaped")
+	h.Close()
+	release()
+	if err := m.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	set, _ := l.last()
+	if !holdsArgv(set, "alias-r", "prog") {
+		t.Fatalf("the last save lost the record of a program Close killed: %+v", set.Sessions)
+	}
+}

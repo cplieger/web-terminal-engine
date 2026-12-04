@@ -682,9 +682,10 @@ func (h *Handler) Close() {
 	defer h.mu.Unlock()
 	// Stored before cancel() so the store is ordered ahead of the kill it
 	// triggers, and therefore ahead of the cmd.Wait() return the monitor
-	// classifies.
-	h.shutdownRequested.Store(true)
-	if h.started.Load() && h.exit.Load() == nil && h.headAtClose == headRunning {
+	// classifies. Only the first Close probes: a later one would find the
+	// kill the first dealt and take it for an exit before the close.
+	first := !h.shutdownRequested.Swap(true)
+	if first && h.started.Load() && h.exit.Load() == nil {
 		h.headAtClose = h.head.state()
 		if h.headAtClose == headGone {
 			h.resume.endUnseen()

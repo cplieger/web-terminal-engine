@@ -1198,6 +1198,7 @@ function mouseAt(
     clientY: y,
     button: 0,
     buttons: type === "mousedown" ? 1 : 0,
+    detail: 1,
     bubbles: true,
     cancelable: true,
     composed: true,
@@ -3312,8 +3313,7 @@ describe("a tap's compatibility events after the page replaced the terminal unde
       a.wrap.remove();
       (b.term.parentElement as HTMLElement).style.display = "";
     });
-    // Far later than any earlier test's clock, whose disposed controllers still listen out their window.
-    const t0 = 1e9;
+    const t0 = 1000;
     start(a.term, { x: 16, y: 200 }, t0);
     end(a.term, { x: 16, y: 200 }, t0 + 40);
     start(b.link, { x: 16, y: 200 }, t0 + 2000);
@@ -3425,12 +3425,16 @@ describe("a drag whose touch pointer another control captures", () => {
   it("sends nothing more after the capture moves away", () => {
     track();
     const { term, sent } = setup();
+    const ptr = (type: string): void => {
+      term.dispatchEvent(
+        new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
+      );
+    };
+    ptr("pointerdown");
     start(term, { x: 16, y: 600 }, 1000);
     move(term, { x: 16, y: 600 - 2 * CELL_H }, 1016);
     const at = sent.length;
-    term.dispatchEvent(
-      new PointerEvent("lostpointercapture", { pointerType: "touch", pointerId: 7, bubbles: true }),
-    );
+    ptr("lostpointercapture");
     move(term, { x: 16, y: 600 - 6 * CELL_H }, 1032);
     expect(sent).toHaveLength(at);
   });
@@ -3447,6 +3451,7 @@ describe("a drag whose touch pointer another control captures", () => {
         new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
       );
     };
+    ptr("pointerdown");
     ptr("pointerup");
     end(term, { x: 16, y: 408 }, 1100);
     ptr("lostpointercapture");
@@ -3660,13 +3665,11 @@ describe("a tap whose input is interrupted before its mouse events", () => {
   it("by another control taking its pointer capture, reports the press and release and keeps the click", () => {
     expect(
       tap((term) => {
-        term.dispatchEvent(
-          new PointerEvent("lostpointercapture", {
-            pointerType: "touch",
-            pointerId: 7,
-            bubbles: true,
-          }),
-        );
+        for (const type of ["pointerdown", "lostpointercapture"]) {
+          term.dispatchEvent(
+            new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
+          );
+        }
       }),
     ).toEqual(reported);
   });
@@ -3726,4 +3729,210 @@ describe("a terminal inside a shadow root", () => {
       expect([sent.length, click.defaultPrevented]).toEqual([2, false]);
     },
   );
+});
+
+describe("a document's terminals and their touches' mouse events", () => {
+  // Two terminals shown side by side in the page, each with a link at (16, 200).
+  function two(): {
+    a: { term: HTMLElement; row: HTMLElement; sent: string[]; mouse: MouseController };
+    b: { term: HTMLElement; link: HTMLElement; sent: string[]; opened: () => number };
+  } {
+    const mk = (): HTMLElement => {
+      const term = document.createElement("div");
+      term.style.height = "400px";
+      document.body.append(term);
+      onTestFinished(() => {
+        term.remove();
+      });
+      return term;
+    };
+    const aTerm = mk();
+    const row = document.createElement("span");
+    aTerm.append(row);
+    const bTerm = mk();
+    const link = document.createElement("a");
+    bTerm.append(link);
+    let opened = 0;
+    bTerm.addEventListener("click", (e) => {
+      if (e.target === link && !e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const a = setup(aTerm);
+    const b = setup(bTerm);
+    return {
+      a: { term: aTerm, row, sent: a.sent, mouse: a.mouse },
+      b: { term: bTerm, link, sent: b.sent, opened: () => opened },
+    };
+  }
+  const trio = (target: HTMLElement, x: number, y: number, t: number): MouseEvent[] =>
+    (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, target, x, y, t + i, "touch"),
+    );
+
+  it("a finger down when its terminal is disposed owns its mouse events from its lift, however late", () => {
+    track(1000);
+    const { a, b } = two();
+    start(a.term, { x: 16, y: 200 }, 1000);
+    a.mouse.dispose();
+    fire("touchend", a.term, [], [mkTouch(1, a.term, 16, 200)], 2500, false);
+    const [, , click] = trio(b.link, 16, 200, 2505);
+    expect([b.sent, click?.defaultPrevented, b.opened()]).toEqual([[], true, 0]);
+  });
+
+  it("a disposed terminal's finger cancels its own cancelable end", () => {
+    track(1000);
+    const { a } = two();
+    start(a.term, { x: 16, y: 200 }, 1000);
+    a.mouse.dispose();
+    expect(end(a.term, { x: 16, y: 200 }, 1040).defaultPrevented).toBe(true);
+  });
+
+  it("an element covering a shown terminal does not take the mouse events of a touch the terminal owns", () => {
+    track(1000);
+    const { a } = two();
+    const { lift } = flick(a.term, 1000, 6, 2);
+    frame(lift + 16);
+    const atStop = a.sent.length;
+    start(a.term, { x: 16, y: 200 }, lift + 20);
+    fire("touchend", a.term, [], [mkTouch(1, a.term, 16, 200)], lift + 40, false);
+    const overlay = document.createElement("div");
+    document.body.append(overlay);
+    onTestFinished(() => {
+      overlay.remove();
+    });
+    let activated = 0;
+    overlay.addEventListener("click", (e) => {
+      if (!e.defaultPrevented) {
+        activated++;
+      }
+    });
+    const [, , click] = trio(overlay, 16, 200, lift + 45);
+    expect([a.sent.length - atStop, click?.defaultPrevented, activated]).toEqual([0, true, 0]);
+  });
+
+  it("a finger the terminal owns is followed off a repainted row after its window lost focus", () => {
+    track(1000);
+    const { a } = two();
+    const held = new Set<string>();
+    const add = a.row.addEventListener.bind(a.row);
+    const remove = a.row.removeEventListener.bind(a.row);
+    a.row.addEventListener = (type: string, cb: EventListenerOrEventListenerObject | null) => {
+      held.add(type);
+      if (cb !== null) {
+        add(type, cb);
+      }
+    };
+    a.row.removeEventListener = (type: string, cb: EventListenerOrEventListenerObject | null) => {
+      held.delete(type);
+      if (cb !== null) {
+        remove(type, cb);
+      }
+    };
+    start(a.row, { x: 16, y: 200 }, 1000);
+    a.mouse.disarmGesture();
+    window.dispatchEvent(new FocusEvent("blur"));
+    a.row.remove();
+    move(a.row, { x: 16, y: 300 }, 1020);
+    fire("touchend", a.row, [], [mkTouch(1, a.row, 16, 300)], 1040, false);
+    const [, , click] = trio(a.term, 16, 300, 1045);
+    expect([a.sent, click?.defaultPrevented, [...held]]).toEqual([[], true, []]);
+  });
+
+  it("a physical click beside a disposed terminal's tap reaches the terminal under it, and the tap's own events stay stopped", () => {
+    track(1000);
+    const { a, b } = two();
+    start(a.term, { x: 16, y: 200 }, 1000);
+    fire("touchend", a.term, [], [mkTouch(1, a.term, 16, 200)], 1040, false);
+    a.mouse.dispose();
+    a.term.remove();
+    physicalClick(b.term, 16, 200, 1100);
+    const physical = mouseAt("click", b.term, 16, 200, 1102, "unknown");
+    const [, , click] = trio(b.link, 16, 200, 1110);
+    expect([b.sent.length, physical.defaultPrevented, click?.defaultPrevented]).toEqual([
+      2,
+      false,
+      true,
+    ]);
+  });
+
+  it("a keyboard activation beside a disposed terminal's tap is no touch's", () => {
+    track(1000);
+    const { a, b } = two();
+    start(a.term, { x: 16, y: 200 }, 1000);
+    fire("touchend", a.term, [], [mkTouch(1, a.term, 16, 200)], 1040, false);
+    a.mouse.dispose();
+    const key = new MouseEvent("click", {
+      clientX: 16,
+      clientY: 200,
+      detail: 0,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(key, "timeStamp", { value: 1050 });
+    now = 1050;
+    b.link.dispatchEvent(key);
+    expect([key.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+
+  it("a click that says its pointer was a mouse is no touch's", () => {
+    track(1000);
+    const { a, b } = two();
+    start(a.term, { x: 16, y: 200 }, 1000);
+    fire("touchend", a.term, [], [mkTouch(1, a.term, 16, 200)], 1040, false);
+    a.mouse.dispose();
+    const click = new PointerEvent("click", {
+      pointerType: "mouse",
+      clientX: 16,
+      clientY: 200,
+      detail: 1,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(click, "timeStamp", { value: 1050 });
+    now = 1050;
+    b.link.dispatchEvent(click);
+    expect([click.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+});
+
+describe("a touch pointer the browser cancels", () => {
+  const ptr = (target: EventTarget, type: string): void => {
+    target.dispatchEvent(
+      new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
+    );
+  };
+
+  it("ends the drag, though no touchcancel follows", () => {
+    track();
+    const { term, sent } = setup();
+    ptr(term, "pointerdown");
+    start(term, { x: 16, y: 600 }, 1000);
+    move(term, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+    const at = sent.length;
+    ptr(term, "pointercancel");
+    move(term, { x: 16, y: 600 - 6 * CELL_H }, 1032);
+    runFrames(1048, 1200);
+    expect(sent).toHaveLength(at);
+  });
+
+  it("is no loss of the drag when its capture node was repainted away", () => {
+    track();
+    const term = document.createElement("div");
+    const row = document.createElement("span");
+    term.append(row);
+    document.body.append(term);
+    onTestFinished(() => {
+      term.remove();
+    });
+    const { sent } = setup(term);
+    ptr(row, "pointerdown");
+    start(row, { x: 16, y: 600 }, 1000);
+    move(row, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+    row.remove();
+    ptr(document, "lostpointercapture");
+    const at = sent.length;
+    move(row, { x: 16, y: 600 - 6 * CELL_H }, 1032);
+    expect(sent.length).toBeGreaterThan(at);
+  });
 });

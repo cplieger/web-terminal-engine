@@ -429,16 +429,17 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
 // Ends whatever the gesture was doing, and makes every earlier touch's
 // compatibility events the terminal's (`owned`): they were aimed at what the
 // terminal showed before. A finger still down is ignored until it lifts; after
-// a session switch its end is cancelled too. A hidden or blurred page may never
-// deliver the lifts, so its paths are let go; its contacts and their open
-// guards stay until they lift or a later touch list shows them gone, as
-// compatibility events follow a lift, not a hide. With tracking off a hidden
+// a session switch its end is cancelled too. A hidden page may never deliver
+// the lifts, so its paths are let go; its contacts and their open guards stay
+// until they lift or a later touch list shows them gone, as compatibility
+// events follow a lift, not a hide. A blurred page still delivers them, and a
+// repainted row's lift is heard only on its path. With tracking off a hidden
 // page owns no touch, as no program saw it; a blur owns none either way.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden" | "blur"): void {
   if (kind === "disarm" || kind === "rekey" || (kind === "hidden" && d.mode !== "off")) {
     d.generation++;
   }
-  if (kind === "hidden" || kind === "blur") {
+  if (kind === "hidden") {
     for (const c of [...d.contacts.values()]) {
       d.contacts.set(c.id, { ...c, unheard: true });
     }

@@ -291,6 +291,7 @@ function mouseEvent(type: string, el: HTMLElement, init: MouseEventInit = {}): M
     clientY: r.bottom - 4,
     button: 0,
     buttons: 1,
+    detail: 1,
     ...init,
   });
 }

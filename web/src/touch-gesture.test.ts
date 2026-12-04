@@ -519,7 +519,8 @@ const table: Record<FixtureName, Rows> = {
     unknown: "released:",
     disarm: "released:",
     hidden: "released: unlisten 3",
-    blur: "released: unlisten 3",
+    // A blurred page still delivers the lift, on the path of a row a repaint removed.
+    blur: "released:",
     // A compatibility press or click shows the catch lifted unheard.
     "mouse down touch": "idle: suppress, unlisten 3",
     "mouse move touch": "pending: suppress",
@@ -561,7 +562,7 @@ const table: Record<FixtureName, Rows> = {
     "end uncancelable": "idle: unlisten 1",
     cancel: "idle: unlisten 1",
     hidden: "released: unlisten 1",
-    blur: "released: unlisten 1",
+    blur: "released:",
     quiet: [
       ...unsentQuiet,
       "tracking 1003",

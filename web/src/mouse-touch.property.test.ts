@@ -47,6 +47,8 @@ type Command =
   | { readonly c: "mode"; readonly mode: Mode }
   | { readonly c: "known"; readonly known: boolean }
   | { readonly c: "disarm" }
+  // The terminal's controller is disposed and a new one takes its element.
+  | { readonly c: "dispose" }
   | { readonly c: "hidden" }
   | { readonly c: "blur" }
   | { readonly c: "repaint"; readonly row: number }
@@ -112,6 +114,7 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   },
   { weight: 1, arbitrary: fc.record({ c: fc.constant("known" as const), known: fc.boolean() }) },
   { weight: 1, arbitrary: fc.constant({ c: "disarm" as const }) },
+  { weight: 1, arbitrary: fc.constant({ c: "dispose" as const }) },
   { weight: 1, arbitrary: fc.constant({ c: "hidden" as const }) },
   { weight: 1, arbitrary: fc.constant({ c: "blur" as const }) },
   { weight: 1, arbitrary: fc.record({ c: fc.constant("repaint" as const), row }) },
@@ -130,6 +133,8 @@ const sequences = fc.record({
   history: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
   caps: fc.boolean(),
+  // Whether a second terminal, touched by nothing, shares the document.
+  bystander: fc.boolean(),
   commands: fc.array(command, { maxLength: 50 }),
 });
 
@@ -155,6 +160,8 @@ interface Finger {
   tainted: boolean;
   // Moved while tracking was on: the terminal may have taken it as a swipe, which fires no mouse events.
   swiped?: boolean;
+  // Down when its controller was disposed: the new one never saw it start.
+  retired?: boolean;
   cause: Cause | "unknown" | null;
 }
 
@@ -228,6 +235,8 @@ const BUTTON = new RegExp(`${ESC}\\[<0;\\d+;\\d+[Mm]`, "g");
 /** The replay of one generated case, and what it observed. */
 interface Replay {
   readonly sent: readonly Sent[];
+  // What the terminal no touch reached sent.
+  readonly otherSent: readonly string[];
   // Each suppressed finger's cancelable end that reached the terminal, and whether it was cancelled.
   readonly suppressedEnds: readonly boolean[];
   // Ends of touches the history knows are no stopper and outlived no session, that the controller cancelled anyway.
@@ -246,7 +255,12 @@ interface Replay {
   readonly leftFrames: number;
 }
 
-function replay(history: boolean, caps: boolean, commands: readonly Command[]): Replay {
+function replay(
+  history: boolean,
+  caps: boolean,
+  bystander: boolean,
+  commands: readonly Command[],
+): Replay {
   const modes = createModeState();
   const term = document.createElement("div");
   document.body.append(term);
@@ -312,7 +326,7 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
     sent.push({
       bytes,
       tracking: tracking(),
-      tainted: [...fingers.values()].some((f) => f.tainted),
+      tainted: [...fingers.values()].some((f) => f.tainted && f.retired !== true),
     });
     return true;
   };
@@ -326,14 +340,27 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
     modes.setKnown(known);
   };
   applyModes();
-  const mouse = createMouseController({
-    modes,
-    sendReport: record,
-    sendReportBatch: record,
-    cellSize: () => ({ width: 8, height: CELL_H }),
-    termElement: () => term,
-    ...(history ? { scrollHistory: () => 1e6 } : {}),
-  });
+  const controller = (el: HTMLElement, send: (bytes: string) => boolean) =>
+    createMouseController({
+      modes,
+      sendReport: send,
+      sendReportBatch: send,
+      cellSize: () => ({ width: 8, height: CELL_H }),
+      termElement: () => el,
+      ...(history ? { scrollHistory: () => 1e6 } : {}),
+    });
+  let mouse = controller(term, record);
+  const other = document.createElement("div");
+  const otherSent: string[] = [];
+  const otherMouse = bystander
+    ? controller(other, (bytes) => {
+        otherSent.push(bytes);
+        return true;
+      })
+    : null;
+  if (bystander) {
+    document.body.append(other);
+  }
   // Event time runs on across replays, as it does across a page's life.
   let t = replayClock;
   let unseen = false;
@@ -380,6 +407,7 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
       clientY: y,
       button: 0,
       buttons: type === "mousedown" ? 1 : 0,
+      detail: 1,
       bubbles: true,
       cancelable: true,
     });
@@ -406,15 +434,17 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
       if (cancelled && f.suppressed === false) {
         wrongCancels++;
       }
-      if (f.suppressed === true && cancelable) {
+      if (f.suppressed === true && cancelable && (f.retired !== true || f.target.isConnected)) {
         suppressedEnds.push(cancelled);
       }
     } else {
       unseen = true;
     }
     fingers.delete(k);
-    // The terminal cancels only a cancelable end of a touch that is its own.
-    const prevented = seen && cancelable && f.suppressed === true;
+    // The terminal cancels only a cancelable end of a touch that is its own, and
+    // a disposed one only an end that still reaches its document.
+    const reaches = f.retired !== true || f.target.isConnected;
+    const prevented = seen && cancelable && f.suppressed === true && reaches;
     const c = contactOf(f);
     if (c !== undefined) {
       c.until = prevented ? t : t + COMPAT_MOUSE_MS;
@@ -427,7 +457,8 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
         fling = "unknown";
       }
     }
-    if (!cancelled && alone) {
+    // No browser takes a touch that travelled this far for a tap.
+    if (!cancelled && alone && Math.hypot(f.x - f.x0, f.y - f.y0) <= CROWD_PX) {
       // A plain tap: down and up in the slop, quickly, under tracking, with no
       // gesture or reset in between, is a click.
       const tap =
@@ -520,7 +551,8 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
           return;
         }
         const target = rows[cmd.row] ?? term;
-        const alone = fingers.size === 0 && !unseen;
+        // A finger down when its controller was disposed is no part of the new one's gesture.
+        const alone = [...fingers.values()].every((f) => f.retired === true) && !unseen;
         // A fling runs only while no finger is known down, and a new touch stops it.
         const stops = !alone
           ? false
@@ -603,6 +635,18 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
         }
         resetAll("disarm");
         mouse.disarmGesture();
+        return;
+      case "dispose":
+        // Disposing ends the gesture as a session switch does.
+        for (const f of fingers.values()) {
+          f.suppressed = true;
+        }
+        resetAll("disarm");
+        for (const f of fingers.values()) {
+          f.retired = true;
+        }
+        mouse.dispose();
+        mouse = controller(term, record);
         return;
       case "hidden":
         // A hidden page delivers none of the lifts it misses.
@@ -691,6 +735,7 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
     }
     return {
       sent,
+      otherSent,
       suppressedEnds,
       wrongCancels,
       compat: compatSeen,
@@ -699,8 +744,10 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
     };
   } finally {
     mouse.dispose();
+    otherMouse?.dispose();
     modes.dispose();
     term.remove();
+    other.remove();
     replayClock = t + 2 * COMPAT_MOUSE_MS;
   }
 }
@@ -708,10 +755,12 @@ function replay(history: boolean, caps: boolean, commands: readonly Command[]): 
 let replayClock = 1000;
 
 describe("the mouse controller over generated touch input", () => {
-  it("sends wheel reports only under tracking, and none while a finger from before a reset is down", () => {
+  it("sends wheel reports only under tracking, none while a finger from before a reset is down, and none to a terminal no touch reached", () => {
     fc.assert(
-      fc.property(sequences, ({ history, caps, commands }) => {
-        for (const s of replay(history, caps, commands).sent) {
+      fc.property(sequences, ({ history, caps, bystander, commands }) => {
+        const r = replay(history, caps, bystander, commands);
+        expect(r.otherSent).toEqual([]);
+        for (const s of r.sent) {
           if (WHEEL.test(s.bytes)) {
             expect([s.tracking, s.tainted]).toEqual([true, false]);
           }
@@ -723,8 +772,8 @@ describe("the mouse controller over generated touch input", () => {
   it("cancels the end of a touch that stopped a fling or outlived its session, and of no ordinary touch", () => {
     let seen = 0;
     fc.assert(
-      fc.property(sequences, ({ history, caps, commands }) => {
-        const r = replay(history, caps, commands);
+      fc.property(sequences, ({ history, caps, bystander, commands }) => {
+        const r = replay(history, caps, bystander, commands);
         expect(r.wrongCancels).toBe(0);
         const ends = r.suppressedEnds;
         seen += ends.length;
@@ -737,8 +786,8 @@ describe("the mouse controller over generated touch input", () => {
   it("turns a stopping or outlived touch's compatibility events into nothing, a plain tap's into its press and release, and leaves an untracked tap's alone", () => {
     const seen = new Map<string, number>();
     fc.assert(
-      fc.property(sequences, ({ history, caps, commands }) => {
-        for (const ev of replay(history, caps, commands).compat) {
+      fc.property(sequences, ({ history, caps, bystander, commands }) => {
+        for (const ev of replay(history, caps, bystander, commands).compat) {
           seen.set(ev.expect, (seen.get(ev.expect) ?? 0) + 1);
           // A reported press may be cancelled (it starts no native selection); a click never is.
           const clickFree = ev.kind !== "click" || !ev.prevented;
@@ -759,8 +808,8 @@ describe("the mouse controller over generated touch input", () => {
 
   it("holds no row listener and no frame once every lift is known and the motion ran out", () => {
     fc.assert(
-      fc.property(sequences, ({ history, caps, commands }) => {
-        const r = replay(history, caps, commands);
+      fc.property(sequences, ({ history, caps, bystander, commands }) => {
+        const r = replay(history, caps, bystander, commands);
         expect([r.leftListeners, r.leftFrames]).toEqual([0, 0]);
       }),
     );

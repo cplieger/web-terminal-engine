@@ -1088,7 +1088,10 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		if m.saver != nil {
 			saveErr = run.awaitSave(ctx)
 		}
-		return errors.Join(saveErr, awaitTeardown(ctx, run.victims, run.loopsDone))
+		if err := waitClosed(ctx, run.closed); err != nil {
+			return errors.Join(saveErr, fmt.Errorf("%w: sessions still closing: %w", ErrTeardownUnfinished, err))
+		}
+		return errors.Join(saveErr, awaitTeardown(ctx, run.teardowns, run.loopsDone))
 	}
 	var items []listItem
 	var layout PaneLayout
@@ -1098,7 +1101,7 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		pending = m.pendingRestoreLocked()
 	}
 	victims, loopsDone := m.closeLocked()
-	run := &shutdownRun{saved: make(chan struct{}), victims: victims, loopsDone: loopsDone}
+	run := &shutdownRun{saved: make(chan struct{}), closed: make(chan struct{}), loopsDone: loopsDone}
 	m.shutdown = run
 	m.mu.Unlock()
 	var list []SessionInfo
@@ -1106,9 +1109,13 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 	if m.saver != nil {
 		list = finishList(items, &cleanExit)
 	}
-	for _, s := range victims {
+	teardowns := make([]chan struct{}, len(victims))
+	for i, s := range victims {
 		s.handler.Close()
+		teardowns[i] = s.handler.teardownDone()
 	}
+	run.teardowns = teardowns
+	close(run.closed)
 	if m.saver != nil {
 		undrained := m.awaitReads(ctx, victims)
 		run.saveErr = m.saver.finishWith(ctx, func() *saveJob {
@@ -1116,16 +1123,20 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		})
 	}
 	close(run.saved)
-	return errors.Join(run.saveErr, awaitTeardown(ctx, victims, loopsDone))
+	return errors.Join(run.saveErr, awaitTeardown(ctx, teardowns, loopsDone))
 }
 
 // shutdownRun is the teardown and last save every Shutdown call shares.
 type shutdownRun struct {
 	// saved closes once saveErr is final.
-	saved     chan struct{}
+	saved chan struct{}
+	// closed closes once every session is closed and teardowns is final.
+	closed    chan struct{}
 	loopsDone chan struct{}
 	saveErr   error
-	victims   []*session
+	// teardowns holds each session's teardown signal, not the session, so a
+	// closed manager kept for a later Shutdown frees every session's screen.
+	teardowns []chan struct{}
 }
 
 // awaitSave returns the shared save's error, or ErrSaveUnfinished when ctx
@@ -1190,18 +1201,18 @@ func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struc
 	return victims, m.loopsDone
 }
 
-// awaitTeardown waits for every victim's teardown, then the manager's loops,
-// bounded by ctx.
-func awaitTeardown(ctx context.Context, victims []*session, loopsDone chan struct{}) error {
+// awaitTeardown waits for every session's teardown signal (nil for one that
+// never started), then the manager's loops, bounded by ctx.
+func awaitTeardown(ctx context.Context, teardowns []chan struct{}, loopsDone chan struct{}) error {
 	outstanding := 0
-	for _, s := range victims {
-		if err := s.handler.wait(ctx); err != nil {
+	for _, done := range teardowns {
+		if done != nil && waitClosed(ctx, done) != nil {
 			outstanding++
 		}
 	}
 	if outstanding > 0 {
 		return fmt.Errorf("%w: %d of %d sessions: %w",
-			ErrTeardownUnfinished, outstanding, len(victims), ctx.Err())
+			ErrTeardownUnfinished, outstanding, len(teardowns), ctx.Err())
 	}
 	if loopsDone != nil {
 		if err := waitClosed(ctx, loopsDone); err != nil {

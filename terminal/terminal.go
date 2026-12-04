@@ -739,19 +739,22 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 
 // wait blocks until every goroutine ensureStarted launched has returned, or ctx
 // expires. Returns nil for a handler that never started one.
-//
-// Unexported because the only caller that needs the halves apart is
-// SessionManager, which must signal all of its sessions before waiting on any of
-// them so their teardown windows overlap instead of summing. A consumer holding
-// one handler wants Shutdown.
 func (h *Handler) wait(ctx context.Context) error {
-	h.mu.Lock()
-	done := h.done
-	h.mu.Unlock()
+	done := h.teardownDone()
 	if done == nil {
 		return nil
 	}
 	return waitClosed(ctx, done)
+}
+
+// teardownDone returns the channel that closes once every goroutine the
+// handler started has returned, nil when none started; final after Close.
+// SessionManager closes every session before waiting on any, so their
+// teardown windows overlap instead of summing.
+func (h *Handler) teardownDone() chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.done
 }
 
 // waitRead blocks until readLoop has returned, or ctx expires, which it

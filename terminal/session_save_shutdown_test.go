@@ -7,10 +7,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 )
 
 // TestShutdown_concurrentCallsShareTheLastSave: a Shutdown that starts while
@@ -172,5 +174,44 @@ func TestShutdown_blockedTokenCallback(t *testing.T) {
 	case c := <-l.calls:
 		t.Fatalf("a save started %v after Shutdown returned", c.at.Sub(returned))
 	default:
+	}
+}
+
+// TestShutdown_releasesItsSessions: once teardown ends, the closed manager
+// holds no session's handler, and a repeat Shutdown still reports success.
+func TestShutdown_releasesItsSessions(t *testing.T) {
+	cases := map[string][]ManagerOption{
+		"without a saved set": {WithManagerLogger(nil)},
+		"with a saved set":    {WithManagerLogger(nil), WithSessionSetSave(newSaveLog().save, nil)},
+	}
+	for name, opts := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := NewSessionManager(catFactory, opts...)
+			info, err := m.CreateWith(CreateSpec{Alias: "alias-a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.mu.Lock()
+			h := weak.Make(m.sessions[info.ID].handler)
+			m.mu.Unlock()
+			shutdownManager(t, m)
+			spent, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := m.Shutdown(spent); err != nil {
+				t.Fatalf("repeat Shutdown(spent ctx) = %v, want nil", err)
+			}
+			released := false
+			for range 10 {
+				runtime.GC()
+				if released = h.Value() == nil; released {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			runtime.KeepAlive(m)
+			if !released {
+				t.Error("the closed manager still holds its session's handler after teardown ended")
+			}
+		})
 	}
 }

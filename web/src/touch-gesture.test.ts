@@ -98,7 +98,7 @@ const eventTypes: Record<EventType, true> = {
   blur: true,
   mouse: true,
   history: true,
-  unsent: true,
+  sent: true,
 };
 const mouseKinds: Record<MouseEvent_["kind"], true> = {
   down: true,
@@ -218,12 +218,13 @@ type Variant =
   | "geometry"
   | "disarm"
   | "frame"
+  | "frame unsendable"
   | "hidden"
   | "blur"
   | MouseVariant
   | "history room 0"
   | "history room 40"
-  | "unsent";
+  | "sent";
 
 const mouseVariants = Object.fromEntries(
   (Object.keys(mouseKinds) as MouseEvent_["kind"][]).flatMap((kind) =>
@@ -282,18 +283,20 @@ const events: Record<Variant, (f: Fixture) => GestureEvent> = {
   unknown: () => ({ type: "context", mode: "off", modes: "1002 sgr unknown", geometry: GEOMETRY }),
   geometry: () => ({ type: "context", mode: "cells", modes: MODES, geometry: "8x32:40x40" }),
   disarm: () => ({ type: "disarm" }),
-  frame: (f) => ({ type: "frame", ...at(f.t + 16) }),
+  frame: (f) => ({ type: "frame", ...at(f.t + 16), sendable: true }),
+  "frame unsendable": (f) => ({ type: "frame", ...at(f.t + 16), sendable: false }),
   hidden: () => ({ type: "hidden" }),
   blur: () => ({ type: "blur" }),
   ...mouseVariants,
   "history room 0": () => ({ type: "history", room: 0 }),
   "history room 40": () => ({ type: "history", room: 40 }),
   // Two rows a batch sender's removal left unsent, refunding the one payload charged for them.
-  unsent: () => ({
-    type: "unsent",
+  sent: (f) => ({
+    type: "sent",
     anchor: { col: 3, row: 13, perPayload: 4 },
     runs: [{ button: 65, count: 2 }],
     payloads: 1,
+    at: f.t + 16,
   }),
 };
 
@@ -328,15 +331,21 @@ const noTouches: Variant[] = [
   "end uncancelable",
   "cancel",
 ];
-const steady: Variant[] = ["context unchanged", "frame", "history room 0", "history room 40"];
-const unsentQuiet: Variant[] = ["unsent"];
+const steady: Variant[] = [
+  "context unchanged",
+  "frame",
+  "frame unsendable",
+  "history room 0",
+  "history room 40",
+];
+const sentQuiet: Variant[] = ["sent"];
 
 const table: Record<FixtureName, Rows> = {
   idle: {
     start: "pending: listen 4",
     "tracking off": "idle: cancelling false",
     unknown: "idle: cancelling false",
-    unsent: "fling: frames true",
+    sent: "fling: frames true",
     quiet: [
       "tracking 1003",
       "geometry",
@@ -356,7 +365,7 @@ const table: Record<FixtureName, Rows> = {
     "mouse down touch": "idle: suppress",
     "mouse move touch": "idle: suppress",
     "mouse click touch": "idle: suppress",
-    unsent: "fling: frames true",
+    sent: "fling: frames true",
     quiet: [
       "tracking 1003",
       "geometry",
@@ -386,7 +395,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
-    quiet: [...unsentQuiet, ...steady, ...allMouse],
+    quiet: [...sentQuiet, ...steady, ...allMouse],
   },
   "pending two": {
     start: "released: unlisten 1, unlisten 2",
@@ -403,7 +412,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
-    quiet: [...unsentQuiet, "rest", ...steady, ...allMouse],
+    quiet: [...sentQuiet, "rest", ...steady, ...allMouse],
   },
   "wheel-drag": {
     start: "released: unlisten 1",
@@ -421,7 +430,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released: unlisten 1",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1",
-    unsent: "wheel-drag: frames true",
+    sent: "wheel-drag: frames true",
     quiet: [...steady, ...allMouse],
   },
   "history-pan": {
@@ -440,7 +449,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released: unlisten 1, unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 1, unlisten 2",
-    quiet: [...unsentQuiet, ...steady, ...allMouse],
+    quiet: [...sentQuiet, ...steady, ...allMouse],
   },
   "history-pan after the first lift": {
     start: "released: unlisten 2",
@@ -458,7 +467,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released: unlisten 2",
     "tracking 1003": "released:",
     geometry: "released: unlisten 2",
-    quiet: [...unsentQuiet, ...steady, ...allMouse],
+    quiet: [...sentQuiet, ...steady, ...allMouse],
   },
   "wheel fling": {
     start: "pending: listen 4, frames false",
@@ -468,6 +477,8 @@ const table: Record<FixtureName, Rows> = {
     disarm: "idle: frames false",
     // 812.5 px to coast; 16 ms in, 39.0 px of it: two rows.
     frame: "fling: wheel 65x2, frames true",
+    // Still coasting: the two rows stay owed for a frame with a sender.
+    "frame unsendable": "fling: frames true",
     hidden: "idle: frames false",
     blur: "idle: frames false",
     "mouse down physical": "idle: frames false",
@@ -475,7 +486,7 @@ const table: Record<FixtureName, Rows> = {
     "tracking 1003": "idle: frames false",
     geometry: "idle: frames false",
     quiet: [
-      ...unsentQuiet,
+      ...sentQuiet,
       ...noTouches,
       "context unchanged",
       "history room 0",
@@ -490,6 +501,7 @@ const table: Record<FixtureName, Rows> = {
     unknown: "idle: cancelling false, frames false",
     disarm: "idle: frames false",
     frame: "fling: history 39, frames true",
+    "frame unsendable": "fling: history 39, frames true",
     hidden: "idle: frames false",
     blur: "idle: frames false",
     "mouse down physical": "idle: frames false",
@@ -498,7 +510,7 @@ const table: Record<FixtureName, Rows> = {
     "tracking 1003": "idle: frames false",
     geometry: "idle: frames false",
     quiet: [
-      ...unsentQuiet,
+      ...sentQuiet,
       ...noTouches,
       "context unchanged",
       "history room 40",
@@ -527,11 +539,7 @@ const table: Record<FixtureName, Rows> = {
     "mouse click touch": "idle: suppress, unlisten 3",
     "tracking 1003": "released:",
     geometry: "released:",
-    quiet: [
-      ...unsentQuiet,
-      ...steady,
-      ...allMouse.filter((m) => !/(down|move|click) touch/.test(m)),
-    ],
+    quiet: [...sentQuiet, ...steady, ...allMouse.filter((m) => !/(down|move|click) touch/.test(m))],
   },
   released: {
     end: "idle:",
@@ -547,7 +555,7 @@ const table: Record<FixtureName, Rows> = {
     blur: "released:",
     "tracking 1003": "released: listen 1",
     quiet: [
-      ...unsentQuiet,
+      ...sentQuiet,
       "geometry",
       "start",
       "move",
@@ -564,7 +572,7 @@ const table: Record<FixtureName, Rows> = {
     hidden: "released: unlisten 1",
     blur: "released:",
     quiet: [
-      ...unsentQuiet,
+      ...sentQuiet,
       "tracking 1003",
       "geometry",
       "start",
@@ -625,6 +633,27 @@ describe("touch gesture machine: every fixture against every event", () => {
   it.each(rows)("%s + %s", (name, v) => {
     expect(actual(fixtures[name](), v)).toBe(expected(name, v));
   });
+});
+
+// A physical press or wheel interrupts whatever reports are still leaving,
+// even after the step sending them already ended its gesture.
+describe("a physical press or wheel in any fixture", () => {
+  const kinds = ["down", "wheel"] as const;
+  it.each(fixtureNames.flatMap((name) => kinds.map((kind) => [name, kind] as const)))(
+    "%s + physical %s bumps the serial",
+    (name, kind) => {
+      const f = fixtures[name]();
+      const r = step(f.state, {
+        type: "mouse",
+        t: f.t + 16,
+        kind,
+        source: "physical",
+        x: 50,
+        y: 50,
+      });
+      expect(r.state.serial).toBe(f.state.serial + 1);
+    },
+  );
 });
 
 describe("the compatibility events of a touch that stopped a fling", () => {
@@ -1008,7 +1037,7 @@ describe("a swipe owing more than the server can take", () => {
     let state = s;
     const wheels: string[] = [];
     for (let t = t0; state.frames && t < t0 + 1_000_000; t += 16) {
-      const r = step(state, { type: "frame", t, now: t });
+      const r = step(state, { type: "frame", t, now: t, sendable: true });
       state = r.state;
       for (const f of r.effects) {
         if (f.type === "wheel") {
@@ -1095,7 +1124,7 @@ describe("a swipe owing more than the server can take", () => {
     expect(lifted.state.phase.kind).toBe("fling");
     let s = lifted.state;
     for (let t = 84; t < 84 + 16 * 200; t += 16) {
-      s = step(s, { type: "frame", ...still(t) }).state;
+      s = step(s, { type: "frame", ...still(t), sendable: true }).state;
     }
     const drained = drainAll(s, 84 + 16 * 200);
     expect(drained.state.phase.kind).toBe("idle");
@@ -1132,14 +1161,15 @@ describe("rows a batch sender's change left unsent", () => {
       points: [point(A, 100, 550)],
     }).state;
     s = step(s, {
-      type: "unsent",
+      type: "sent",
       anchor: { col: 3, row: 13, perPayload: 4 },
       runs: [{ button: 65, count: 3 }],
       payloads: 1,
+      at: 0,
     }).state;
     expect(s.frames).toBe(true);
     // Three tokens refilled plus the one refunded: the refunded run's payload, then three of four reports.
-    const r = step(s, { type: "frame", t: 48, now: 12 });
+    const r = step(s, { type: "frame", t: 48, now: 12, sendable: true });
     const wheels = r.effects.filter((f) => f.type === "wheel");
     expect(wheels.map((w) => `${String(w.button)}x${String(w.count)}`)).toEqual(["65x3", "64x12"]);
   });

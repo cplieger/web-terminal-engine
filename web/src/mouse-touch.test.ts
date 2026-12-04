@@ -3594,6 +3594,43 @@ describe("a host callback inside a fling's payload", () => {
   });
 });
 
+describe("a host callback inside the last frame of a drain", () => {
+  it("that wheels a physical mouse there sends no more of that frame's payloads", () => {
+    track();
+    const term = document.createElement("div");
+    const payloads: string[] = [];
+    let armed = false;
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: (d) => {
+          payloads.push(d);
+          if (armed) {
+            armed = false;
+            term.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: -10, clientX: 16, clientY: 200, bubbles: true }),
+            );
+          }
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    // 1400 rows at four reports a payload: 120 payloads with the move, 120 with
+    // the still lift 500 ms on, and the last 110 in the frame 480 ms after it.
+    start(term, { x: 16, y: 3000 }, 1000);
+    move(term, { x: 16, y: 1600 }, 1016);
+    end(term, { x: 16, y: 1600 }, 1516);
+    expect(payloads).toHaveLength(240);
+    armed = true;
+    frame(1996);
+    runFrames(2012, 2012 + 16 * 40);
+    expect(payloads).toHaveLength(241);
+  });
+});
+
 describe("a payload sender that stalls", () => {
   const allowed = (times: readonly number[]): boolean =>
     bucketHolds(times.map((t, i) => ({ t, n: i + 1 })));
@@ -3624,6 +3661,127 @@ describe("a payload sender that stalls", () => {
     runFrames(1512, 1512 + 16 * 400);
     expect(allowed(times)).toBe(true);
     expect(sent).toEqual(Array<string>(1200).fill(wheel(65, 3, 3001)));
+  });
+});
+
+describe("the payload allowance meters a payload when it leaves", () => {
+  const allowed = (times: readonly number[]): boolean =>
+    bucketHolds(times.map((t, i) => ({ t, n: i + 1 })));
+
+  it("context reads that take 9 ms before each payload still let a fling's rows out until it ends", () => {
+    track();
+    const term = document.createElement("div");
+    let stall = false;
+    let rows = 0;
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: (d) => {
+          rows += splitReports(d).length;
+          return true;
+        },
+        cellSize: () => {
+          if (stall) {
+            now += 9;
+          }
+          return { width: 8, height: 1 };
+        },
+        termElement: () => term,
+      }),
+    );
+    const { lift } = flick(term, 1000, 6, 2);
+    const atLift = rows;
+    stall = true;
+    for (let k = 1; frames.size > 0 && k <= 2000; k++) {
+      frame(lift + 16 * k);
+    }
+    expect(frames.size).toBe(0);
+    expect(rows).toBeGreaterThan(atLift);
+  });
+
+  it("a burst that leaves 8 ms after its charge refills nothing for the step right after it", () => {
+    track();
+    const term = document.createElement("div");
+    const times: number[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: () => {
+          if (times.length === 0) {
+            now += 8;
+          }
+          times.push(now);
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    start(term, { x: 16, y: 3000 }, 1000);
+    // 1200 rows: 120 payloads charged at 1016, all leaving at 1024.
+    move(term, { x: 16, y: 1800 }, 1016);
+    frame(1024);
+    runFrames(1040, 1040 + 16 * 400);
+    expect(times).toHaveLength(300);
+    expect(allowed(times)).toBe(true);
+  });
+
+  function gone(): {
+    term: HTMLElement;
+    sent: string[];
+    remove: () => void;
+    restore: () => void;
+  } {
+    track();
+    const term = document.createElement("div");
+    const sent: string[] = [];
+    const batch = (d: string): boolean => sent.push(...splitReports(d)) > 0;
+    const opts: MouseInputHandler & { modes: typeof modes } = {
+      modes,
+      sendReport: () => true,
+      sendReportBatch: batch,
+      cellSize: () => ({ width: 8, height: 1 }),
+      termElement: () => term,
+    };
+    registerForDispose(createMouseController(opts));
+    return {
+      term,
+      sent,
+      remove: () => {
+        delete opts.sendReportBatch;
+      },
+      restore: () => {
+        opts.sendReportBatch = batch;
+      },
+    };
+  }
+
+  it("a batch sender gone for two frames and a reversal mid-drag sends every row, in order, once back", () => {
+    const { term, sent, remove, restore } = gone();
+    start(term, { x: 16, y: 3000 }, 1000);
+    move(term, { x: 16, y: 1800 }, 1016);
+    remove();
+    frame(1032);
+    frame(1048);
+    move(term, { x: 16, y: 2000 }, 1056);
+    restore();
+    runFrames(1072, 1072 + 16 * 400);
+    expect(sent).toEqual([
+      ...Array<string>(1200).fill(wheel(65, 3, 3001)),
+      ...Array<string>(200).fill(wheel(64, 3, 3001)),
+    ]);
+  });
+
+  it("a batch sender gone while a still lift's rows drain drops them and wants no more frames", () => {
+    const { term, sent, remove } = gone();
+    start(term, { x: 16, y: 3000 }, 1000);
+    move(term, { x: 16, y: 1600 }, 1016);
+    end(term, { x: 16, y: 1600 }, 1516);
+    remove();
+    frame(1532);
+    expect([sent.length, frames.size]).toEqual([960, 0]);
   });
 });
 

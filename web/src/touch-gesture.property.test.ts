@@ -476,7 +476,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         }
         break;
       case "frame":
-        yield* apply({ type: "frame", ...clock() });
+        yield* apply({ type: "frame", ...clock(), sendable: true });
         break;
       case "hidden":
         // The machine forgets every finger: their lifts stay unheard.

@@ -129,6 +129,26 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   },
 );
 
+interface Sequence {
+  readonly history: boolean;
+  readonly caps: boolean;
+  readonly bystander: boolean;
+  readonly commands: readonly Command[];
+}
+
+// A finger down across a dispose, then a fling under it that the next touch stops.
+const flingBesideRetired: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "dispose" },
+    { c: "flick", id: 2 },
+    { c: "flick", id: 2 },
+  ],
+};
+
 const sequences = fc.record({
   history: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
@@ -428,6 +448,8 @@ function replay(
       return;
     }
     const alone = fingers.size === 1;
+    // A finger down when its controller was disposed is no part of the new one's gesture.
+    const last = [...fingers.values()].every((g) => g === f || g.retired === true);
     let cancelled = false;
     if (seen) {
       cancelled = touch("touchend", f.target, [k], cancelable).defaultPrevented;
@@ -449,7 +471,7 @@ function replay(
     if (c !== undefined) {
       c.until = prevented ? t : t + COMPAT_MOUSE_MS;
     }
-    if (seen && alone) {
+    if (seen && last) {
       if (flick && f.flick && f.suppressed === false && !f.tainted && tracking()) {
         fling = "running";
         flingAt = t;
@@ -779,6 +801,7 @@ describe("the mouse controller over generated touch input", () => {
         seen += ends.length;
         expect(ends.every(Boolean)).toBe(true);
       }),
+      { examples: [[flingBesideRetired]] },
     );
     expect(seen).toBeGreaterThan(0);
   });

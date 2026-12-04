@@ -28,10 +28,32 @@ const ESC = "\x1b";
 
 // The server's cap on one ephemeral payload (terminal maxEphemeralInputBytes).
 const MAX_REPORT_BATCH_BYTES = 64;
-// A touch scroll's payload leaves within this long of the allowance charging
-// it, or goes back to be charged again: the server's bucket sees at most
-// 0.25 payloads a millisecond times this beyond the touch allowance.
+// A touch scroll's payload after a step's first leaves within this long of the
+// allowance charging it, or goes back to be charged again: the server's bucket
+// sees at most 0.25 payloads a millisecond times this beyond the touch allowance.
 const STALE_CHARGE_MS = 8;
+
+// A machine input before dispatch stamps it with the clock it is charged at.
+type Input<E = GestureEvent> = E extends { readonly now: number } ? Omit<E, "now"> : E;
+
+function timed(input: Input, now: number): GestureEvent {
+  switch (input.type) {
+    case "start":
+    case "move":
+    case "end":
+    case "cancel":
+    case "frame":
+      return { ...input, now };
+    case "context":
+    case "disarm":
+    case "hidden":
+    case "blur":
+    case "mouse":
+    case "history":
+    case "sent":
+      return input;
+  }
+}
 
 /** Encode a mouse button code for SGR protocol. */
 function buttonCode(
@@ -785,12 +807,14 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // suppress effect claimed `e`. Listener and frame effects go first, so a
   // report callback that re-enters (a disarm, a mode change, dispose) finds
   // them applied; each report then runs only while the step's epoch holds.
-  function dispatch(event: GestureEvent, e?: Event): boolean {
+  // The clock is read after the context, whose host reads may stall.
+  function dispatch(input: Input, e?: Event): boolean {
     if (disposed) {
       return false;
     }
     syncContext();
-    return run(step(gesture, event), "now" in event ? event.now : performance.now(), e);
+    const now = performance.now();
+    return run(step(gesture, timed(input, now)), now, e);
   }
 
   // Adopts a step taken from `gesture`; `charged` is when its payloads were charged.
@@ -830,19 +854,18 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
           break;
       }
     }
-    let anchor: WheelAnchor | null = null;
-    const runs: WheelRun[] = [];
-    let payloads = 0;
+    let wheels: Wheels | null = null;
     for (const fx of r.effects) {
       if (!live()) {
         break;
       }
       if (fx.type === "wheel") {
-        const left: Unsent | null = anchor === null ? sendWheel(fx, live, charged) : wholeWheel(fx);
-        if (left !== null) {
-          anchor ??= left.anchor;
-          runs.push({ button: fx.button, count: left.count });
-          payloads += left.payloads;
+        const per = reportsPerPayload(encodeSGR(fx.button, fx.col, fx.row, false));
+        wheels ??= { anchor: { col: fx.col, row: fx.row, perPayload: per }, runs: [], at: null };
+        // After one effect went back, none of the later ones go out.
+        const left = wheels.runs.length === 0 ? sendWheel(fx, live, charged, wheels) : fx.count;
+        if (left > 0) {
+          wheels.runs.push({ button: fx.button, count: left });
         }
       } else if (fx.type === "history") {
         const room = scrollHistory?.(fx.deltaPx) ?? 0;
@@ -851,30 +874,35 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         }
       }
     }
-    if (anchor !== null && live()) {
-      dispatch({ type: "unsent", anchor, runs, payloads });
+    if (wheels !== null) {
+      const { anchor, at } = wheels;
+      const runs = live() ? wheels.runs : [];
+      const payloads = runs.reduce((n, w) => n + Math.ceil(w.count / anchor.perPayload), 0);
+      dispatch({ type: "sent", anchor, runs, payloads, at: at ?? charged });
     }
     return suppressed;
   }
 
-  interface Unsent {
+  // A step's wheel reports: the runs left unsent, and when the last payload left.
+  interface Wheels {
     anchor: WheelAnchor;
-    count: number;
-    payloads: number;
+    runs: WheelRun[];
+    at: number | null;
   }
 
   // Sends a wheel effect a payload at a time through the batch sender there is
-  // at that payload. A refused report, or one with no sender, still counts: a
+  // at that payload, and returns how many reports go back unsent, with their
+  // charge: those with no sender, and any but the step's first payload leaving
+  // more than STALE_CHARGE_MS after `charged`. A refused report still counts: a
   // wheel report is best-effort and a retry would scroll a repainted screen.
-  // Payloads that would leave more than STALE_CHARGE_MS after the step charged
-  // them at `charged` go back, with their charge, to be metered when they leave.
   function sendWheel(
     fx: Extract<GestureEffect, { type: "wheel" }>,
     live: () => boolean,
     charged: number,
-  ): Unsent | null {
+    out: Wheels,
+  ): number {
     if (!modes.isKnown()) {
-      return null;
+      return 0;
     }
     cancelPendingMotion();
     const report = encodeSGR(fx.button, fx.col, fx.row, false);
@@ -882,31 +910,16 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     let left = fx.count;
     while (left > 0 && live()) {
       const h = handler;
-      if (h === null) {
-        return null;
-      }
-      if (performance.now() - charged > STALE_CHARGE_MS) {
-        return { ...unsentAt(fx, per), count: left, payloads: Math.ceil(left / per) };
+      const stale = out.at !== null && performance.now() - charged > STALE_CHARGE_MS;
+      if (h?.sendReportBatch === undefined || stale) {
+        return left;
       }
       const n = Math.min(per, left);
-      h.sendReportBatch?.call(h, report.repeat(n));
+      h.sendReportBatch(report.repeat(n));
+      out.at = performance.now();
       left -= n;
     }
-    return null;
-  }
-
-  // A wheel effect after one that went back: none of it went out.
-  function wholeWheel(fx: Extract<GestureEffect, { type: "wheel" }>): Unsent {
-    const report = encodeSGR(fx.button, fx.col, fx.row, false);
-    const per = reportsPerPayload(report);
-    return { ...unsentAt(fx, per), count: fx.count, payloads: Math.ceil(fx.count / per) };
-  }
-
-  function unsentAt(
-    fx: Extract<GestureEffect, { type: "wheel" }>,
-    per: number,
-  ): { anchor: WheelAnchor } {
-    return { anchor: { col: fx.col, row: fx.row, perPayload: per } };
+    return 0;
   }
 
   // The cell a swipe from `t` reports at, and how many of its reports one
@@ -962,13 +975,9 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
   }
 
-  function clock(t: number): { t: number; now: number } {
-    return { t, now: performance.now() };
-  }
-
   function onGestureFrame(t: number): void {
     gestureFrame = null;
-    dispatch({ type: "frame", ...clock(t) });
+    dispatch({ type: "frame", t, sendable: handler?.sendReportBatch !== undefined });
   }
 
   // A hidden page delivers no frames and may deliver no lift: the first frame
@@ -1032,7 +1041,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     dispatch(
       {
         type: "start",
-        ...clock(e.timeStamp + skew),
+        t: e.timeStamp + skew,
         cancelable: e.cancelable,
         changed,
         active: contactsIn(e.touches),
@@ -1047,7 +1056,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     dispatch(
       {
         type: "move",
-        ...clock(e.timeStamp + skew),
+        t: e.timeStamp + skew,
         cancelable: e.cancelable,
         points: contactsIn(e.touches),
       },
@@ -1060,7 +1069,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     dispatch(
       {
         type: e.type === "touchcancel" ? "cancel" : "end",
-        ...clock(e.timeStamp + skew),
+        t: e.timeStamp + skew,
         cancelable: e.cancelable,
         changed: contactsIn(e.changedTouches),
         active: contactsIn(e.touches),

@@ -125,7 +125,8 @@ export type GestureEvent =
     }
   /** The terminal now shows another session. */
   | { readonly type: "disarm" }
-  | (Clock & { readonly type: "frame" })
+  /** `sendable`: the host has a batch sender now; without one, the rows stay owed. */
+  | (Clock & { readonly type: "frame"; readonly sendable: boolean })
   /** The page was hidden: it may deliver no frames and no lift. */
   | { readonly type: "hidden" }
   /**
@@ -148,15 +149,18 @@ export type GestureEvent =
   /** The answer to the last `history` effect: the pixels the history can still move that way. */
   | { readonly type: "history"; readonly room: number }
   /**
-   * Wheel steps a `wheel` effect charged for but did not send, because they
-   * would have left later than the allowance charged them, and the payloads
-   * charged for them. They are owed again, ahead of the rows owed after them.
+   * What became of a step's `wheel` effects: the steps it charged for but did
+   * not send, because no sender was there or they would have left later than
+   * the allowance charged them, and the payloads charged for them, owed again
+   * ahead of the rows owed after them; `at` is `performance.now()` after the
+   * last payload left, from which the allowance refills.
    */
   | {
-      readonly type: "unsent";
+      readonly type: "sent";
       readonly anchor: WheelAnchor;
       readonly runs: readonly WheelRun[];
       readonly payloads: number;
+      readonly at: number;
     };
 
 /** A machine output, applied in order. */
@@ -323,8 +327,9 @@ export interface GestureState {
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
   /**
-   * Bumped when the gesture ends or another replaces it, so a host applying a
-   * step's effects can tell that a callback it ran ended their gesture.
+   * Bumped when the gesture ends or another replaces it, or a physical press or
+   * wheel interrupts it, so a host applying a step's effects can tell that a
+   * callback it ran ended them.
    */
   readonly serial: number;
   readonly cancelling: boolean;
@@ -361,13 +366,15 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 interface Draft extends Mutable<Omit<GestureState, "contacts">> {
   contacts: Map<number, Contact>;
   fx: GestureEffect[];
+  // The step ends the effects in flight, though the phase stays.
+  cut: boolean;
 }
 
 const RELEASED: Phase = { kind: "released" };
 const IDLE: Phase = { kind: "idle" };
 
 function draft(state: GestureState): Draft {
-  return { ...state, contacts: new Map(state.contacts), fx: [] };
+  return { ...state, contacts: new Map(state.contacts), fx: [], cut: false };
 }
 
 /** One transition: the next state and the effects to apply, in order. */
@@ -403,8 +410,8 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
     case "history":
       onHistory(d, event.room);
       break;
-    case "unsent":
-      onUnsent(d, event);
+    case "sent":
+      onSent(d, event);
       break;
   }
   return finish(state, d, event.type === "frame");
@@ -426,15 +433,13 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
   }
 }
 
-// Ends whatever the gesture was doing, and makes every earlier touch's
-// compatibility events the terminal's (`owned`): they were aimed at what the
-// terminal showed before. A finger still down is ignored until it lifts; after
-// a session switch its end is cancelled too. A hidden page may never deliver
-// the lifts, so its paths are let go; its contacts and their open guards stay
-// until they lift or a later touch list shows them gone, as compatibility
-// events follow a lift, not a hide. A blurred page still delivers them, and a
-// repainted row's lift is heard only on its path. With tracking off a hidden
-// page owns no touch, as no program saw it; a blur owns none either way.
+// Ends the gesture and makes every earlier touch's compatibility events the
+// terminal's (`owned`): they were aimed at what it showed before. A finger still
+// down is ignored until it lifts, and after a session switch its end is
+// cancelled too. A hidden page may deliver no lift, so its paths go, while its
+// contacts and open guards stay until a lift or a later touch list ends them. A
+// blurred page still delivers lifts, a repainted row's only on its path. With
+// tracking off a hidden page owns no touch; a blur owns none either way.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden" | "blur"): void {
   if (kind === "disarm" || kind === "rekey" || (kind === "hidden" && d.mode !== "off")) {
     d.generation++;
@@ -952,25 +957,30 @@ function liftPan(
   };
 }
 
-function onFrame(d: Draft, clock: Clock): void {
+// With no sender a drag keeps its rows for a later frame, and a fling keeps
+// counting rows only while it still coasts.
+function onFrame(d: Draft, e: Extract<GestureEvent, { type: "frame" }>): void {
   const phase = d.phase;
+  const send = (s: WheelScroll) => (e.sendable ? drain(d, s, e) : s);
   if (phase.kind === "wheel-drag") {
-    d.phase = { ...phase, scroll: drain(d, phase.scroll, clock) };
+    d.phase = { ...phase, scroll: send(phase.scroll) };
     return;
   }
   if (phase.kind !== "fling") {
     return;
   }
-  const coast = phase.distance * (1 - Math.exp(-Math.max(0, clock.t - phase.lift) / FLING_TAU_MS));
+  const coast = phase.distance * (1 - Math.exp(-Math.max(0, e.t - phase.lift) / FLING_TAU_MS));
   const left = Math.abs(phase.distance - coast);
   if (phase.scroll !== null) {
+    const done = left < phase.scroll.rowPx / 2;
     const next = scrollTo(phase.scroll, phase.from + coast, true);
-    const scroll = drain(d, next.scroll, clock);
-    if (next.full) {
+    const scroll = send(next.scroll);
+    if (!e.sendable && done) {
+      d.phase = IDLE;
+    } else if (next.full) {
       d.phase = draining(scroll);
     } else {
-      d.phase =
-        left < phase.scroll.rowPx / 2 && scroll.owed.rows === 0 ? IDLE : { ...phase, scroll };
+      d.phase = done && scroll.owed.rows === 0 ? IDLE : { ...phase, scroll };
     }
     return;
   }
@@ -985,8 +995,11 @@ type MouseInput = Extract<GestureEvent, { type: "mouse" }>;
 
 function onMouse(d: Draft, e: MouseInput): void {
   if (e.source === "physical") {
-    if (d.phase.kind === "fling" && (e.kind === "down" || e.kind === "wheel")) {
-      d.phase = IDLE;
+    if (e.kind === "down" || e.kind === "wheel") {
+      d.cut = true;
+      if (d.phase.kind === "fling") {
+        d.phase = IDLE;
+      }
     }
     return;
   }
@@ -1096,9 +1109,13 @@ export function ownsTouch(
 }
 
 // The refund is exact: the reducer charged these payloads and none went out.
-// Rows of a swipe that has since ended stay unsent.
-function onUnsent(d: Draft, e: Extract<GestureEvent, { type: "unsent" }>): void {
-  d.bucket = { ...d.bucket, tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads) };
+// The time the payloads spent leaving refills nothing. Rows of a swipe that
+// has since ended stay unsent.
+function onSent(d: Draft, e: Extract<GestureEvent, { type: "sent" }>): void {
+  d.bucket = {
+    tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads),
+    at: d.bucket.at === null ? e.at : Math.max(d.bucket.at, e.at),
+  };
   const phase = d.phase;
   if (phase.kind === "wheel-drag") {
     d.phase = { ...phase, scroll: { ...phase.scroll, owed: oweFirst(phase.scroll.owed, e.runs) } };
@@ -1170,8 +1187,8 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   if (frames ? !prev.frames || frameTick : prev.frames) {
     fx.push({ type: "frames", on: frames });
   }
-  const serial = continues(prev.phase, d.phase) ? prev.serial : prev.serial + 1;
-  const { fx: _fx, ...rest } = d;
+  const serial = !d.cut && continues(prev.phase, d.phase) ? prev.serial : prev.serial + 1;
+  const { fx: _fx, cut: _cut, ...rest } = d;
   return { state: { ...rest, listened: want, cancelling, frames, serial }, effects: fx };
 }
 

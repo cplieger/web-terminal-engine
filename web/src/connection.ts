@@ -1609,10 +1609,12 @@ export function createConnection(
       resyncGestureWhenReady();
     }
 
-    // An ack frees window room, so the pump runs after it.
-    function ack(received: number): void {
+    // An ack frees window room, so the pump runs after it. The pump reaches
+    // onPendingInput, which may switch session: false means the frame is stale.
+    function ack(received: number): boolean {
       applyAck(st, received);
       pumpInput();
+      return current();
     }
 
     function handleDecoded(msg: ServerMessage | null): void {
@@ -1777,14 +1779,14 @@ export function createConnection(
         if (!current()) {
           return;
         }
-        if (typeof msg.inputAck === "number") {
-          ack(msg.inputAck);
+        if (typeof msg.inputAck === "number" && !ack(msg.inputAck)) {
+          return;
         }
         cb.onMessage(msg);
         return;
       }
-      if (typeof msg.inputAck === "number") {
-        ack(msg.inputAck);
+      if (typeof msg.inputAck === "number" && !ack(msg.inputAck)) {
+        return;
       }
       // PRE-ACK CONTENT SUPPRESSION: on a busy session a live frame can arrive
       // before this socket's resumeAck, and its rows would mutate the store under

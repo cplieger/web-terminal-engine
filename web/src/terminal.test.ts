@@ -10,7 +10,7 @@ import {
   type EngineFixture,
   noopCallbacks,
 } from "./test-helpers/engine-fixture.js";
-import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
+import type { ScreenMessage, ScrollMessage, ServerMessage, WireRun } from "./types.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 
 // Spies that call through: the rollback cases make `createConnection` throw and
@@ -209,15 +209,26 @@ function scrollFrame(firstIndex: number, count: number): ArrayBuffer {
 // The modes frame flag for SGR 1006 (wire_binary.go).
 const MODES_MOUSE_SGR = 4;
 
-/** MSG_MODES with the given flags byte and mouse mode, and no kitty flags. */
-function modesFrame(flags: number, mouseMode = 0): ArrayBuffer {
+/** MSG_MODES with the given flags byte, mouse mode and input ack, and no kitty flags. */
+function modesFrame(flags: number, mouseMode = 0, inputAck = 0): ArrayBuffer {
   const buf = new ArrayBuffer(13);
   const v = new DataView(buf);
   v.setUint8(0, 3);
-  v.setBigUint64(1, 0n, true);
+  v.setBigUint64(1, BigInt(inputAck), true);
   v.setUint8(9, flags);
   v.setUint16(10, mouseMode, true);
   v.setUint8(12, 0);
+  return buf;
+}
+
+/** A rows-less MSG_SCREEN at `base` carrying ED3 and an input ack. */
+function clearingScreenFrame(base: number, inputAck: number): ArrayBuffer {
+  const buf = new ArrayBuffer(27);
+  const v = new DataView(buf);
+  v.setUint8(0, 0);
+  v.setBigUint64(1, BigInt(inputAck), true);
+  v.setBigUint64(9, BigInt(base), true);
+  v.setUint8(26, 16); // cursorFlags bit4: ED3
   return buf;
 }
 
@@ -1295,6 +1306,57 @@ describe("a delivered press when its own session is attached again", () => {
     expect(delivered).toHaveLength(2);
     expect(delivered[0]?.endsWith("M")).toBe(true);
     expect(delivered[1]).toBe(`${delivered[0]?.slice(0, -1) ?? ""}m`);
+  });
+});
+
+describe("a frame whose input ack lets the session switch", () => {
+  const MiB = 1 << 20;
+  // B's store holds ten history lines, and the drain of A's last pending bytes
+  // binds it and switches to B.
+  function switchingOnDrain(): { a: MockWS; b: LineStore; afterSwitch: ServerMessage[] } {
+    const b = new LineStore();
+    b.applyScroll(scrollMessage(10));
+    const afterSwitch: ServerMessage[] = [];
+    let armed = false;
+    let switched = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onMessage: (msg) => {
+          if (switched) {
+            afterSwitch.push(msg);
+          }
+        },
+        onPendingInput: (bytes) => {
+          if (armed && bytes === 0 && !switched) {
+            switched = true;
+            fx.engine.renderer.bind(b);
+            fx.engine.connection.setSession("b");
+          }
+        },
+      },
+    });
+    const a = openSession(fx, "a");
+    fx.engine.connection.sendBinary(new Uint8Array(MiB + 10).fill(0x61));
+    armed = true;
+    return { a, b, afterSwitch };
+  }
+
+  it("keeps the outgoing screen frame's clear out of the incoming session", () => {
+    const { a, b, afterSwitch } = switchingOnDrain();
+
+    a.fireMessage(clearingScreenFrame(5, MiB));
+
+    expect(b.oldestIndex()).toBe(0);
+    expect(b.highestIndex()).toBe(9);
+    expect(afterSwitch).toEqual([]);
+  });
+
+  it("keeps the outgoing modes frame from the host's callback", () => {
+    const { a, afterSwitch } = switchingOnDrain();
+
+    a.fireMessage(modesFrame(0, 0, MiB));
+
+    expect(afterSwitch).toEqual([]);
   });
 });
 

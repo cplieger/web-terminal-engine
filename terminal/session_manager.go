@@ -882,6 +882,10 @@ func (m *SessionManager) Close(id SessionID) bool {
 	return ok
 }
 
+// closeRemovedHook runs between a close's removal and its handler's close; a
+// test seam for a Shutdown that lands there. A no-op in production.
+var closeRemovedHook = func() {}
+
 // closeSession is Close that also returns the change's save gen.
 func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 	m.mu.Lock()
@@ -890,12 +894,14 @@ func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 		delete(m.sessions, id)
 		m.dropFromOrderLocked(id)
 		m.dropFromLayoutLocked(id)
+		// Under m.mu, so a Shutdown that follows the removal saves this gen.
+		gen = m.saver.changed()
 	}
 	m.mu.Unlock()
 	if !ok {
 		return false, 0
 	}
-	gen = m.saver.changed()
+	closeRemovedHook()
 	s.handler.Close()
 	m.logger.Info("session: closed", "session", LogID(id))
 	return true, gen

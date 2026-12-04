@@ -467,6 +467,32 @@ func TestSessionSetSave_deleteAnswersOnceSaved(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_deleteDuringShutdown: a Shutdown that lands after a
+// DELETE removed its session saves the set without it, so the DELETE answers
+// 204 rather than waiting for a save the stopped worker never makes.
+func TestSessionSetSave_deleteDuringShutdown(t *testing.T) {
+	old := saveAckBound
+	saveAckBound = 300 * time.Millisecond
+	t.Cleanup(func() { saveAckBound = old })
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	prev := closeRemovedHook
+	t.Cleanup(func() { closeRemovedHook = prev })
+	closeRemovedHook = func() { shutdownManager(t, m) }
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s, want 204 once Shutdown saved the set without the session", rec.Code, rec.Body.String())
+	}
+	if set, _ := l.last(); slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.Alias == "alias-r" }) {
+		t.Fatalf("the last save still holds the deleted tab: %+v", set.Sessions)
+	}
+}
+
 // TestSessionSetSave_deleteUnsaved: while every save fails, DELETE closes the
 // session but answers 503 session_close_unsaved after saveAckBound; once the
 // store works again a DELETE answers 204.

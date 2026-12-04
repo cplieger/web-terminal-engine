@@ -22,8 +22,8 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
-	// UID is the effective user id at capture, nil where the platform has
-	// none, which stores no record. RestoreSessionSet hands plan no record
+	// UID is the effective user id at capture (ownUID), nil where it has none,
+	// which stores no record. RestoreSessionSet hands plan no record
 	// unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
@@ -35,8 +35,13 @@ type SessionSet struct {
 // -1 on Windows.
 var processUID = os.Geteuid
 
+var processRealUID = os.Getuid
+
+// ownUID is the user a record runs as, nil when that is unknown: on Windows,
+// or when the real and effective ids differ, since a shell the host spawns
+// may reset its effective id to the real one (dash does by default).
 func ownUID() *int {
-	if uid := processUID(); uid >= 0 {
+	if uid := processUID(); uid >= 0 && uid == processRealUID() {
 		return &uid
 	}
 	return nil
@@ -303,7 +308,7 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 	return out, nil
 }
 
-// ownsSet reports whether uid, a set's, is this process's effective user id.
+// ownsSet reports whether uid, a set's, is this process's (ownUID).
 func ownsSet(uid *int) bool {
 	own := ownUID()
 	return uid != nil && own != nil && *uid == *own

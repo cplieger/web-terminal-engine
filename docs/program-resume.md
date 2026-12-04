@@ -10,7 +10,7 @@ Pass `WithProgramResume(true)` to `NewHandler`, or to every handler your session
 
 With the option on, the engine creates a new random token for each session. The token is 26 characters from a cryptographic random source, and the first process of the session receives it as `OSC7577_TOKEN`. A program that finds the variable knows it can report. A program that does not find it has no token, so it never reports.
 
-The engine assumes the server's process credential is fixed for the manager's life. It reads the effective user id when it captures, parses or restores a session set, and does not follow a change made while sessions run.
+The engine assumes the server's process credential is fixed for the manager's life. It reads the effective user id when it captures, parses or restores a session set, and does not follow a change made while sessions run. A process whose real and effective user ids differ owns no user id: it stores no record and resumes none.
 
 Whether the option is on or off, the engine removes `OSC7577_TOKEN` from the server's own environment and from `WithEnv` before it starts a process. A server started inside another terminal therefore never passes that terminal's token on, as the protocol requires.
 

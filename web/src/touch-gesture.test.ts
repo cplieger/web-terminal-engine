@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  arbitrate,
   classifyTwoFinger,
   COMPAT_MOUSE_MS,
   createGestureState,
@@ -1195,6 +1196,69 @@ describe("taps on both sides of a session switch at nearby points", () => {
       at100("click", 112, 114),
     ]);
     expect([...first, ...rest]).toEqual(Array<boolean>(6).fill(true));
+  });
+
+  it("a finger held through the switch and lifted with an uncancelable end shares the fresh tap's point: every event of both is the terminal's", () => {
+    const s = run(tracking(), [
+      start(0, point(A, 100, 100)),
+      { type: "disarm" },
+      end(40, [point(A, 100, 100)], [], false),
+      start(60, point(B, 112, 100)),
+      end(100, [point(B, 112, 100)]),
+    ]);
+    const events = [
+      at100("down", 100, 110),
+      at100("up", 100, 111),
+      at100("click", 100, 112),
+      at100("down", 112, 113),
+      at100("up", 112, 114),
+      at100("click", 112, 115),
+    ];
+    expect(suppressed(s, events)).toEqual(Array<boolean>(6).fill(true));
+  });
+});
+
+describe("taps on two terminals at nearby points, one held through its session switch", () => {
+  const trio = (x: number, t: number): Extract<GestureEvent, { type: "mouse" }>[] =>
+    (["down", "up", "click"] as const).map((kind, k) => ({
+      type: "mouse",
+      t: t + k,
+      kind,
+      source: "touch",
+      x,
+      y: 100,
+    }));
+  // A's finger held through its switch, lifted with an uncancelable end; then B's tap 12 px away.
+  const states = (): GestureState[] => [
+    run(tracking(), [
+      start(0, point(A, 100, 100)),
+      { type: "disarm" },
+      end(40, [point(A, 100, 100)], [], false),
+    ]),
+    run(tracking(), [start(60, point(B, 112, 100)), end(100, [point(B, 112, 100)])]),
+  ];
+  const verdicts = (events: readonly Extract<GestureEvent, { type: "mouse" }>[]): boolean[] => {
+    let s = states();
+    return events.map((e) => {
+      const r = arbitrate(s, { ...e, source: "touch" });
+      s = r.steps.map((x) => x.state);
+      const taker = r.index === null ? undefined : r.steps[r.index];
+      return taker?.effects.some((f) => f.type === "suppress") === true;
+    });
+  };
+
+  it("A's trio first, then B's: every event is the terminal's", () => {
+    expect(verdicts([...trio(100, 110), ...trio(112, 120)])).toEqual(Array<boolean>(6).fill(true));
+  });
+
+  it("B's trio first, then A's: every event is the terminal's", () => {
+    expect(verdicts([...trio(112, 110), ...trio(100, 120)])).toEqual(Array<boolean>(6).fill(true));
+  });
+
+  it("interleaved: every event is the terminal's", () => {
+    const [a, b] = [trio(100, 110), trio(112, 110)];
+    const mixed = [a[0], b[0], a[1], b[1], a[2], b[2]].flatMap((e) => (e === undefined ? [] : [e]));
+    expect(verdicts(mixed)).toEqual(Array<boolean>(6).fill(true));
   });
 });
 

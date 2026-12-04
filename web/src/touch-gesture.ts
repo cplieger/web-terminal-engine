@@ -281,12 +281,14 @@ type Phase =
 // end, at the lift point; `stage` is how far its press got. The events are the
 // terminal's, never reported, when the contact stopped a fling or outlived a
 // reset (`suppress`), started under an older `generation`, or shared an event
-// with a touch on the other side of a reset (`ambiguous`). `claimed`: the
-// terminal took its swipe.
+// with a touch whose ownership differs (`ambiguous`). `claimed`: the terminal
+// took its swipe. `doubt`: its events may never come, as it caught a fling or
+// its lift went unheard.
 interface CompatGuard {
   readonly id: number;
   readonly generation: number;
   readonly suppress: boolean;
+  readonly doubt: boolean;
   readonly ambiguous: boolean;
   readonly claimed: boolean;
   readonly open: boolean;
@@ -364,9 +366,13 @@ interface Draft extends Mutable<Omit<GestureState, "contacts">> {
 const RELEASED: Phase = { kind: "released" };
 const IDLE: Phase = { kind: "idle" };
 
+function draft(state: GestureState): Draft {
+  return { ...state, contacts: new Map(state.contacts), fx: [] };
+}
+
 /** One transition: the next state and the effects to apply, in order. */
 export function step(state: GestureState, event: GestureEvent): GestureStep {
-  const d: Draft = { ...state, contacts: new Map(state.contacts), fx: [] };
+  const d = draft(state);
   switch (event.type) {
     case "start":
       onStart(d, event);
@@ -502,6 +508,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
         id: p.id,
         generation: d.generation,
         suppress: false,
+        doubt: false,
         ambiguous: false,
         claimed: false,
         open: true,
@@ -540,6 +547,9 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
             suppress(d, c);
           }
         }
+        d.guards = d.guards.map((g) =>
+          g.open && e.changed.some((p) => p.id === g.id) ? { ...g, doubt: true } : g,
+        );
         admit(d, e.t, e.rowPx);
       }
       break;
@@ -552,7 +562,9 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
 // events may still come: its guard waits the window from now.
 function lostLift(d: Draft, c: Contact, clock: Clock): void {
   d.guards = d.guards.map((g) =>
-    g.open && g.id === c.id ? { ...g, open: false, until: clock.t + COMPAT_MOUSE_MS } : g,
+    g.open && g.id === c.id
+      ? { ...g, open: false, doubt: true, until: clock.t + COMPAT_MOUSE_MS }
+      : g,
   );
   onEnd(d, [c], false, false, clock, []);
 }
@@ -968,54 +980,96 @@ function onFrame(d: Draft, clock: Clock): void {
   d.phase = left < 0.5 ? IDLE : { ...phase, applied: phase.applied + whole };
 }
 
-function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
+type MouseInput = Extract<GestureEvent, { type: "mouse" }>;
+
+function onMouse(d: Draft, e: MouseInput): void {
   if (e.source === "physical") {
     if (d.phase.kind === "fling" && (e.kind === "down" || e.kind === "wheel")) {
       d.phase = IDLE;
     }
     return;
   }
-  prune(d, e.t);
-  if (e.kind === "wheel") {
-    return;
+  select([d], e);
+}
+
+/**
+ * One compatibility mouse event against every machine on a document, as one
+ * decision: the event lands where the browser put it, not on the terminal whose
+ * touch it follows. `index` is the machine whose guard took it, or null; each
+ * step is that machine's transition, its `suppress` the event's verdict.
+ */
+export function arbitrate(
+  states: readonly GestureState[],
+  e: MouseInput & { readonly source: "touch" },
+): { readonly index: number | null; readonly steps: readonly GestureStep[] } {
+  const drafts = states.map(draft);
+  const index = select(drafts, e);
+  return { index, steps: states.map((s, k) => finish(s, drafts[k] ?? draft(s), false)) };
+}
+
+interface Candidate {
+  readonly d: Draft;
+  readonly k: number;
+  readonly i: number;
+  readonly g: CompatGuard;
+}
+
+// Compatibility events follow their touches' ends in order, so the earliest
+// heard lift at the point takes the event, and the guard that took a press
+// keeps its click. A touch in doubt takes only what no heard lift fits, owned
+// first, newest first. Where heard lifts that disagree on ownership fit, the
+// event cannot be told apart, and each of them is the terminal's.
+function select(ds: readonly Draft[], e: MouseInput): number | null {
+  for (const d of ds) {
+    prune(d, e.t);
   }
-  // Compatibility events follow their touches' ends in order, so the oldest
-  // heard tap at the point takes the event; where taps from both sides of a
-  // reset fit, it cannot be told whose it is, and each is the terminal's. A
-  // touch whose events may never come (a fling's catch, a lift the terminal
-  // missed) takes only what no heard tap does, newest first.
-  const guards = [...d.guards];
+  if (e.kind === "wheel") {
+    return null;
+  }
   const fits = (g: CompatGuard) =>
     e.t <= g.until &&
     Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
     (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down");
-  const firm = guards.flatMap((g, i) => (!g.open && !g.suppress && fits(g) ? [i] : []));
-  if (new Set(firm.map((k) => guards.at(k)).map((g) => g !== undefined && owned(d, g))).size > 1) {
-    for (const k of firm) {
-      guards.splice(k, 1, ...guards.slice(k, k + 1).map((g) => ({ ...g, ambiguous: true })));
-    }
+  const fitting = ds.flatMap((d, k) =>
+    d.guards.flatMap((g, i): Candidate[] => (fits(g) ? [{ d, k, i, g }] : [])),
+  );
+  const ownedBy = (c: Candidate) => owned(c.d, c.g);
+  const firm = (c: Candidate) => !c.g.open && !c.g.doubt;
+  const marked =
+    new Set(fitting.filter(firm).map(ownedBy)).size > 1
+      ? fitting.map((c) => (firm(c) ? { ...c, g: { ...c.g, ambiguous: true } } : c))
+      : fitting;
+  for (const c of marked) {
+    c.d.guards = c.d.guards.map((g, i) => (i === c.i ? c.g : g));
   }
-  const heard = guards.findLastIndex((g) => (!g.open || owned(d, g)) && fits(g));
-  const i = firm[0] ?? (heard >= 0 ? heard : guards.findLastIndex(fits));
-  const g = guards[i];
-  if (g === undefined) {
-    d.guards = guards;
-    return;
+  const bound = e.kind === "click" ? marked.filter((c) => c.g.stage !== "none") : [];
+  const pool = bound.length > 0 ? bound : marked;
+  const earliest = pool
+    .filter(firm)
+    .reduce<Candidate | undefined>(
+      (a, c) => (a === undefined || c.g.until < a.g.until ? c : a),
+      undefined,
+    );
+  const chosen = earliest ?? pool.findLast((c) => !c.g.open || ownedBy(c)) ?? pool.at(-1);
+  if (chosen === undefined) {
+    return null;
   }
+  const { d, g } = chosen;
   if (owned(d, g) || e.outside === true) {
     d.fx.push({ type: "suppress" });
   }
   if (e.kind === "click") {
-    guards.splice(i, 1);
+    d.guards = d.guards.filter((_, i) => i !== chosen.i);
   } else if (e.kind !== "move") {
-    guards[i] = { ...g, stage: e.kind };
+    const stage = e.kind;
+    d.guards = d.guards.map((x, i) => (i === chosen.i ? { ...g, stage } : x));
   }
-  d.guards = guards;
   // A compatibility press or click follows its touch's end, so that touch lifted unheard.
   const c = g.open && e.kind !== "move" ? d.contacts.get(g.id) : undefined;
   if (c !== undefined) {
     lostLift(d, c, { t: e.t, now: e.t });
   }
+  return chosen.k;
 }
 
 /**

@@ -76,6 +76,35 @@ func TestSessionSetSave_unprobedExitAtClose(t *testing.T) {
 		}
 	})
 
+	t.Run("killed before the close", func(t *testing.T) {
+		setResumeGrace(t, 200*time.Millisecond)
+		l := newSaveLog()
+		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+		h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+while [ ! -e go ]; do sleep 0.05; done
+kill -KILL $$`)
+		l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+		dropHeadProbe(h)
+		held, release := holdOnce(t, &testWaitHold)
+		touch(t, dir, "go")
+		awaitHeld(t, held, "the first process was never reaped")
+		time.Sleep(3 * programResumeGrace)
+		time.AfterFunc(300*time.Millisecond, release)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := m.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		set, _ := l.last()
+		rec, kept := recordOf(set, "alias-r")
+		if rec != nil {
+			t.Errorf("the last save holds %+v for a process killed and reaped %v before the close", rec, 3*programResumeGrace)
+		}
+		if !kept {
+			t.Errorf("the last save drops the tab: %+v", set.Sessions)
+		}
+	})
+
 	t.Run("running at the close", func(t *testing.T) {
 		l := newSaveLog()
 		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))

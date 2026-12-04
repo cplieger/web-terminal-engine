@@ -525,8 +525,11 @@ type Handler struct {
 	// redrawSettleUntil means the hold is inactive.
 	redrawSettleUntil time.Time
 	redrawLastData    time.Time
-	pendingClipboard  []byte
-	command           []string
+	// closedAt is when the first Close began, stamped before its probe so a
+	// reap the probe found running cannot precede it. Guarded by h.mu.
+	closedAt         time.Time
+	pendingClipboard []byte
+	command          []string
 	// exitErr retains what cmd.Wait() reported when the process monitor reaped
 	// the child: nil for a clean exit, an *exec.ExitError for a non-zero or
 	// signalled one. Guarded by h.mu and written exactly once, BEFORE
@@ -684,14 +687,18 @@ func (h *Handler) Close() {
 	// triggers, and therefore ahead of the cmd.Wait() return the monitor
 	// classifies. Only the first Close probes: a later one would find the
 	// kill the first dealt and take it for an exit before the close.
+	now := time.Now()
 	first := !h.shutdownRequested.Swap(true)
+	if first {
+		h.closedAt = now
+	}
 	if first && h.started.Load() && h.exit.Load() == nil {
 		h.headAtClose = h.head.state()
 		if h.headAtClose == headGone {
 			h.resume.endUnseen()
 		}
 	}
-	h.resume.freeze(time.Now())
+	h.resume.freeze(now)
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
@@ -855,15 +862,17 @@ func (h *Handler) latchExit(werr error, reapedAt time.Time) {
 	close(h.exitLatched)
 	h.head.close()
 	h.head = nil
-	if closed && h.headAtClose == headUnknown && !killedByClose(werr) {
+	// A reap stamped before the first Close was no kill of Close's, whatever
+	// signal ended it.
+	if closed && h.headAtClose == headUnknown && (reapedAt.Before(h.closedAt) || !killedByClose(werr)) {
 		h.resume.endUnseen()
 	}
 	h.resume.headExited(reapedAt)
 }
 
 // killedByClose reports whether werr is the death Close deals, SIGKILL or
-// the PTY's SIGHUP: a process Close found unprobed and then killed was
-// running at the close. Any other end may have preceded it.
+// the PTY's SIGHUP: a process Close found unprobed and then killed, reaped
+// after the close, was running at it. Any other end may have preceded it.
 func killedByClose(werr error) bool {
 	ee, ok := errors.AsType[*exec.ExitError](werr)
 	if !ok {

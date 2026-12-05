@@ -138,6 +138,8 @@ function resumeAckFrame(
     paging?: boolean;
     /** The server's capability bits beside paging (ackFlags bit3 is `ephemeralInput`). */
     flags?: number;
+    /** The server's declared wire revision (default this client's). */
+    wireVersion?: number;
   } = {},
 ): ArrayBuffer {
   const buf = new ArrayBuffer(35);
@@ -147,7 +149,7 @@ function resumeAckFrame(
   v.setBigUint64(9, BigInt(opts.serverEpoch ?? 0), true);
   v.setBigUint64(17, BigInt(opts.committed ?? 0), true);
   v.setBigUint64(25, BigInt(opts.oldestIndex ?? 0), true);
-  v.setUint8(33, WIRE_PROTOCOL_VERSION);
+  v.setUint8(33, opts.wireVersion ?? WIRE_PROTOCOL_VERSION);
   v.setUint8(34, (opts.paging === true ? 2 : 0) | (opts.flags ?? 0));
   return buf;
 }
@@ -1357,6 +1359,91 @@ describe("a frame whose input ack lets the session switch", () => {
     a.fireMessage(modesFrame(0, 0, MiB));
 
     expect(afterSwitch).toEqual([]);
+  });
+});
+
+describe("a host callback that switches the session while a socket opens", () => {
+  // B is attached under process 5 with ten rows, then A is attached; A's ack
+  // reports process 9 and bounds, and `onSwitch` binds B's store and switches.
+  function switchingOnAck(hook: "onWireVersionMismatch" | "onServerRestart"): {
+    a: MockWS;
+    b: LineStore;
+    bounds: [number, number][];
+  } {
+    const b = new LineStore();
+    const bounds: [number, number][] = [];
+    let switched = false;
+    const onSwitch = (): void => {
+      if (!switched) {
+        switched = true;
+        fx.engine.renderer.bind(b);
+        fx.engine.connection.setSession("b");
+      }
+    };
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        [hook]: onSwitch,
+        onResumeBounds: (committed: number, oldest: number) => {
+          if (switched) {
+            bounds.push([committed, oldest]);
+          }
+        },
+      },
+    });
+    fx.engine.renderer.bind(b);
+    openSession(fx, "b", { serverEpoch: 5 }).fireMessage(scrollFrame(0, 10));
+    fx.engine.renderer.bind(new LineStore());
+    const a = openSession(fx, "a", { serverEpoch: 8 });
+    return { a, b, bounds };
+  }
+
+  it("onConnecting: a switch from the callback leaves one live socket, the incoming session's", () => {
+    let switched = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onConnecting: () => {
+          if (!switched) {
+            switched = true;
+            fx.engine.connection.setSession("b");
+          }
+        },
+      },
+    });
+    const before = sockets.length;
+
+    fx.engine.connection.setSession("a");
+
+    const live = sockets.slice(before).filter((s) => (s.listeners.get("open") ?? []).length > 0);
+    expect(live.map((s) => s.url)).toEqual([expect.stringContaining("session=b")]);
+  });
+
+  it("onWireVersionMismatch: leaves the incoming session's rows and process alone", () => {
+    const { a, b, bounds } = switchingOnAck("onWireVersionMismatch");
+
+    a.fireMessage(
+      resumeAckFrame({
+        serverEpoch: 9,
+        committed: 40,
+        oldestIndex: 30,
+        wireVersion: WIRE_PROTOCOL_VERSION + 1,
+      }),
+    );
+
+    expect(b.highestIndex()).toBe(9);
+    expect(b.serverEpoch()).toBe(5);
+    expect(b.serverOldestIndex()).toBe(0);
+    expect(bounds).toEqual([]);
+  });
+
+  it("onServerRestart: writes none of the outgoing ack's bounds into the incoming session", () => {
+    const { a, b, bounds } = switchingOnAck("onServerRestart");
+
+    a.fireMessage(resumeAckFrame({ serverEpoch: 9, committed: 40, oldestIndex: 30 }));
+
+    expect(b.highestIndex()).toBe(9);
+    expect(b.serverEpoch()).toBe(5);
+    expect(b.serverOldestIndex()).toBe(0);
+    expect(bounds).toEqual([]);
   });
 });
 

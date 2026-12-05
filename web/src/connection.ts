@@ -611,6 +611,8 @@ export function createConnection(
   let disposed = false;
   const isDisposed = (): boolean => disposed;
   let connState: ConnState = { status: "disconnected" };
+  // Read through a call for the same reason as `isDisposed`.
+  const connStatus = (): ConnState["status"] => connState.status;
   let reconnectDelay = INITIAL_DELAY_MS;
   let announcedSize: { cols: number; rows: number } | null = null;
 
@@ -1413,17 +1415,18 @@ export function createConnection(
     // A pending backoff timer would otherwise fire later and spawn a SECOND
     // socket beside the one created below, with the first one's listeners bound.
     cancelScheduledReconnect();
+    connState = { status: "disconnected" };
     modes.setKnown(false);
     renderer.clearGrid();
-
-    cb.onConnecting?.();
-    if (isDisposed()) {
-      return;
-    }
 
     // Captured for the socket's lifetime: a switch aborts this socket's
     // listeners, so a late frame is handled against the session it was opened for.
     const st = activeState();
+    cb.onConnecting?.();
+    // The callback may have connected, switched or forgotten the session itself.
+    if (isDisposed() || connStatus() !== "disconnected" || sessions.get(st.id) !== st) {
+      return;
+    }
     let url = wsURL(location.protocol, location.host, wsPath);
     if (managed) {
       url += (url.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(st.id);
@@ -1434,12 +1437,19 @@ export function createConnection(
     // One AbortController governs THIS sock's listeners: every addEventListener
     // below passes its signal, so an abort removes them atomically.
     const connectAbort = new AbortController();
+    // Whether this socket still serves the session. Every path that leaves the
+    // socket (connect, teardown, switch, forget, close, incompatible, dispose)
+    // aborts it, so work after any host or subscriber callback re-checks this
+    // and abandons its writes when the callback moved the session on.
+    const current = (): boolean => !connectAbort.signal.aborted;
+    // The open listener has the connected state; frames arrive only after it.
+    let live: Extract<ConnState, { status: "connected" }> | null = null;
     const timeoutId = setTimeout(() => {
-      // Abort algorithms run BEFORE the abort event, so aborting detaches the
-      // "close" listener that would schedule the reconnect; a connect that never
-      // opens would otherwise pin connState at "connecting" with no retry.
-      connectAbort.abort();
-      if (!isDisposed() && connState.status === "connecting" && connState.sock === sock) {
+      if (current()) {
+        // Abort algorithms run BEFORE the abort event, so aborting detaches the
+        // "close" listener that would schedule the reconnect; a connect that never
+        // opens would otherwise pin connState at "connecting" with no retry.
+        connectAbort.abort();
         stopHeartbeat();
         connState = { status: "disconnected" };
         modes.setKnown(false);
@@ -1474,7 +1484,7 @@ export function createConnection(
         // before the resume is skipped by the received-byte ledger), which is
         // why cb.onOpen() runs after it.
         const size = readInitialSize();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
         if (size !== null) {
@@ -1491,7 +1501,7 @@ export function createConnection(
         // unconditionally, and a client that sent nothing would predict no
         // replay jump where one happened.
         const rawReplayMax = cb.getReplayMax?.() ?? renderer.replayMaxForResume();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
         const sentReplayMax =
@@ -1514,7 +1524,7 @@ export function createConnection(
           }),
         );
         // Every socket starts in v3 mode; the resumeAck decides the upgrade.
-        const live: Extract<ConnState, { status: "connected" }> = {
+        live = {
           status: "connected",
           sock,
           abort: connectAbort,
@@ -1528,7 +1538,7 @@ export function createConnection(
         connState = live;
         reconnectDelay = INITIAL_DELAY_MS;
         cb.onOpen();
-        if (isDisposed()) {
+        if (!current()) {
           return;
         }
         startHeartbeat();
@@ -1562,15 +1572,9 @@ export function createConnection(
               // A conversion already queued outlives the abort, and a frame from
               // a superseded socket must not reach handleDecoded, where its
               // resumeAck could reset or retransmit against the REPLACEMENT.
-              if (
-                isDisposed() ||
-                connectAbort.signal.aborted ||
-                connState.status !== "connected" ||
-                connState.sock !== sock
-              ) {
-                return;
+              if (current()) {
+                handleDecoded(decodeWireBinary(ab));
               }
-              handleDecoded(decodeWireBinary(ab));
             })
             .catch((err: unknown) => {
               // A throw must NOT poison the chain: a rejected blobChain skips
@@ -1585,17 +1589,6 @@ export function createConnection(
       },
       { signal: connectAbort.signal },
     );
-
-    // Whether this socket still serves the session: a mode subscriber or a host
-    // callback may have switched session, torn down or disposed meanwhile.
-    function current(): boolean {
-      return (
-        !isDisposed() &&
-        !connectAbort.signal.aborted &&
-        connState.status === "connected" &&
-        connState.sock === sock
-      );
-    }
 
     function markModesKnown(): void {
       if (modes.isKnown()) {
@@ -1618,7 +1611,7 @@ export function createConnection(
     }
 
     function handleDecoded(msg: ServerMessage | null): void {
-      if (msg === null) {
+      if (msg === null || live === null) {
         return;
       }
       if (msg.type === "resumeAck") {
@@ -1660,7 +1653,7 @@ export function createConnection(
             "- upgrade the client if terminal behavior is incorrect",
           );
           cb.onWireVersionMismatch?.(msg.serverWireVersion, WIRE_PROTOCOL_VERSION);
-          if (isDisposed()) {
+          if (!current()) {
             return;
           }
         }
@@ -1671,12 +1664,10 @@ export function createConnection(
         if (
           msg.serverWireVersion !== undefined &&
           msg.serverWireVersion >= TYPED_FRAMING_MIN_VERSION &&
-          connState.status === "connected" &&
-          connState.sock === sock &&
-          !connState.upgraded
+          !live.upgraded
         ) {
           sock.send(textControl({ type: "upgrade" }));
-          connState.upgraded = true;
+          live.upgraded = true;
         }
         // 0 is the wire's "no epoch" (a server that does not report one).
         const epoch =
@@ -1703,14 +1694,14 @@ export function createConnection(
         let inputLost = false;
         if (ackedEpochGone || (typedAgainstStore && contentLost)) {
           inputLost = dropInputForDeadProcess(st);
-          if (isDisposed()) {
+          if (!current()) {
             return;
           }
         }
         const restartReported = inputLost || contentLost;
         if (restartReported) {
           cb.onServerRestart?.();
-          if (isDisposed()) {
+          if (!current()) {
             return;
           }
         }
@@ -1727,7 +1718,7 @@ export function createConnection(
         if (typeof msg.committed === "number" && typeof msg.oldestIndex === "number") {
           renderer.noteResumeBounds(msg.oldestIndex);
           cb.onResumeBounds?.(msg.committed, msg.oldestIndex);
-          if (isDisposed()) {
+          if (!current()) {
             return;
           }
         }
@@ -1739,18 +1730,15 @@ export function createConnection(
         if (msg.ledgerLost || (msg.received === 0 && st.bytesAcked > 0)) {
           if (resetForgottenLedger(st) && !restartReported) {
             cb.onServerRestart?.();
-            if (isDisposed()) {
+            if (!current()) {
               return;
             }
           }
         } else {
           applyAck(st, msg.received);
         }
-        if (connState.status !== "connected" || connState.sock !== sock) {
-          return;
-        }
-        connState.resumed = true;
-        releaseInput(connState);
+        live.resumed = true;
+        releaseInput(live);
         return;
       }
       if (msg.type === "ackOnly") {
@@ -1830,12 +1818,10 @@ export function createConnection(
       (ev: CloseEvent) => {
         // A superseded sock's listener is removed by its abort; the check
         // guards the window before the abort has propagated.
-        if (connState.status !== "connecting" && connState.status !== "connected") {
+        if (!current()) {
           return;
         }
-        if (connState.sock !== sock) {
-          return;
-        }
+        connectAbort.abort();
         stopHeartbeat();
         resetForNewSocket();
         renderer.clearSolicited();

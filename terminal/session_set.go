@@ -485,8 +485,9 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
 		if old := m.restore; old != nil && old.src == set {
-			// Shared, so a save of WithPendingRestore's set still in flight
-			// records into this restore's view too.
+			// Shared, so this restore publishes the records the last save
+			// of WithPendingRestore's set holds (fitSessionSet may have
+			// trimmed one) and a save still in flight records here too.
 			progress.stored = old.stored
 		}
 		m.restore = progress

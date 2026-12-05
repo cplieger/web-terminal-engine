@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -246,6 +247,43 @@ func TestRestoreSessionSet_planEditsDoNotPublish(t *testing.T) {
 	}
 	if got := stored.Sessions[0].ProgramResume.Argv[0]; got != "prog-a" {
 		t.Errorf("the caller's set changed to %q", got)
+	}
+}
+
+// TestRestoreSessionSet_pendingRecordTrimmed: when the pre-restore save
+// trimmed a stored record to fit MaxSessionSetBytes, a restore of
+// WithPendingRestore's set publishes only the records that save holds.
+func TestRestoreSessionSet_pendingRecordTrimmed(t *testing.T) {
+	own := processUID()
+	big := func(c string) *ProgramResume { return &ProgramResume{Argv: []string{strings.Repeat(c, 600_000)}} }
+	stored := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{
+		{Alias: "a0", ProgramResume: big("x")},
+		{Alias: "a1", ProgramResume: big("y")},
+	}}
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&stored))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.CreateWith(CreateSpec{Alias: "live"}); err != nil {
+		t.Fatal(err)
+	}
+	saved := l.awaitSaved(t, "the pre-restore save", func(s SessionSet) bool { return len(s.Sessions) == 3 })
+	if saved.Sessions[0].ProgramResume == nil || saved.Sessions[1].ProgramResume != nil {
+		t.Fatalf("pre-restore save records: a0=%v a1=%v; want a0 only", saved.Sessions[0].ProgramResume != nil, saved.Sessions[1].ProgramResume != nil)
+	}
+	l.hold(t)
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		spec := specFor(e)
+		spec.Build = resumeFactory(t)
+		return spec, true
+	})
+	if err != nil || len(res.Restored) != 2 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 2 restored", res, err)
+	}
+	for _, r := range res.Restored {
+		_, ok := handlerOf(t, m, r.Info.ID).ProgramResume()
+		if want := saved.Sessions[r.Index].ProgramResume != nil; ok != want {
+			t.Errorf("index %d: ProgramResume ok = %v; want %v, as the last save holds", r.Index, ok, want)
+		}
 	}
 }
 

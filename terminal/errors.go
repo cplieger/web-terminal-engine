@@ -38,7 +38,7 @@ const ErrorCodeRestoring httpserver.ErrorCode = "session_restoring"
 var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 	codeSessionUnknown:           {Status: http.StatusNotFound, Remediation: "List the sessions again: this one was closed or never existed.", NoEffect: true},
 	codeSessionShuttingDown:      {Status: http.StatusServiceUnavailable, Remediation: "Retry once the server has restarted.", NoEffect: true},
-	codeSessionCloseUnsaved:      {Status: http.StatusServiceUnavailable, Remediation: "The session is closed, but the saved session set still holds it and the server keeps retrying the save; check the server's storage, or the session returns at the next start."},
+	codeSessionCloseUnsaved:      {Status: http.StatusServiceUnavailable, Remediation: "The session is closed, but no save of the set without it could be confirmed and the server keeps retrying; check the server's storage, or the session may return at the next start."},
 	ErrorCodeRestoring:           {Status: http.StatusServiceUnavailable, Remediation: "Retry after Retry-After: the server is restoring its saved sessions.", NoEffect: true},
 	codeSessionBodyInvalid:       {Status: http.StatusBadRequest, Remediation: "Send one JSON object with the fields this route documents, and nothing after it.", NoEffect: true},
 	codeSessionTitleEmpty:        {Status: http.StatusBadRequest, Remediation: "Send a title with visible text, or DELETE the pinned title to clear it.", NoEffect: true},

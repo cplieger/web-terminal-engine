@@ -1393,7 +1393,7 @@ func (m *SessionManager) handleSetLayout(w http.ResponseWriter, r *http.Request)
 func (m *SessionManager) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if ok, gen := m.closeSession(SessionID(r.PathValue("id"))); ok {
 		if !m.saver.awaitSaved(r.Context(), gen) {
-			m.errs(w, r, http.StatusServiceUnavailable, codeSessionCloseUnsaved, "session closed; the saved session set still holds it")
+			m.errs(w, r, http.StatusServiceUnavailable, codeSessionCloseUnsaved, "session closed; persistence could not be confirmed")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

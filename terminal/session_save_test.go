@@ -554,6 +554,38 @@ func TestSessionSetSave_deleteUnsaved(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_deleteNeverSaved: closing a tab created while every save
+// fails answers 503 without claiming the stored set holds it, since no save
+// ever did.
+func TestSessionSetSave_deleteNeverSaved(t *testing.T) {
+	old := saveAckBound
+	saveAckBound = 300 * time.Millisecond
+	t.Cleanup(func() { saveAckBound = old })
+	setSaveRetry(t, 50*time.Millisecond)
+	l := newSaveLog()
+	l.fail.Store(true)
+	m := savingManager(t, l)
+	t.Cleanup(func() { l.fail.Store(false) }) // runs before the manager's Shutdown
+	id := reportedSession(t, m, "alias-n", "n")
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	var body struct{ Code, Message, Remediation string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusServiceUnavailable || body.Code != string(codeSessionCloseUnsaved) {
+		t.Fatalf("DELETE with a failing store = %d %q, want 503 %q", rec.Code, body.Code, codeSessionCloseUnsaved)
+	}
+	if !strings.Contains(body.Message, "could not be confirmed") {
+		t.Errorf("message = %q, want it to say persistence could not be confirmed", body.Message)
+	}
+	for _, text := range []string{body.Message, body.Remediation} {
+		if strings.Contains(text, "still holds") {
+			t.Errorf("the 503 claims the stored set holds a tab no save ever held: %q", text)
+		}
+	}
+}
+
 // TestSessionSetSave_duringRestore: a save while RestoreSessionSet runs, and
 // after it stopped early, keeps every entry it has not reached at its stored
 // position, record included, under the stored layout.

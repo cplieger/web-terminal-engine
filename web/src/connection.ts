@@ -460,7 +460,7 @@ export interface ConnectionOptions {
   modes: Pick<ModeState, "applySnapshot" | "setKnown" | "isKnown">;
   /**
    * `disarmGesture`, when given, runs before the socket moves to another
-   * session.
+   * session and when a resume finds the session's server process replaced.
    */
   mouse: Pick<MouseController, "resyncGesture"> & Partial<Pick<MouseController, "disarmGesture">>;
   /** `dropPress`, when given, runs before the socket moves to another session. */
@@ -1691,6 +1691,10 @@ export function createConnection(
           sentHaveThrough: history.sentHaveThrough,
           sentReplayMax: history.sentReplayMax,
         });
+        // A held press belongs to the process that saw it; a new one is owed no release.
+        if (ackedEpochGone || contentLost) {
+          mouse.disarmGesture?.();
+        }
         let inputLost = false;
         if (ackedEpochGone || (typedAgainstStore && contentLost)) {
           inputLost = dropInputForDeadProcess(st);

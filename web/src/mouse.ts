@@ -309,11 +309,15 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // True when the application is not tracking. The record is forgotten here: carried
   // into a later re-enable it would describe a press that program never saw. tmux
   // clears mouse_drag_flag with every mouse mode the same way (tty.c, tty_start_tty).
+  // Unknown modes are only a placeholder snapshot, so the record waits for the real
+  // ones: the reattached program may still be tracking and owed the release.
   function trackingOff(): boolean {
     if (trackingActive()) {
       return false;
     }
-    clearGesture();
+    if (modes.isKnown()) {
+      clearGesture();
+    }
     return true;
   }
 

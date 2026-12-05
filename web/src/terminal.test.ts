@@ -1279,7 +1279,10 @@ describe("a touch on the outgoing session, through connection.setSession and for
 });
 
 describe("a delivered press when its own session is attached again", () => {
-  it("is released once the session's modes are known, after a release lost offline", () => {
+  it.each([
+    ["before", "a release lost offline"],
+    ["after", "a release while the reattached modes are unknown"],
+  ])("is released once the session's modes are known, released %s setSession: %s", (order) => {
     const fx = createEngineFixture();
     fx.termWrap.style.width = "400px";
     fx.termWrap.style.height = "100px";
@@ -1295,11 +1298,19 @@ describe("a delivered press when its own session is attached again", () => {
       }
       return ok;
     });
+    const lift = (): void => {
+      fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    };
     fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
     first.fireClose(1006);
-    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    if (order === "before") {
+      lift();
+    }
 
     fx.engine.connection.setSession("a");
+    if (order === "after") {
+      lift();
+    }
     const second = latest();
     second.fireOpen();
     second.fireMessage(resumeAckFrame());
@@ -1308,6 +1319,48 @@ describe("a delivered press when its own session is attached again", () => {
     expect(delivered).toHaveLength(2);
     expect(delivered[0]?.endsWith("M")).toBe(true);
     expect(delivered[1]).toBe(`${delivered[0]?.slice(0, -1) ?? ""}m`);
+  });
+
+  it("is forgotten when the reattached session runs a new server process", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a", { serverEpoch: 1 });
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    fx.engine.connection.setSession("a");
+    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    const sends = vi.spyOn(fx.engine.connection, "sendEphemeral");
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame({ serverEpoch: 2 }));
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("is forgotten once the reattached session's modes say it is not tracking", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    fx.engine.connection.setSession("a");
+    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame());
+    second.fireMessage(modesFrame(0, 0));
+    const sends = vi.spyOn(fx.engine.connection, "sendEphemeral");
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.engine.mouse.resyncGesture();
+
+    expect(sends).not.toHaveBeenCalled();
   });
 });
 

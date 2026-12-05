@@ -62,7 +62,7 @@ No other sequence changes a record, because any displayed text can send one. A h
 
 `SessionInfo.ProgramResume` carries the session's record in `List` and in the result of `CreateWith`. It is never sent to a client. The REST list and the status stream leave it out, because a record is a command line that can hold a secret.
 
-A host that saves the records builds its manager with `WithSessionSetSave`, as [Restoring sessions](session-restore.md#saving-the-set) describes. The manager saves each record change on its own worker, and a record change is shown only once it is saved, so a crash can never bring back a record the host already reported cleared. The record is a resume hint, kept on a best-effort basis: a server that dies after a program exits but before it saves the set that holds the record's end leaves the record without one, and the next start resumes that program's command. That reopens the conversation the program last reported, and nothing else.
+A host that saves the records builds its manager with `WithSessionSetSave`, as [Restoring sessions](session-restore.md#saving-the-set) describes. The manager saves each record change on its own worker, and a record change is shown only once it is saved, so a crash can never bring back a record the host already reported cleared. The record is a resume hint, kept on a best-effort basis: a server that dies after a program exits but before it saves the set that holds the record's end leaves the record without one, and the next start resumes that program's command. The command then does again whatever it does when started: a chat program reopens the conversation it last reported and can retry a step the shutdown cut off, and a command with side effects repeats them. The engine makes no command safe to repeat. Which records to start is your host's decision in its `RestorePlan`.
 
 `CaptureSessionSet` stores each session's record in `SessionSetEntry.ProgramResume`. A session whose first process exited normally is still captured while its record lasts, so a program that quits cleanly on the host's shutdown signal keeps its tab. `ParseSessionSet` refuses a set of this user whose stored record breaks the `argv` and `cwd` rules above, and drops the records of any other set unread. A stored record is as sensitive as a shell startup file, so write the set where only the server's user can read and change it.
 
@@ -74,8 +74,9 @@ A host that runs a record owes the protocol these rules:
 
 - Pass each `argv` element to the program as one argument. Never build shell text from an element.
 - Look up a bare first element on the `PATH` of the environment the command starts in.
-- Resume a record only as the user the server ran as when it saved the record. `RestoreSessionSet` checks the set's `uid`, and a host that reads the file also checks that its own user owns it and that no other account can read or write it (mode 0600 or tighter).
+- Resume a record only as the user the server ran as when it saved the record. `RestoreSessionSet` checks the set's `uid` as a number, and a host that reads the file also checks that its own user owns it and that no other account can read or write it (mode 0600 or tighter). Read a set brought from another machine with `ParseUntrustedSessionSet`, as [Restoring sessions](session-restore.md#reading-it-back) explains.
 - Skip a record whose `cwd` no longer exists.
+- Start only a command that is safe to run again after its program ended, since a record left by a crash can start it once more.
 - Do not retry a resume that failed. A session whose restored command exits on its own drops the record, so the next saved set no longer holds it.
 
 The engine does not show a record to anyone. A host that does must escape it first, because characters the protocol allows, such as a right-to-left override, can still mislead.

@@ -149,11 +149,11 @@ export type GestureEvent =
   /** The answer to the last `history` effect: the pixels the history can still move that way. */
   | { readonly type: "history"; readonly room: number }
   /**
-   * What became of a step's `wheel` effects: the steps it charged for but did
-   * not send, because no sender was there or they would have left later than
-   * the allowance charged them, and the payloads charged for them, owed again
-   * ahead of the rows owed after them; `at` is `performance.now()` after the
-   * last payload left, from which the allowance refills.
+   * What became of a step's `wheel` effects, the answer every such step is
+   * owed: the steps owed again ahead of the rows owed after them, because no
+   * sender was there or they would have left later than the allowance charged
+   * them; the payloads charged that did not leave, refunded; `at` is
+   * `performance.now()` after the last payload left, from which the allowance refills.
    */
   | {
       readonly type: "sent";
@@ -327,13 +327,18 @@ export interface GestureState {
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
   /**
-   * Bumped when the gesture ends or another replaces it, or a physical press or
-   * wheel interrupts it, so a host applying a step's effects can tell that a
-   * callback it ran ended them.
+   * Bumped when the gesture ends or another replaces it, or a physical press,
+   * wheel or reset interrupts it, so a host applying a step's effects can tell
+   * that a callback it ran ended them.
    */
   readonly serial: number;
   readonly cancelling: boolean;
   readonly frames: boolean;
+  /**
+   * A step's `wheel` effects are leaving: no drain sends more until the host
+   * answers them with `sent`, so rows a sender's own callback adds wait behind them.
+   */
+  readonly sending: boolean;
 }
 
 export interface GestureStep {
@@ -358,6 +363,7 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     serial: 0,
     cancelling: false,
     frames: false,
+    sending: false,
   };
 }
 
@@ -444,6 +450,7 @@ function reset(d: Draft, kind: "disarm" | "rekey" | "hidden" | "blur"): void {
   if (kind === "disarm" || kind === "rekey" || (kind === "hidden" && d.mode !== "off")) {
     d.generation++;
   }
+  d.cut = true;
   if (kind === "hidden") {
     for (const c of [...d.contacts.values()]) {
       d.contacts.set(c.id, { ...c, unheard: true });
@@ -1112,6 +1119,7 @@ export function ownsTouch(
 // The time the payloads spent leaving refills nothing. Rows of a swipe that
 // has since ended stay unsent.
 function onSent(d: Draft, e: Extract<GestureEvent, { type: "sent" }>): void {
+  d.sending = false;
   d.bucket = {
     tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads),
     at: d.bucket.at === null ? e.at : Math.max(d.bucket.at, e.at),
@@ -1290,7 +1298,7 @@ function scrollTo(
 // Sends the owed runs, in order, as far as the payload allowance admits at `now`.
 function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
   const o = s.owed;
-  if (o.rows === 0) {
+  if (o.rows === 0 || d.sending) {
     return s;
   }
   const b = d.bucket;
@@ -1309,6 +1317,7 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
     }
     tokens -= Math.ceil(count / per);
     rows -= count;
+    d.sending = true;
     d.fx.push({
       type: "wheel",
       button: run.button,

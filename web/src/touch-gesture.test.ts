@@ -14,6 +14,7 @@ import {
   type GestureEffect,
   type GestureEvent,
   type GestureState,
+  type GestureStep,
   type StartPoint,
   type TouchPoint,
 } from "./touch-gesture.js";
@@ -37,10 +38,23 @@ interface Fixture {
   readonly t: number;
 }
 
+// A step as the host applies it: every report it sends leaves, and the host
+// answers its wheel effects with a `sent` owing nothing back.
+function hostStep(state: GestureState, event: GestureEvent): GestureStep {
+  const r = step(state, event);
+  const wheel = r.effects.find((f) => f.type === "wheel");
+  if (wheel === undefined) {
+    return r;
+  }
+  const anchor = { col: wheel.col, row: wheel.row, perPayload: 4 };
+  const sent: GestureEvent = { type: "sent", anchor, runs: [], payloads: 0, at: 0 };
+  return { state: step(r.state, sent).state, effects: r.effects };
+}
+
 function run(state: GestureState, events: readonly GestureEvent[]): GestureState {
   let s = state;
   for (const e of events) {
-    s = step(s, e).state;
+    s = hostStep(s, e).state;
   }
   return s;
 }
@@ -656,6 +670,23 @@ describe("a physical press or wheel in any fixture", () => {
   );
 });
 
+// So do the page hiding, focus moving away, a disarm and a modes change.
+describe("an interruption in any fixture", () => {
+  const interruptions: Record<string, GestureEvent> = {
+    blur: { type: "blur" },
+    hidden: { type: "hidden" },
+    disarm: { type: "disarm" },
+    "modes change": { type: "context", mode: "cells", modes: "1003 sgr known", geometry: GEOMETRY },
+  };
+  it.each(
+    fixtureNames.flatMap((name) => Object.keys(interruptions).map((k) => [name, k] as const)),
+  )("%s + %s bumps the serial", (name, kind) => {
+    const f = fixtures[name]();
+    const e = interruptions[kind];
+    expect(e === undefined ? null : step(f.state, e).state.serial).toBe(f.state.serial + 1);
+  });
+});
+
 describe("the compatibility events of a touch that stopped a fling", () => {
   const mouse = (
     kind: "down" | "up" | "move" | "click",
@@ -1021,7 +1052,7 @@ describe("a swipe owing more than the server can take", () => {
     const wheels: string[] = [];
     let prevented = false;
     for (const e of events) {
-      const r = step(state, e);
+      const r = hostStep(state, e);
       state = r.state;
       prevented = r.effects.some((f) => f.type === "prevent");
       for (const f of r.effects) {
@@ -1037,7 +1068,7 @@ describe("a swipe owing more than the server can take", () => {
     let state = s;
     const wheels: string[] = [];
     for (let t = t0; state.frames && t < t0 + 1_000_000; t += 16) {
-      const r = step(state, { type: "frame", t, now: t, sendable: true });
+      const r = hostStep(state, { type: "frame", t, now: t, sendable: true });
       state = r.state;
       for (const f of r.effects) {
         if (f.type === "wheel") {

@@ -3600,12 +3600,26 @@ describe("a host callback inside a fling's payload", () => {
 });
 
 describe("a host callback inside the last frame of a drain", () => {
-  it("that wheels a physical mouse there sends no more of that frame's payloads", () => {
+  const interrupts: Record<string, (term: HTMLElement, mouse: MouseController) => void> = {
+    "wheels a physical mouse there": (term) => {
+      term.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -10, clientX: 16, clientY: 200, bubbles: true }),
+      );
+    },
+    "says another control took the terminal's focus": (_term, mouse) => {
+      mouse.interruptGesture();
+    },
+    "blurs the window": () => {
+      window.dispatchEvent(new FocusEvent("blur"));
+    },
+  };
+
+  it.each(Object.keys(interrupts))("that %s sends no more of that frame's payloads", (name) => {
     track();
     const term = document.createElement("div");
     const payloads: string[] = [];
     let armed = false;
-    registerForDispose(
+    const mouse: MouseController = registerForDispose(
       createMouseController({
         modes,
         sendReport: () => true,
@@ -3613,9 +3627,7 @@ describe("a host callback inside the last frame of a drain", () => {
           payloads.push(d);
           if (armed) {
             armed = false;
-            term.dispatchEvent(
-              new WheelEvent("wheel", { deltaY: -10, clientX: 16, clientY: 200, bubbles: true }),
-            );
+            interrupts[name]?.(term, mouse);
           }
           return true;
         },
@@ -3731,6 +3743,93 @@ describe("the payload allowance meters a payload when it leaves", () => {
     runFrames(1040, 1040 + 16 * 400);
     expect(times).toHaveLength(300);
     expect(allowed(times)).toBe(true);
+  });
+
+  // A controller at 1 px rows whose batch sender runs `inside` on its first call.
+  function sending(inside: (term: HTMLElement, mouse: MouseController) => boolean = () => true): {
+    term: HTMLElement;
+    times: number[];
+    sent: string[];
+  } {
+    track();
+    const term = document.createElement("div");
+    const times: number[] = [];
+    const sent: string[] = [];
+    const mouse: MouseController = registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: () => true,
+        sendReportBatch: (d) => {
+          const first = times.length === 0;
+          if (!first || inside(term, mouse)) {
+            times.push(now);
+            sent.push(...splitReports(d));
+            return true;
+          }
+          return false;
+        },
+        cellSize: () => ({ width: 8, height: 1 }),
+        termElement: () => term,
+      }),
+    );
+    return { term, times, sent };
+  }
+
+  it("a sender interrupted in its first payload leaves the payloads it never sent to the next swipe", () => {
+    const { term, times } = sending((_term, mouse) => {
+      mouse.interruptGesture();
+      return true;
+    });
+    start(term, { x: 16, y: 3000 }, 1000);
+    // 1200 rows: 120 payloads charged at 1016, one of them sent.
+    move(term, { x: 16, y: 1800 }, 1016);
+    expect(times).toHaveLength(1);
+    end(term, { x: 16, y: 1800 }, 1020);
+    start(term, { x: 16, y: 3000 }, 1030);
+    // 119 payloads left and 7.5 refilled since: the whole burst again.
+    move(term, { x: 16, y: 1800 }, 1046);
+    expect(times).toHaveLength(121);
+    expect(allowed(times)).toBe(true);
+  });
+
+  it("payloads a sender refuses are neither charged nor sent again", () => {
+    let refuse = true;
+    const { term, sent } = sending(() => !refuse);
+    start(term, { x: 16, y: 3000 }, 1000);
+    // 480 rows: 120 payloads, every one refused.
+    move(term, { x: 16, y: 2520 }, 1016);
+    refuse = false;
+    // 480 more 16 ms on: the whole burst, carrying only these rows.
+    move(term, { x: 16, y: 2040 }, 1032);
+    expect(sent).toEqual(Array<string>(480).fill(wheel(65, 3, 3001)));
+  });
+
+  it("a move a sender dispatches 8 ms into a burst waits behind it, within the allowance", () => {
+    const { term, times, sent } = sending((t) => {
+      move(t, { x: 16, y: 1700 }, 1024);
+      return true;
+    });
+    start(term, { x: 16, y: 3000 }, 1000);
+    // 1200 rows: 120 payloads charged at 1016, the first leaving then, the rest at 1024.
+    move(term, { x: 16, y: 1800 }, 1016);
+    runFrames(1040, 1040 + 16 * 400);
+    expect(allowed(times)).toBe(true);
+    expect(sent).toEqual(Array<string>(1300).fill(wheel(65, 3, 3001)));
+  });
+
+  it("a reversal a sender dispatches with the allowance to spare goes out after the rows before it", () => {
+    const { term, sent } = sending((t) => {
+      move(t, { x: 16, y: 2880 }, 1017);
+      return true;
+    });
+    start(term, { x: 16, y: 3000 }, 1000);
+    // 160 rows: 40 payloads, then 40 rows back while the first leaves.
+    move(term, { x: 16, y: 2840 }, 1016);
+    runFrames(1032, 1032 + 16 * 10);
+    expect(sent).toEqual([
+      ...Array<string>(160).fill(wheel(65, 3, 3001)),
+      ...Array<string>(40).fill(wheel(64, 3, 3001)),
+    ]);
   });
 
   function gone(): {

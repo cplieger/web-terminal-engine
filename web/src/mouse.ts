@@ -860,18 +860,22 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
     let wheels: Wheels | null = null;
     for (const fx of r.effects) {
-      if (!live()) {
-        break;
-      }
       if (fx.type === "wheel") {
         const per = reportsPerPayload(encodeSGR(fx.button, fx.col, fx.row, false));
-        wheels ??= { anchor: { col: fx.col, row: fx.row, perPayload: per }, runs: [], at: null };
+        wheels ??= {
+          anchor: { col: fx.col, row: fx.row, perPayload: per },
+          runs: [],
+          charged: 0,
+          departed: 0,
+          at: null,
+        };
+        wheels.charged += Math.ceil(fx.count / per);
         // After one effect went back, none of the later ones go out.
         const left = wheels.runs.length === 0 ? sendWheel(fx, live, charged, wheels) : fx.count;
         if (left > 0) {
           wheels.runs.push({ button: fx.button, count: left });
         }
-      } else if (fx.type === "history") {
+      } else if (fx.type === "history" && live()) {
         const room = scrollHistory?.(fx.deltaPx) ?? 0;
         if (live()) {
           dispatch({ type: "history", room });
@@ -881,31 +885,40 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     if (wheels !== null) {
       const { anchor, at } = wheels;
       const runs = live() ? wheels.runs : [];
-      const payloads = runs.reduce((n, w) => n + Math.ceil(w.count / anchor.perPayload), 0);
-      dispatch({ type: "sent", anchor, runs, payloads, at: at ?? charged });
+      dispatch({
+        type: "sent",
+        anchor,
+        runs,
+        payloads: wheels.charged - wheels.departed,
+        at: at ?? charged,
+      });
     }
     return suppressed;
   }
 
-  // A step's wheel reports: the runs left unsent, and when the last payload left.
+  // A step's wheel reports: the runs left unsent, the payloads charged and
+  // those that left, and when the last one left.
   interface Wheels {
     anchor: WheelAnchor;
     runs: WheelRun[];
+    charged: number;
+    departed: number;
     at: number | null;
   }
 
   // Sends a wheel effect a payload at a time through the batch sender there is
-  // at that payload, and returns how many reports go back unsent, with their
-  // charge: those with no sender, and any but the step's first payload leaving
-  // more than STALE_CHARGE_MS after `charged`. A refused report still counts: a
-  // wheel report is best-effort and a retry would scroll a repainted screen.
+  // at that payload, while the step's effects are live, and returns how many
+  // reports go back unsent: those with no sender, and any but the step's first
+  // payload leaving more than STALE_CHARGE_MS after `charged`. A refused report
+  // is dropped: a wheel report is best-effort and a retry would scroll a
+  // repainted screen.
   function sendWheel(
     fx: Extract<GestureEffect, { type: "wheel" }>,
     live: () => boolean,
     charged: number,
     out: Wheels,
   ): number {
-    if (!modes.isKnown()) {
+    if (!live() || !modes.isKnown()) {
       return 0;
     }
     cancelPendingMotion();
@@ -919,8 +932,10 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         return left;
       }
       const n = Math.min(per, left);
-      h.sendReportBatch(report.repeat(n));
-      out.at = performance.now();
+      if (h.sendReportBatch(report.repeat(n))) {
+        out.departed++;
+        out.at = performance.now();
+      }
       left -= n;
     }
     return 0;

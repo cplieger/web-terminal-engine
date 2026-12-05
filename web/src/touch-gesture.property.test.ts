@@ -310,6 +310,12 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       lifting,
     };
     state = r.state;
+    // The host answers a step's wheel effects once its reports have left.
+    const wheel = r.effects.find((f) => f.type === "wheel");
+    if (wheel !== undefined) {
+      const anchor = { col: wheel.col, row: wheel.row, perPayload: 1 };
+      state = step(state, { type: "sent", anchor, runs: [], payloads: 0, at: t }).state;
+    }
   };
   // A reset ends any fling and makes every touch so far the terminal's.
   const resetAll = (cause: "disarm" | "reset") => {

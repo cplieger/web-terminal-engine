@@ -895,7 +895,7 @@ func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 		m.dropFromOrderLocked(id)
 		m.dropFromLayoutLocked(id)
 		// Under m.mu, so a Shutdown that follows the removal saves this gen.
-		gen = m.saver.changed()
+		gen = m.saver.removedSession(s.handler.resume)
 	}
 	m.mu.Unlock()
 	if !ok {

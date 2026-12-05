@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -58,11 +59,20 @@ type sessionSaver struct {
 	done    chan struct{}
 	savedCh chan struct{}
 	last    []byte
+	// removed holds closed sessions' records until a save covering their
+	// removal returns nil, so a handler the host kept stops reporting them.
+	removed []removedRecord
 	// gen counts changes; saved is the highest gen a successful save covered.
 	gen     atomic.Uint64
 	saved   uint64
 	mu      sync.Mutex
 	failing bool
+}
+
+// removedRecord is a removed session's records and its removal's gen.
+type removedRecord struct {
+	r   *resumeRecords
+	gen uint64
 }
 
 // saveJob is one capture's set and the records to publish once it is saved;
@@ -110,6 +120,26 @@ func (s *sessionSaver) changed() uint64 {
 		return 0
 	}
 	gen := s.gen.Add(1)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return gen
+}
+
+// removedSession records a session's removal as changed does; once a save
+// covering it returns nil, r publishes no record. Called under the lock that
+// removed the session, so a save that covers the gen never misses r.
+func (s *sessionSaver) removedSession(r *resumeRecords) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	gen := s.gen.Add(1)
+	if r != nil {
+		s.removed = append(s.removed, removedRecord{r: r, gen: gen})
+	}
+	s.mu.Unlock()
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -183,6 +213,13 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 	}
 	s.mu.Lock()
 	s.saved = max(s.saved, gen)
+	s.removed = slices.DeleteFunc(s.removed, func(d removedRecord) bool {
+		if d.gen > s.saved {
+			return false
+		}
+		d.r.publish(math.MaxUint64, nil)
+		return true
+	})
 	close(s.savedCh)
 	s.savedCh = make(chan struct{})
 	s.mu.Unlock()

@@ -467,6 +467,25 @@ func TestSessionSetSave_deleteAnswersOnceSaved(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_deletedSessionReportsNoRecord: once a DELETE answered
+// 204, a handler the host kept reports no record, as the saved set holds none.
+func TestSessionSetSave_deletedSessionReportsNoRecord(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	h := handlerOf(t, m, id)
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s, want 204", rec.Code, rec.Body.String())
+	}
+	assertNoResume(t, h)
+}
+
 // TestSessionSetSave_deleteDuringShutdown: a Shutdown that lands after a
 // DELETE removed its session saves the set without it, so the DELETE answers
 // 204 rather than waiting for a save the stopped worker never makes.

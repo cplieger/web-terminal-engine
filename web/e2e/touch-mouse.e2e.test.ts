@@ -116,9 +116,9 @@ function wheelCells(log: string): Set<string> {
   );
 }
 
-// The page records the time of each wheel report the client sends, the time
-// each "reports N" count of the program's repaint first appears in the output,
-// the last touchstart's time and target, and how many reports animation frames
+// The page records the time of each wheel and button report the client sends,
+// the time each "reports N" count of the program's repaint first appears in the
+// output, the last touch's start time, target and end time, and how many reports animation frames
 // that began after that touch's touchend sent: no touchend is dispatched inside
 // a frame callback, so none of those is a send of the lift itself.
 async function openTerminal(
@@ -131,7 +131,9 @@ async function openTerminal(
   await page.evaluate((touchAction) => {
     const probe: Probe = {
       reports: [],
+      buttons: [],
       paints: {},
+      touchEndAt: 0,
       touchStartAt: 0,
       touchTarget: null,
       lifted: false,
@@ -170,7 +172,11 @@ async function openTerminal(
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (this: WebSocket, data) {
       const now = performance.now();
-      const reports = decode(data).split("\x1b[<6").length - 1;
+      const text = decode(data);
+      const reports = text.split("\x1b[<6").length - 1;
+      for (let k = text.split("\x1b[<0;").length - 1; k > 0; k--) {
+        probe.buttons.push(now);
+      }
       for (let k = 0; k < reports; k++) {
         if (coastFrame) {
           probe.coastSends++;
@@ -199,6 +205,7 @@ async function openTerminal(
           "touchend",
           () => {
             probe.lifted = true;
+            probe.touchEndAt = performance.now();
           },
           { once: true },
         );
@@ -437,13 +444,21 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+[Mm]`, "g"))).toBeNull();
   });
 
-  test("a tap reaches the program as one press and one release", async ({ page }) => {
+  // The press leaves the client within 100 ms of the lift, so a tap that
+  // waited out a 300 ms activation delay fails here, whatever the PTY's latency.
+  test("a tap reaches the program as one press and one release, sent at its lift", async ({
+    page,
+  }) => {
     await page.touchscreen.tap(100, 170);
     await expect.poll(() => count(readLog(log), "m"), { timeout: 3000 }).toBeGreaterThan(0);
     const got = await settledLog(log);
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+M`, "g"))).toHaveLength(1);
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+m`, "g"))).toHaveLength(1);
     expect(count(got, WHEEL_UP) + count(got, WHEEL_DOWN)).toBe(0);
+    const { buttons, touchEndAt } = await page.evaluate(() => window.__probe!);
+    expect(buttons).toHaveLength(2);
+    expect(touchEndAt).toBeGreaterThan(0);
+    expect(buttons[0]! - touchEndAt).toBeLessThan(100);
   });
 
   // One row per step, each sent only after the program's repaint showed the
@@ -653,8 +668,10 @@ declare global {
 
 interface Probe {
   reports: number[];
+  buttons: number[];
   paints: Record<string, number>;
   touchStartAt: number;
+  touchEndAt: number;
   touchTarget: EventTarget | null;
   // The last touch's touchend reached its target.
   lifted: boolean;

@@ -818,6 +818,38 @@ func TestSessionSetSave_deferredEntry(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_callerLayoutAfterRestore: a restore that keeps its
+// progress (a deferred entry) saves the panes the set held when it was
+// called, whatever the caller writes through the set's layout afterwards.
+func TestSessionSetSave_callerLayoutAfterRestore(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "alias-0"}, {Alias: "alias-1"}, {Alias: "alias-2"}},
+		Layout:   SessionSetLayout{Left: new(0), Right: new(2), Selected: PaneRight, Handle: 0.5, Open: true},
+	}
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Alias: e.Alias, Defer: i == 1}, true
+	})
+	if err != nil || res.Deferred != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 1 deferred", res, err)
+	}
+	panes := func(n int) func(SessionSet) bool {
+		return func(s SessionSet) bool {
+			return len(s.Sessions) == n && s.Layout.Left != nil && *s.Layout.Left == 0 &&
+				s.Layout.Right != nil && *s.Layout.Right == 2
+		}
+	}
+	l.awaitSaved(t, "holding the stored panes after the restore", panes(3))
+	*stored.Layout.Left, *stored.Layout.Right = 1, 1
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "holding the stored panes after the caller rewrote its layout", panes(4))
+}
+
 // TestSessionSetSave_restoresOnce: a second RestoreSessionSet is refused
 // while the first restore's deferred or unreached entries are saved, so they
 // stay in every save.

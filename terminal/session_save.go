@@ -373,9 +373,11 @@ func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint6
 			stored[i] = entryForPlan(entries[i], trusted).ProgramResume
 		}
 	}
+	layout := set.Layout
+	layout.Left, layout.Right = clonePtr(layout.Left), clonePtr(layout.Right)
 	return &restoreProgress{
 		entries: entries, stored: stored, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
-		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout,
+		deferred: make([]bool, len(entries)), trusted: trusted, layout: layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}
 }

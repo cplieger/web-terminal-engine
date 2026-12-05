@@ -701,11 +701,11 @@ const (
 // clonePaneLayout copies l with fresh allocations for its sides, which are
 // pointers a body or a reader could write through, as SetSessionOrder's slice.
 func clonePaneLayout(l PaneLayout) PaneLayout {
-	l.Left, l.Right = cloneID(l.Left), cloneID(l.Right)
+	l.Left, l.Right = clonePtr(l.Left), clonePtr(l.Right)
 	return l
 }
 
-func cloneID(p *SessionID) *SessionID {
+func clonePtr[T any](p *T) *T {
 	if p == nil {
 		return nil
 	}

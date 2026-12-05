@@ -484,10 +484,10 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
-		if old := m.restore; old != nil && old.src == set {
+		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, set.Sessions, sameEntry) {
 			// Shared, so this restore publishes the records the last save
-			// of WithPendingRestore's set holds (fitSessionSet may have
-			// trimmed one) and a save still in flight records here too.
+			// of the same entries holds (fitSessionSet may have trimmed
+			// one) and a save still in flight records here too.
 			progress.stored = old.stored
 		}
 		m.restore = progress
@@ -566,6 +566,16 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 		}
 	}
 	return res, nil
+}
+
+// sameEntry reports whether a and b hold the same entry, record included.
+func sameEntry(a, b SessionSetEntry) bool {
+	ra, rb := a.ProgramResume, b.ProgramResume
+	a.ProgramResume, b.ProgramResume = nil, nil
+	if a != b || (ra == nil) != (rb == nil) {
+		return false
+	}
+	return ra == nil || ra.Expires.Equal(rb.Expires) && ra.Cwd == rb.Cwd && slices.Equal(ra.Argv, rb.Argv)
 }
 
 // entryForPlan is e with its own copy of the record, or none when the set is

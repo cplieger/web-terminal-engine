@@ -377,8 +377,6 @@ func (m *SessionManager) storedRecordsOf(p *restoreProgress, sessions []SessionS
 // restoreProgress is a RestoreSessionSet's state for the save capture.
 // Guarded by the manager's mu.
 type restoreProgress struct {
-	// src is the set the progress was built from, only for identity.
-	src     *SessionSet
 	entries []SessionSetEntry
 	// stored holds, per stored index, the record the last saved set held
 	// for the entry, nil for none: what readers see of a session replacing
@@ -415,7 +413,7 @@ func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint6
 	layout := set.Layout
 	layout.Left, layout.Right = clonePtr(layout.Left), clonePtr(layout.Right)
 	return &restoreProgress{
-		src: set, entries: entries, stored: stored, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
+		entries: entries, stored: stored, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
 		deferred: make([]bool, len(entries)), trusted: trusted, layout: layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}

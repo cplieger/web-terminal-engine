@@ -313,3 +313,71 @@ func TestRestoreSessionSet_otherSetThanPending(t *testing.T) {
 		t.Errorf("ProgramResume() = %+v, %v; want the restored set's other-a", rec, ok)
 	}
 }
+
+// restoreAll is a RestorePlan creating every entry with a resumable program.
+func restoreAll(t *testing.T) RestorePlan {
+	return func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		spec := specFor(e)
+		spec.Build = resumeFactory(t)
+		return spec, true
+	}
+}
+
+// cancelledRestore runs a restore of set that stops before its first entry.
+func cancelledRestore(t *testing.T, m *SessionManager, set *SessionSet) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if res, err := m.RestoreSessionSet(ctx, set, restoreAll(t)); !errors.Is(err, context.Canceled) || len(res.Restored) != 0 {
+		t.Fatalf("cancelled RestoreSessionSet = %+v, %v; want nothing restored, context.Canceled", res, err)
+	}
+}
+
+// TestRestoreSessionSet_reusedSetLonger: a restore stopped before its first
+// entry, then retried with the same variable holding more entries, restores
+// each entry with its own record.
+func TestRestoreSessionSet_reusedSetLonger(t *testing.T) {
+	own := processUID()
+	rec := func(argv string) *ProgramResume { return &ProgramResume{Argv: []string{argv}} }
+	set := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "a", ProgramResume: rec("prog-a")}}}
+	l := newSaveLog()
+	m := savingManager(t, l)
+	cancelledRestore(t, m, &set)
+	set.Sessions = []SessionSetEntry{
+		{Alias: "a", ProgramResume: rec("prog-a")},
+		{Alias: "b", ProgramResume: rec("prog-b")},
+		{Alias: "c", ProgramResume: rec("prog-c")},
+	}
+	l.hold(t)
+	res, err := m.RestoreSessionSet(t.Context(), &set, restoreAll(t))
+	if err != nil || len(res.Restored) != 3 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 3 restored", res, err)
+	}
+	for _, r := range res.Restored {
+		want := set.Sessions[r.Index].ProgramResume.Argv[0]
+		if got, ok := handlerOf(t, m, r.Info.ID).ProgramResume(); !ok || got.Argv[0] != want {
+			t.Errorf("index %d: ProgramResume() = %+v, %v; want %s", r.Index, got, ok, want)
+		}
+	}
+}
+
+// TestRestoreSessionSet_reusedSetOtherUser: a retry with the same variable
+// and the same entries, now saved under another user, resumes no record.
+func TestRestoreSessionSet_reusedSetOtherUser(t *testing.T) {
+	own := processUID()
+	set := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{
+		{Alias: "a", ProgramResume: &ProgramResume{Argv: []string{"prog-a"}}},
+	}}
+	l := newSaveLog()
+	m := savingManager(t, l)
+	cancelledRestore(t, m, &set)
+	set.UID = new(own + 1)
+	l.hold(t)
+	res, err := m.RestoreSessionSet(t.Context(), &set, restoreAll(t))
+	if err != nil || len(res.Restored) != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 1 restored", res, err)
+	}
+	if rec, ok := handlerOf(t, m, res.Restored[0].Info.ID).ProgramResume(); ok {
+		t.Errorf("ProgramResume() = %+v; want none for another user's set", rec)
+	}
+}

@@ -133,10 +133,11 @@ func TestRestoreSessionSet_retryWithNothingRetained(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newSaveLog()
-			m := NewSessionManager(catFactory, WithManagerLogger(nil))
+			var m *SessionManager
 			if tc.saves {
 				m = savingManager(t, l)
 			} else {
+				m = NewSessionManager(catFactory, WithManagerLogger(nil))
 				t.Cleanup(func() { shutdownManager(t, m) })
 			}
 			if err := tc.first(m); err != nil && !errors.Is(err, context.Canceled) {

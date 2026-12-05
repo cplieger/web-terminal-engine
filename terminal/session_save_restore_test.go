@@ -248,3 +248,30 @@ func TestRestoreSessionSet_planEditsDoNotPublish(t *testing.T) {
 		t.Errorf("the caller's set changed to %q", got)
 	}
 }
+
+// TestRestoreSessionSet_otherSetThanPending: a restore of a set other than
+// WithPendingRestore's, of the same length, reports its own records.
+func TestRestoreSessionSet_otherSetThanPending(t *testing.T) {
+	own := processUID()
+	setOf := func(argv string) SessionSet {
+		return SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{
+			{Alias: "a", ProgramResume: &ProgramResume{Argv: []string{argv}}},
+		}}
+	}
+	pending, other := setOf("pending-a"), setOf("other-a")
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&pending))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	l.hold(t)
+	res, err := m.RestoreSessionSet(t.Context(), &other, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		spec := specFor(e)
+		spec.Build = resumeFactory(t)
+		return spec, true
+	})
+	if err != nil || len(res.Restored) != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 1 restored", res, err)
+	}
+	if rec, ok := handlerOf(t, m, res.Restored[0].Info.ID).ProgramResume(); !ok || rec.Argv[0] != "other-a" {
+		t.Errorf("ProgramResume() = %+v, %v; want the restored set's other-a", rec, ok)
+	}
+}

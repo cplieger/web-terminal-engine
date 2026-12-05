@@ -484,7 +484,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
-		if old := m.restore; old != nil && len(old.stored) == len(progress.stored) {
+		if old := m.restore; old != nil && old.src == set {
 			// Shared, so a save of WithPendingRestore's set still in flight
 			// records into this restore's view too.
 			progress.stored = old.stored

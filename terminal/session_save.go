@@ -396,7 +396,7 @@ type restoreProgress struct {
 	next                int
 	orderGen, layoutGen uint64
 	// trusted is whether the set's records may be kept: it was saved under
-	// this process's effective user id.
+	// this process's user id (ownUID).
 	trusted bool
 }
 

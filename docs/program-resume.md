@@ -10,7 +10,7 @@ Pass `WithProgramResume(true)` to `NewHandler`, or to every handler your session
 
 With the option on, the engine creates a new random token for each session. The token is 26 characters from a cryptographic random source, and the first process of the session receives it as `OSC7577_TOKEN`. A program that finds the variable knows it can report. A program that does not find it has no token, so it never reports.
 
-The engine assumes the server's process credential is fixed for the manager's life. It reads the effective user id when it captures, parses or restores a session set, and does not follow a change made while sessions run. A process whose real and effective user ids differ owns no user id: it stores no record and resumes none.
+The engine assumes the server's process credential is fixed for the manager's life. It reads the real and effective user ids when it captures, parses or restores a session set, and does not follow a change made while sessions run. A process whose real and effective user ids differ owns no user id: it stores no record and resumes none.
 
 Whether the option is on or off, the engine removes `OSC7577_TOKEN` from the server's own environment and from `WithEnv` before it starts a process. A server started inside another terminal therefore never passes that terminal's token on, as the protocol requires.
 
@@ -68,7 +68,7 @@ A host that saves the records builds its manager with `WithSessionSetSave`, as [
 
 ## Resuming a record
 
-`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`, when the set was saved under this process's effective user id; otherwise the entries arrive without records. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, so a set saved before the program reports again still holds it. The restored record ends like any other: at the first report the session accepts or rejects with a usable `pid`, or one second after the first process exits on its own. A record that breaks the `argv` and `cwd` rules is ignored.
+`RestoreSessionSet` hands each entry, record included, to your `RestorePlan`, when the set was saved under the server's user id, which a process whose real and effective ids differ does not have; otherwise the entries arrive without records. To resume it, build the session's handler with `WithRestoredProgram(record)` beside `WithProgramResume(true)`, and start the command you derive from the record. The new session holds the record from its first moment, so a set saved before the program reports again still holds it. The restored record ends like any other: at the first report the session accepts or rejects with a usable `pid`, or one second after the first process exits on its own. A record that breaks the `argv` and `cwd` rules is ignored.
 
 A host that runs a record owes the protocol these rules:
 

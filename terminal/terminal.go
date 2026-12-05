@@ -10,8 +10,8 @@
 // docs/wire-protocol.md has the full format.
 //
 // A manager's process credential is fixed for its life: the engine reads the
-// effective user id when it parses, restores or captures a session set, and
-// does not follow a change made while sessions run.
+// real and effective user ids when it parses, restores or captures a session
+// set, and does not follow a change made while sessions run.
 package terminal
 
 import (

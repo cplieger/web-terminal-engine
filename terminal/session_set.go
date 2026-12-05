@@ -22,8 +22,8 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
-	// UID is the effective user id at capture (ownUID), nil where it has none,
-	// which stores no record. RestoreSessionSet hands plan no record
+	// UID is this process's user id at capture (ownUID), nil where it has
+	// none, which stores no record. RestoreSessionSet hands plan no record
 	// unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
@@ -202,8 +202,8 @@ func fitSessionSet(set *SessionSet) {
 // ParseSessionSet decodes and validates bytes a host stored. Every refusal
 // wraps ErrInvalidSessionSet with the first broken rule. Unknown fields are
 // ignored, so a later version-1 field does not break a downgrade. Records are
-// read and checked only when the set's UID is this process's effective user
-// id; otherwise RestoreSessionSet would never hand them over, so they are
+// read and checked only when the set's UID is this process's user id
+// (ownUID); otherwise RestoreSessionSet would never hand them over, so they are
 // dropped unread and a record no one may resume cannot cost the tabs. A
 // record past its Expires is dropped.
 func ParseSessionSet(data []byte) (SessionSet, error) {
@@ -467,8 +467,8 @@ type RestoreResult struct {
 // returns ErrRestoreRunning while another call runs, ErrRestoreDone while a
 // saving manager still saves an earlier call's entries, and ctx.Err() or
 // ErrManagerClosed with the partial result when it stopped early. set is only
-// read. plan gets an entry's record only when set.UID is this process's
-// effective user id and before its Expires; docs/session-restore.md has more.
+// read. plan gets an entry's record only when set.UID is this process's user
+// id (ownUID) and before its Expires; docs/session-restore.md has more.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {

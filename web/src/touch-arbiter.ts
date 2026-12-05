@@ -11,16 +11,17 @@ import {
   type GestureState,
   type GestureStep,
 } from "./touch-gesture.js";
+import { isNode } from "./touch-path.js";
 
 /** A live terminal on the document, as its mouse controller registers it. */
 export interface ArbiterMember {
   /** The gesture now, after the controller caught up with its context. */
   state(): GestureState;
-  /** Adopts `r`, the member's transition for `e`; true when it claimed `e`. */
-  apply(r: GestureStep, e: Event): boolean;
-  /** Whether `e` reached the member's element. */
-  inside(e: Event): boolean;
-  /** `e` goes on to the page: a physical event, or a touch's that no gesture claimed. */
+  /** Adopts `r`, its transition from `from` for `e`, unless its gesture moved on since; true when it claimed `e`. */
+  apply(from: GestureState, r: GestureStep, e: Event): boolean;
+  /** The element the member's terminal listens on, or null once it detached. */
+  element(): Element | null;
+  /** `e` reached the member's terminal and goes on to its report: a physical event, or a touch's that no gesture claimed. */
   pass(e: MouseEvent, kind: ButtonKind, physical: boolean): void;
 }
 
@@ -34,6 +35,8 @@ export interface Membership {
   pointer(e: PointerEvent): void;
   /** Whether a mouse move came from a touch. */
   fromTouch(e: MouseEvent): boolean;
+  /** Whether `node` is in the member's terminal and in no terminal inside it. */
+  holds(node: Node): boolean;
   /**
    * Leaves the arbiter. `owed` is the gesture the member ends with: its touches
    * keep their compatibility events, each until its lift is seen or a later
@@ -72,6 +75,7 @@ export function joinArbiter(doc: Document, m: ArbiterMember): Membership {
     touch,
     pointer,
     fromTouch: (e) => fromTouch(doc, e, "move"),
+    holds: (node) => holderOf(arbiter, node) === m,
     leave(owed) {
       if (left) {
         return;
@@ -187,11 +191,9 @@ function button(e: MouseEvent): void {
   }
   p.seen.add(e);
   const kind: ButtonKind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "click";
-  const members = [...a.live];
+  const holder = holderAt(a, e);
   if (!fromTouch(doc, e, kind)) {
-    for (const m of members) {
-      m.pass(e, kind, true);
-    }
+    holder?.pass(e, kind, true);
     return;
   }
   const event: GestureEvent & { readonly type: "mouse"; readonly source: "touch" } = {
@@ -202,31 +204,65 @@ function button(e: MouseEvent): void {
     x: e.clientX,
     y: e.clientY,
   };
+  // A member's read can run a host callback that disposes another member, which
+  // then retires its gesture; so the retired list is taken after every read.
+  const read = [...a.live].map((m) => ({ m, from: m.state() }));
+  const members = read.filter((x) => a.live.has(x.m));
   const retired = a.retired.length;
-  const { index, steps } = arbitrate([...a.retired, ...members.map((m) => m.state())], event);
+  const { index, steps } = arbitrate([...a.retired, ...members.map((x) => x.from)], event);
   a.retired = steps.slice(0, retired).map((s) => s.state);
   let claimed = false;
-  members.forEach((m, k) => {
+  members.forEach(({ m, from }, k) => {
     const r = steps[retired + k];
-    if (r !== undefined && m.apply(r, e)) {
+    if (r !== undefined && m.apply(from, r, e)) {
       claimed = true;
     }
   });
   // A touch's event that lands off its own terminal is aimed at what the page
   // showed there before; nothing else may take it.
-  const owner = index === null ? undefined : index < retired ? null : members[index - retired];
-  if (owner === null || (owner !== undefined && !owner.inside(e))) {
+  const owner = index === null ? undefined : index < retired ? null : members[index - retired]?.m;
+  if (owner === null || (owner !== undefined && owner !== holder)) {
     claimed = true;
   }
   if (claimed) {
     e.preventDefault();
     e.stopImmediatePropagation();
   } else {
-    for (const m of members) {
-      m.pass(e, kind, false);
-    }
+    holder?.pass(e, kind, false);
   }
   sweep(doc);
+}
+
+// The member whose terminal holds `node`: its innermost ancestor's, across
+// shadow roots (https://dom.spec.whatwg.org/#concept-shadow-including-inclusive-ancestor).
+function holderOf(a: Arbiter, node: Node): ArbiterMember | undefined {
+  const byElement = new Map([...a.live].map((m) => [m.element(), m]));
+  for (let n: Node | null = node; n !== null;) {
+    const m = byElement.get(n as Element);
+    if (m !== undefined) {
+      return m;
+    }
+    n = n.parentNode ?? (n as Partial<ShadowRoot>).host ?? null;
+  }
+  return undefined;
+}
+
+// At the document an event from inside a shadow root is retargeted to its host
+// (https://dom.spec.whatwg.org/#retarget), and a closed root's nodes are left
+// off the path, so where the path stops at a member's closed host, the node
+// under the event's point in that root stands for its target.
+function holderAt(a: Arbiter, e: MouseEvent): ArbiterMember | undefined {
+  const path = e.composedPath();
+  let node = path[0];
+  for (const m of a.live) {
+    const root = m.element()?.getRootNode();
+    const host = (root as Partial<ShadowRoot> | undefined)?.host;
+    if (host !== undefined && root !== undefined && path.includes(host) && !path.includes(root)) {
+      node = (root as ShadowRoot).elementFromPoint(e.clientX, e.clientY) ?? node;
+      break;
+    }
+  }
+  return node !== undefined && isNode(node) ? holderOf(a, node) : undefined;
 }
 
 function pointer(e: PointerEvent): void {

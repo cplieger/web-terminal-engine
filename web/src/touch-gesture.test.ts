@@ -1295,6 +1295,17 @@ describe("taps on both sides of a session switch at nearby points", () => {
   });
 });
 
+// Each event's verdict across a document's terminals: whether the terminal took it.
+const verdicts = (initial: readonly GestureState[], events: readonly TouchMouse[]): boolean[] => {
+  let s = initial;
+  return events.map((e) => {
+    const r = arbitrate(s, { ...e, source: "touch" });
+    s = r.steps.map((x) => x.state);
+    const taker = r.index === null ? undefined : r.steps[r.index];
+    return taker?.effects.some((f) => f.type === "suppress") === true;
+  });
+};
+
 describe("taps on two terminals at nearby points, one held through its session switch", () => {
   // A's finger held through its switch, lifted with an uncancelable end; then B's tap 12 px away.
   const states = (): GestureState[] => [
@@ -1305,20 +1316,47 @@ describe("taps on two terminals at nearby points, one held through its session s
     ]),
     run(tracking(), [start(60, point(B, 112, 100)), end(100, [point(B, 112, 100)])]),
   ];
-  const verdicts = (events: readonly TouchMouse[]): boolean[] => {
-    let s = states();
-    return events.map((e) => {
-      const r = arbitrate(s, { ...e, source: "touch" });
-      s = r.steps.map((x) => x.state);
-      const taker = r.index === null ? undefined : r.steps[r.index];
-      return taker?.effects.some((f) => f.type === "suppress") === true;
-    });
-  };
-
   for (const order of Object.keys(orders)) {
     it(`${order}: every event is the terminal's`, () => {
-      expect(verdicts(delivered(order, 100, 112))).toEqual(Array<boolean>(6).fill(true));
+      expect(verdicts(states(), delivered(order, 100, 112))).toEqual(Array<boolean>(6).fill(true));
     });
+  }
+});
+
+describe("taps at nearby points that the events cannot tell apart", () => {
+  const tapAt = (id: number, x: number, t: number): GestureEvent[] => [
+    start(t, point(id, x, 100)),
+    end(t + 20, [point(id, x, 100)]),
+  ];
+  // A's touch caught A's fling and was held through A's session switch, lifted with an uncancelable end.
+  const caught = (): GestureState =>
+    run(fixtures["wheel fling"]().state, [
+      start(60, point(C, 100, 100)),
+      { type: "disarm" },
+      end(76, [point(C, 100, 100)], [], false),
+    ]);
+  const cases: Record<string, { states: () => GestureState[]; taken: boolean }> = {
+    "a fling's catch on A held through its switch, then an ordinary tap on B": {
+      states: () => [caught(), run(tracking(), tapAt(B, 112, 80))],
+      taken: true,
+    },
+    "ordinary taps on two terminals": {
+      states: () => [run(tracking(), tapAt(A, 100, 0)), run(tracking(), tapAt(B, 112, 40))],
+      taken: true,
+    },
+    "ordinary taps on one terminal": {
+      states: () => [run(tracking(), [...tapAt(A, 100, 0), ...tapAt(B, 112, 40)]), tracking()],
+      taken: false,
+    },
+  };
+  for (const [name, { states, taken }] of Object.entries(cases)) {
+    for (const order of Object.keys(orders)) {
+      it(`${name}, ${order}: ${taken ? "every event is the terminal's" : "every event reaches the host"}`, () => {
+        expect(verdicts(states(), delivered(order, 100, 112))).toEqual(
+          Array<boolean>(6).fill(taken),
+        );
+      });
+    }
   }
 });
 

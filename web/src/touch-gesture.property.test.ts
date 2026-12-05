@@ -849,8 +849,11 @@ describe("compatibility events arbitrated across the terminals of one document",
           states = r.steps.map((x) => x.state);
           const taker = r.index === null ? undefined : r.steps[r.index];
           const suppressed = taker?.effects.some((f) => f.type === "suppress") === true;
-          const nearOwned = tapsOf.some((t, j) => fits(t, tap) && sends(t) && ownedTap(j));
-          expect([r.index, suppressed]).toEqual([recipient(tap, kind), ownedTap(i) || nearOwned]);
+          const near = tapsOf.flatMap((t, j) =>
+            fits(t, tap) && sends(t) ? [`${String(t.k)}:${String(ownedTap(j))}`] : [],
+          );
+          const mixed = new Set(near).size > 1;
+          expect([r.index, suppressed]).toEqual([recipient(tap, kind), ownedTap(i) || mixed]);
         });
       }),
     );

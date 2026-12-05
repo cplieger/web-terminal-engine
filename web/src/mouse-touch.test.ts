@@ -12,6 +12,7 @@ import { createModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController, type MouseInputHandler } from "./mouse.js";
 import { createScrollController } from "./scroll.js";
 import { dropRetired } from "./touch-arbiter.js";
+import { disposeAllFixtures } from "./test-helpers/dispose-registry.js";
 import { createEngineFixture, registerForDispose } from "./test-helpers/engine-fixture.js";
 
 type MouseController = ReturnType<typeof createMouseController>;
@@ -60,9 +61,12 @@ beforeEach(() => {
   vi.spyOn(performance, "now").mockImplementation(() => now);
 });
 
-// A controller disposed under a finger leaves its gesture with the document's
-// arbiter, which outlives the test and would decide the next test's taps.
+// A controller disposed under a finger or inside its taps' window leaves its
+// gesture with the document's arbiter, which outlives the test and would
+// decide the next test's taps. The setup file's own disposal runs after this
+// hook, so the controllers are disposed here first.
 afterEach(() => {
+  disposeAllFixtures();
   dropRetired(document);
 });
 
@@ -4155,6 +4159,125 @@ describe("a document's terminals and their touches' mouse events", () => {
     now = 1050;
     b.link.dispatchEvent(click);
     expect([click.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+});
+
+describe("each touch and mouse event belongs to the innermost terminal it reached", () => {
+  const pin = (el: HTMLElement): void => {
+    el.style.cssText = "position: absolute; left: 0; top: 0; width: 400px; height: 400px";
+  };
+
+  it.each(["open", "closed"] as const)(
+    "%s root shared by two terminals: a tap's events on the terminal shown over it since are stopped",
+    (mode) => {
+      track(1000);
+      const host = document.createElement("div");
+      host.style.cssText = "position: fixed; left: 0; top: 0; width: 400px; height: 400px";
+      document.body.append(host);
+      onTestFinished(() => {
+        host.remove();
+      });
+      const root = host.attachShadow({ mode });
+      const aTerm = document.createElement("div");
+      const bTerm = document.createElement("div");
+      pin(aTerm);
+      pin(bTerm);
+      bTerm.style.display = "none";
+      root.append(aTerm, bTerm);
+      const a = setup(aTerm);
+      const b = setup(bTerm);
+      start(aTerm, { x: 16, y: 200 }, 1000);
+      end(aTerm, { x: 16, y: 200 }, 1040);
+      bTerm.style.display = "";
+      const events = (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+        mouseAt(type, bTerm, 16, 200, 1045 + i, "touch"),
+      );
+      expect([a.sent, b.sent, events.map((e) => e.defaultPrevented)]).toEqual([
+        [],
+        [],
+        [true, true, true],
+      ]);
+    },
+  );
+
+  function nested(): { outer: ReturnType<typeof setup>; inner: ReturnType<typeof setup> } {
+    const outerTerm = document.createElement("div");
+    const innerTerm = document.createElement("div");
+    outerTerm.append(innerTerm);
+    document.body.append(outerTerm);
+    onTestFinished(() => {
+      outerTerm.remove();
+    });
+    return { outer: setup(outerTerm), inner: setup(innerTerm) };
+  }
+
+  it("a swipe on a terminal inside another scrolls only the inner one", () => {
+    track();
+    const { outer, inner } = nested();
+    const { lift } = flick(inner.term, 1000, 3, 1);
+    runFrames(lift + 16, lift + 400);
+    expect([outer.sent.length, inner.sent.length > 0]).toEqual([0, true]);
+  });
+
+  it("a tap on a terminal inside another reports its press and release once, on the inner one", () => {
+    track(1000);
+    const { outer, inner } = nested();
+    start(inner.term, { x: 16, y: 200 }, 1000);
+    end(inner.term, { x: 16, y: 200 }, 1040);
+    const click = mouseAt("mousedown", inner.term, 16, 200, 1045);
+    mouseAt("mouseup", inner.term, 16, 200, 1046);
+    expect([outer.sent, inner.sent.length, click.defaultPrevented]).toEqual([[], 2, true]);
+  });
+
+  it("a physical click on a terminal inside another reports once, on the inner one", () => {
+    track(1000);
+    const { outer, inner } = nested();
+    physicalClick(inner.term, 16, 200, 1000);
+    expect([outer.sent, inner.sent.length]).toEqual([[], 2]);
+  });
+});
+
+describe("a terminal disposed while the document's terminals are read", () => {
+  it("keeps its lifted tap's mouse events off the terminal that disposed it", () => {
+    track(1000);
+    const mk = (): HTMLElement => {
+      const term = document.createElement("div");
+      term.style.height = "400px";
+      document.body.append(term);
+      onTestFinished(() => {
+        term.remove();
+      });
+      return term;
+    };
+    const a = setup(mk());
+    const bTerm = mk();
+    const bSent: string[] = [];
+    let disposeA = false;
+    registerForDispose(
+      createMouseController({
+        sendReport: (data) => {
+          bSent.push(data);
+          return true;
+        },
+        cellSize: () => {
+          if (disposeA) {
+            disposeA = false;
+            a.mouse.dispose();
+          }
+          return { width: 8, height: CELL_H };
+        },
+        termElement: () => bTerm,
+        modes,
+      }),
+    );
+    start(a.term, { x: 16, y: 200 }, 1000);
+    end(a.term, { x: 16, y: 200 }, 1040);
+    disposeA = true;
+    mouseAt("mousedown", document.body, 300, 300, 1042, "touch");
+    const events = (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, bTerm, 16, 200, 1045 + i, "touch"),
+    );
+    expect([bSent, events.map((e) => e.defaultPrevented)]).toEqual([[], [true, true, true]]);
   });
 });
 

@@ -1038,8 +1038,9 @@ interface Candidate {
 // Compatibility events follow their touches' ends in order, so the earliest
 // heard lift at the point takes the event, and the guard that took a press
 // keeps its click. A touch in doubt takes only what no heard lift fits, owned
-// first, newest first. Where heard lifts that disagree on ownership fit, the
-// event cannot be told apart, and each of them is the terminal's.
+// first, newest first. Where heard lifts that fit disagree on ownership or
+// terminal, or a touch on another terminal fits beside them, any of them may
+// have sent the event, so each is the terminal's.
 function select(ds: readonly Draft[], e: MouseInput): number | null {
   for (const d of ds) {
     prune(d, e.t);
@@ -1056,9 +1057,12 @@ function select(ds: readonly Draft[], e: MouseInput): number | null {
   );
   const ownedBy = (c: Candidate) => owned(c.d, c.g);
   const firm = (c: Candidate) => !c.g.open && !c.g.doubt;
+  const kinds = (cs: readonly Candidate[]) =>
+    new Set(cs.map((c) => `${String(c.k)}:${String(ownedBy(c))}`)).size;
+  const terminals = new Set(fitting.map((c) => c.k)).size;
   const marked =
-    new Set(fitting.filter(firm).map(ownedBy)).size > 1
-      ? fitting.map((c) => (firm(c) ? { ...c, g: { ...c.g, ambiguous: true } } : c))
+    kinds(fitting.filter(firm)) > 1 || (terminals > 1 && kinds(fitting) > 1)
+      ? fitting.map((c) => ({ ...c, g: { ...c.g, ambiguous: true } }))
       : fitting;
   for (const c of marked) {
     c.d.guards = c.d.guards.map((g, i) => (i === c.i ? c.g : g));

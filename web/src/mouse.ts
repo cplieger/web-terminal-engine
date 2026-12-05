@@ -589,23 +589,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     return { type: "mouse", t: e.timeStamp + skew, kind, source, x: e.clientX, y: e.clientY };
   }
 
-  // At the document an event from inside a shadow root is retargeted to its
-  // host (https://dom.spec.whatwg.org/#retarget) and a closed root's nodes are
-  // left off the path, so a path cut at the host may have been the element's.
-  function inside(e: Event): boolean {
-    const el = attachedEl;
-    if (el === null) {
-      return false;
-    }
-    const path = e.composedPath();
-    if (path.includes(el)) {
-      return true;
-    }
-    const root = el.getRootNode();
-    const host = (root as Partial<ShadowRoot>).host;
-    return host !== undefined && path.includes(host) && !path.includes(root);
-  }
-
   // A cancelled touch pointer is no lift: the browser took it, and its touchcancel may never come.
   function onPointer(e: PointerEvent): void {
     arbiter?.pointer(e);
@@ -633,7 +616,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
 
   // A physical press stops a fling, and either kind goes on to the element's report.
   function pass(e: MouseEvent, kind: "down" | "up" | "click", physical: boolean): void {
-    if (physical && kind === "down" && inside(e)) {
+    if (physical && kind === "down") {
       dispatch(mouseEvent(e, "down", "physical"), e);
     }
     if (kind !== "click") {
@@ -1053,7 +1036,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const scrolls = trackingActive() && modes.isKnown() && handler?.sendReportBatch !== undefined;
     const changed: StartPoint[] = [];
     for (const t of e.changedTouches) {
-      if (isNode(t.target) && el.contains(t.target)) {
+      if (isNode(t.target) && arbiter?.holds(t.target) === true) {
         changed.push({ ...touchPoint(t), anchor: scrolls ? anchorAt(t) : null });
       }
     }
@@ -1151,8 +1134,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
           syncContext();
           return gesture;
         },
-        apply: (r, e) => !disposed && run(r, performance.now(), e),
-        inside,
+        apply: (from, r, e) => !disposed && gesture === from && run(r, performance.now(), e),
+        element: () => attachedEl,
         pass,
       });
       for (const type of BUTTON_EVENTS) {

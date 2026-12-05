@@ -758,9 +758,10 @@ func (h *Handler) teardownDone() chan struct{} {
 	return h.done
 }
 
-// waitRead blocks until readLoop has returned, or ctx expires, which it
-// returns: after Close, every report of a read begun before it has then
-// applied. Returns nil at once for a handler that never started.
+// waitRead blocks, after Close, until every report of a read begun before it
+// has applied, or ctx expires, which it returns. It does not wait for what
+// the reader does after applying, such as logging. Returns nil at once for a
+// handler that never started.
 func (h *Handler) waitRead(ctx context.Context) error {
 	h.mu.Lock()
 	done := h.readDone
@@ -768,7 +769,21 @@ func (h *Handler) waitRead(ctx context.Context) error {
 	if done == nil {
 		return nil
 	}
-	return waitClosed(ctx, done)
+	settled := h.resume.settledChan()
+	select {
+	case <-done:
+		return nil
+	case <-settled:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+	case <-settled:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // waitClosed blocks until done closes or ctx expires, preferring done when both

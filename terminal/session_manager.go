@@ -1166,14 +1166,24 @@ func (m *SessionManager) awaitReads(ctx context.Context, victims []*session) map
 	ctx, cancel := context.WithTimeout(ctx, shutdownDrainBound)
 	defer cancel()
 	var undrained map[*Handler]bool
+	var busy []SessionID
 	for _, s := range victims {
 		if s.handler.waitRead(ctx) != nil || s.handler.awaitUnseenExit(ctx) != nil {
 			if undrained == nil {
 				undrained = make(map[*Handler]bool)
 			}
 			undrained[s.handler] = true
-			m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(s.id))
+			busy = append(busy, s.id)
 		}
+	}
+	if len(busy) > 0 {
+		// Off Shutdown's goroutine: a stalled log sink must hold neither the
+		// last save nor Shutdown's deadline.
+		go func() {
+			for _, id := range busy {
+				m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(id))
+			}
+		}()
 	}
 	return undrained
 }

@@ -165,8 +165,11 @@ type resumeRecords struct {
 	pub *ProgramResume
 	// wake is the saving manager's change signal, nil without one. It never
 	// blocks, so it is called under mu.
-	wake    func() uint64
-	expiry  *time.Timer
+	wake   func() uint64
+	expiry *time.Timer
+	// settled closes once the session is closed and no read begun before the
+	// close is left to apply.
+	settled chan struct{}
 	token   string
 	session SessionID
 	// lastTime is the time of the last accepted report: the spec's per-pid
@@ -179,6 +182,9 @@ type resumeRecords struct {
 	durable bool
 	// void is set by endUnseen: no report applies from then on.
 	void bool
+	// reading is whether the reader is in a read begun before the close
+	// whose reports have not applied yet.
+	reading bool
 }
 
 // newResumeRecords returns the session's record set, or nil when cfg leaves
@@ -191,6 +197,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		log:     cfg.logger,
 		token:   rand.Text(),
 		session: cfg.containmentID,
+		settled: make(chan struct{}),
 	}
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) && !rec.expiredAt(time.Now()) {
 		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}
@@ -313,14 +320,39 @@ func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
 }
 
 // open reports whether the session is not yet closed. The reader asks it
-// before each read and passes the answer to apply. A nil set is open.
+// before each read and passes the answer to apply; an open read counts as
+// unsettled until then. A nil set is open.
 func (r *resumeRecords) open() bool {
 	if r == nil {
 		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.frozenAt.IsZero()
+	r.reading = r.frozenAt.IsZero()
+	r.settleLocked()
+	return r.reading
+}
+
+// settleLocked closes settled once the session is closed and no read begun
+// before the close is left to apply.
+func (r *resumeRecords) settleLocked() {
+	if r.frozenAt.IsZero() || r.reading {
+		return
+	}
+	select {
+	case <-r.settled:
+	default:
+		close(r.settled)
+	}
+}
+
+// settledChan returns the channel that closes once every report of a read
+// begun before the close has applied; nil, never ready, for a nil set.
+func (r *resumeRecords) settledChan() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	return r.settled
 }
 
 // freeze records that the session was closed at now; the first call wins. A
@@ -337,6 +369,7 @@ func (r *resumeRecords) freeze(now time.Time) {
 		if r.rec != nil && !r.exitedAt.IsZero() {
 			r.changedLocked()
 		}
+		r.settleLocked()
 	}
 	if r.expiry != nil {
 		r.expiry.Stop()
@@ -380,11 +413,18 @@ func (r *resumeRecords) liveLocked(now time.Time) bool {
 // go to logRefused once that lock is released: a logger that blocks must not
 // hold the locks Close and every record reader need.
 func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool, refused []string) {
-	if r == nil || len(bodies) == 0 {
+	if r == nil || (!open && len(bodies) == 0) {
 		return false, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if open {
+		r.reading = false
+		defer r.settleLocked()
+	}
+	if len(bodies) == 0 {
+		return false, nil
+	}
 	if !open || r.void {
 		for range bodies {
 			refused = append(refused, "session closed")

@@ -186,20 +186,21 @@ const MinPagingCapacity = paginationMinRing
 
 // ClampScrollbackCapacity turns an operator-supplied retained-history depth into
 // the one to configure, plus a human-readable reason when it changed it; the
-// reason is empty otherwise. A negative depth becomes 0, which disables
+// reason is empty otherwise. The reason names ScrollbackEnvVar and never n, so
+// a consumer may log it as given. A negative depth becomes 0, which disables
 // scrollback. A depth between 1 and MinPagingCapacity is clamped up: too shallow
 // to declare paging, it would make the browser hold its whole legacy buffer, so
 // less server history would cost more client memory. There is no upper bound;
 // the ring allocates only what it fills.
 func ClampScrollbackCapacity(n int) (capacity int, reason string) {
 	if n < 0 {
-		return 0, fmt.Sprintf("%s=%d is negative; treating it as 0 (scrollback disabled)", ScrollbackEnvVar, n)
+		return 0, ScrollbackEnvVar + " is negative; treating it as 0 (scrollback disabled)"
 	}
 	if n > 0 && n < MinPagingCapacity {
 		return MinPagingCapacity, fmt.Sprintf(
-			"%s=%d is below the %d lines needed to offer demand-paged history, which would make the browser "+
+			"%s is below the %d lines needed to offer demand-paged history, which would make the browser "+
 				"hold its whole legacy buffer instead of paging: using %d",
-			ScrollbackEnvVar, n, MinPagingCapacity, MinPagingCapacity,
+			ScrollbackEnvVar, MinPagingCapacity, MinPagingCapacity,
 		)
 	}
 	return n, ""

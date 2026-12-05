@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// ClampScrollbackCapacity is consumer-facing API — three apps share one env var
-// and delegate its awkward middle here precisely so they cannot each invent an
-// interpretation — and it shipped with no test of its own. The apps' tests cover
-// their own plumbing, not this policy.
+// Consumers log the reason as given, so it names the variable and the rule and
+// never the value: a miswired variable can carry a numeric credential (CWE-532).
+// Each input that gets a reason has digits absent from the fixed text, so
+// finding them in the reason proves the value leaked.
 func TestClampScrollbackCapacity(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -23,13 +23,13 @@ func TestClampScrollbackCapacity(t *testing.T) {
 		// against a server with no history, so there is no inverted outcome to
 		// protect the operator from.
 		{"zero disables retention and is obeyed silently", 0, 0, false},
-		{"negative is not a depth, so it reads as disabled and says so", -1, 0, true},
+		{"negative is not a depth, so it reads as disabled and says so", -7039187, 0, true},
 		{"a depth that can offer paging passes through", MinPagingCapacity, MinPagingCapacity, false},
 		{"the default passes through", DefaultScrollbackCapacity, DefaultScrollbackCapacity, false},
 		// The middle: honoured by the ring, too shallow to declare paging, and
-		// the resulting client behavior is the OPPOSITE of what was asked for —
+		// the resulting client behavior is the opposite of what was asked for:
 		// less server history buys more phone memory. Clamped up and explained.
-		{"one line is raised to the paging floor", 1, MinPagingCapacity, true},
+		{"a shallow depth is raised to the paging floor", 7, MinPagingCapacity, true},
 		{"just below the floor is raised", MinPagingCapacity - 1, MinPagingCapacity, true},
 		// No upper bound: the ring allocates only what it fills, so an absurd
 		// number is the supported way to say "never truncate".
@@ -47,14 +47,11 @@ func TestClampScrollbackCapacity(t *testing.T) {
 			if reason == "" {
 				return
 			}
-			// The reason is read by an operator in a log line, so it must name the
-			// variable they set and the number they set it to — a bare "adjusted"
-			// sends them to the source.
 			if !strings.Contains(reason, ScrollbackEnvVar) {
 				t.Errorf("reason %q does not name %s", reason, ScrollbackEnvVar)
 			}
-			if !strings.Contains(reason, strconv.Itoa(tc.in)) {
-				t.Errorf("reason %q does not quote the supplied value %d", reason, tc.in)
+			if strings.Contains(reason, strconv.Itoa(tc.in)) {
+				t.Errorf("reason %q quotes the supplied value %d", reason, tc.in)
 			}
 		})
 	}

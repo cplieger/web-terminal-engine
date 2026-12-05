@@ -435,7 +435,7 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 	h.cfg.errs = m.errs
 	if m.saver != nil {
 		h.setChanged = m.saver.changed
-		h.resume.attachSaver(m.saver.changed)
+		h.resume.attachSaver(m.saver.changed, m.saver.saved.Load)
 	}
 	return id, h
 }
@@ -1687,12 +1687,12 @@ func (m *SessionManager) maybeReap() {
 	victims := make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		victims = append(victims, s)
+		m.saver.removedSession(s.handler.resume)
 	}
 	m.sessions = make(map[SessionID]*session)
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.mu.Unlock()
-	m.saver.changed()
 	for _, s := range victims {
 		s.handler.Close()
 		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))

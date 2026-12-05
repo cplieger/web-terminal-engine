@@ -165,7 +165,9 @@ type resumeRecords struct {
 	pub *ProgramResume
 	// wake is the saving manager's change signal, nil without one. It never
 	// blocks, so it is called under mu.
-	wake   func() uint64
+	wake func() uint64
+	// saved reports the highest change gen a save committed.
+	saved  func() uint64
 	expiry *time.Timer
 	// settled closes once the session is closed and no read begun before the
 	// close is left to apply.
@@ -176,10 +178,13 @@ type resumeRecords struct {
 	// ordering rule, kept session-wide because every pid names one record.
 	lastTime int64
 	// seq counts changes to rec and to its liveness.
-	seq     uint64
-	pubSeq  uint64
-	mu      sync.Mutex
-	durable bool
+	seq    uint64
+	pubSeq uint64
+	// removedGen is the gen of the session's removal from the manager, 0
+	// while it is listed.
+	removedGen uint64
+	mu         sync.Mutex
+	durable    bool
 	// void is set by endUnseen: no report applies from then on.
 	void bool
 	// reading is whether the reader is in a read begun before the close
@@ -257,15 +262,26 @@ func (r *resumeRecords) expired() {
 }
 
 // attachSaver makes r report its changes through wake and publish only what
-// a save committed: a record it starts with stays unpublished until then.
-// Called before the session starts.
-func (r *resumeRecords) attachSaver(wake func() uint64) {
+// a save committed, saved reporting the highest gen one covered: a record it
+// starts with stays unpublished until then. Called before the session starts.
+func (r *resumeRecords) attachSaver(wake, saved func() uint64) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.wake, r.durable = wake, true
+	r.wake, r.saved, r.durable = wake, saved, true
+}
+
+// removed records that the manager removed the session at change gen: once a
+// save covering gen commits, the stored set holds no record for it.
+func (r *resumeRecords) removed(gen uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.removedGen = gen
 }
 
 // publishStored makes rec, the record of the stored entry a restore replaces
@@ -491,7 +507,7 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.durable {
-		if r.pub == nil || r.pub.expiredAt(now) {
+		if r.pub == nil || r.pub.expiredAt(now) || r.removedGen != 0 && r.saved() >= r.removedGen {
 			return ProgramResume{}, false
 		}
 		return r.pub.clone(), true

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -59,20 +58,12 @@ type sessionSaver struct {
 	done    chan struct{}
 	savedCh chan struct{}
 	last    []byte
-	// removed holds closed sessions' records until a save covering their
-	// removal returns nil, so a handler the host kept stops reporting them.
-	removed []removedRecord
-	// gen counts changes; saved is the highest gen a successful save covered.
+	// gen counts changes; saved is the highest gen a successful save
+	// covered, stored under mu with savedCh's close.
 	gen     atomic.Uint64
-	saved   uint64
+	saved   atomic.Uint64
 	mu      sync.Mutex
 	failing bool
-}
-
-// removedRecord is a removed session's records and its removal's gen.
-type removedRecord struct {
-	r   *resumeRecords
-	gen uint64
 }
 
 // saveJob is one capture's set and the records to publish once it is saved;
@@ -128,22 +119,14 @@ func (s *sessionSaver) changed() uint64 {
 }
 
 // removedSession records a session's removal as changed does; once a save
-// covering it returns nil, r publishes no record. Called under the lock that
-// removed the session, so a save that covers the gen never misses r.
+// covering it returns nil, r reports no record. Called under the lock that
+// removed the session, so a capture covering the gen cannot hold it.
 func (s *sessionSaver) removedSession(r *resumeRecords) uint64 {
 	if s == nil {
 		return 0
 	}
-	s.mu.Lock()
-	gen := s.gen.Add(1)
-	if r != nil {
-		s.removed = append(s.removed, removedRecord{r: r, gen: gen})
-	}
-	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	gen := s.changed()
+	r.removed(gen)
 	return gen
 }
 
@@ -212,14 +195,7 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 		job.stored()
 	}
 	s.mu.Lock()
-	s.saved = max(s.saved, gen)
-	s.removed = slices.DeleteFunc(s.removed, func(d removedRecord) bool {
-		if d.gen > s.saved {
-			return false
-		}
-		d.r.publish(math.MaxUint64, nil)
-		return true
-	})
+	s.saved.Store(max(s.saved.Load(), gen))
 	close(s.savedCh)
 	s.savedCh = make(chan struct{})
 	s.mu.Unlock()
@@ -252,7 +228,7 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 	defer cancel()
 	for {
 		s.mu.Lock()
-		saved, ch := s.saved, s.savedCh
+		saved, ch := s.saved.Load(), s.savedCh
 		s.mu.Unlock()
 		if saved >= gen {
 			return true
@@ -357,20 +333,39 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 
 // storedRecordsOf returns the commit step that makes the saved copy of each
 // stored entry's record, nil when the save left it out, the one a session
-// that later replaces the entry publishes. from maps each of the saved
+// that later replaces the entry publishes; a session that replaced a saved
+// entry after the capture publishes it at once. from maps each of the saved
 // sessions to its stored index, -1 for a live session.
 func (m *SessionManager) storedRecordsOf(p *restoreProgress, sessions []SessionSetEntry, from []int) func() {
 	recs := make([]*ProgramResume, len(p.entries))
+	saved := make([]bool, len(p.entries))
 	for k, i := range from {
-		if r := sessions[k].ProgramResume; i >= 0 && r != nil {
+		if i < 0 {
+			continue
+		}
+		saved[i] = true
+		if r := sessions[k].ProgramResume; r != nil {
 			own := r.clone()
 			recs[i] = &own
 		}
 	}
 	return func() {
 		m.mu.Lock()
+		defer m.mu.Unlock()
 		copy(p.stored, recs)
-		m.mu.Unlock()
+		for i, id := range p.created {
+			if !saved[i] || id == nil || m.sessions[*id] == nil {
+				continue
+			}
+			// No save holding the session has committed yet: saves commit
+			// in capture order, and this capture predates it.
+			var rec *ProgramResume
+			if recs[i] != nil {
+				own := recs[i].clone()
+				rec = &own
+			}
+			m.sessions[*id].handler.resume.publish(0, rec)
+		}
 	}
 }
 

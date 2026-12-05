@@ -21,7 +21,7 @@ import (
 func unstartedResumeHandler(t *testing.T, s *sessionSaver, rec *ProgramResume) *Handler {
 	t.Helper()
 	h := NewHandler([]string{"/bin/true"}, WithLogger(nil), WithProgramResume(true))
-	h.resume.attachSaver(s.changed)
+	h.resume.attachSaver(s.changed, s.saved.Load)
 	if rec != nil {
 		c := rec.clone()
 		h.resume.rec = &c

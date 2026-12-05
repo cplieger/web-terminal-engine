@@ -487,8 +487,9 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, set.Sessions, sameEntry) {
 			// Shared, so this restore publishes the records the last save
 			// of the same entries holds (fitSessionSet may have trimmed
-			// one) and a save still in flight records here too.
-			progress.stored = old.stored
+			// one), and a save still in flight records here and reaches
+			// the sessions replacing them. old created none: its next is 0.
+			progress.stored, progress.created = old.stored, old.created
 		}
 		m.restore = progress
 	}

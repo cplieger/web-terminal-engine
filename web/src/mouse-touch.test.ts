@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 
 import { createModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController, type MouseInputHandler } from "./mouse.js";
 import { createScrollController } from "./scroll.js";
-import { registerForDispose } from "./test-helpers/engine-fixture.js";
+import { createEngineFixture, registerForDispose } from "./test-helpers/engine-fixture.js";
 
 type MouseController = ReturnType<typeof createMouseController>;
 
@@ -3493,16 +3493,16 @@ describe("a grid that changes and changes back between two frames", () => {
     track();
     const term = document.createElement("div");
     const sent: string[] = [];
-    const grid = { cols: 80, rows: 40 };
-    let revision = 0;
+    const renderer = createEngineFixture().engine.renderer;
+    renderer.handleGrid({ type: "grid", cols: 80, rows: 40 });
     registerForDispose(
       createMouseController({
         modes,
         sendReport: (d) => sent.push(d) > 0,
         sendReportBatch: (d) => sent.push(...splitReports(d)) > 0,
         cellSize: () => ({ width: 8, height: CELL_H }),
-        gridSize: () => ({ ...grid }),
-        layoutRevision: () => revision,
+        gridSize: () => renderer.gridSize(),
+        layoutRevision: () => renderer.layoutRevision?.() ?? 0,
         termElement: () => term,
       }),
     );
@@ -3513,10 +3513,8 @@ describe("a grid that changes and changes back between two frames", () => {
     end(term, { x: 596, y: 408 }, 1100);
     frame(1116);
     const before = sent.length;
-    grid.cols = 40;
-    revision++;
-    grid.cols = 80;
-    revision++;
+    renderer.handleGrid({ type: "grid", cols: 40, rows: 40 });
+    renderer.handleGrid({ type: "grid", cols: 80, rows: 40 });
     runFrames(1132, 1100 + 20 * TAU_MS);
     expect(sent).toHaveLength(before);
   });

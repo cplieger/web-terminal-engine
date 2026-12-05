@@ -211,8 +211,8 @@ export interface Renderer {
   /** The measured pixel size of one cell; the 8x17 fallback before `updateFontMetrics`. */
   cellSize(): { width: number; height: number };
   /**
-   * A count bumped by every accepted change of `gridSize()` or `cellSize()`,
-   * so a change and its reversal between two reads still show. For
+   * A count bumped whenever what `gridSize()` or `cellSize()` answers changes,
+   * whichever input moved it, so a change and its reversal between two reads still show. For
    * `MouseInputHandler.layoutRevision`. Optional, so an earlier
    * implementation still type-checks; `createRenderer`'s always has it.
    */
@@ -428,7 +428,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     store.reset();
-    scheduleFlush();
+    storeChanged();
   }
 
   function resetScrollback(): void {
@@ -436,7 +436,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     store.reset();
-    scheduleFlush();
+    storeChanged();
   }
 
   // The FOLLOW half of the view is adopted SYNCHRONOUSLY, before the wipe, so
@@ -464,6 +464,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // range can resurrect an evicted row and be classified as browse cache.
     store.clearSolicited();
     store = next;
+    noteLayout();
     // Cancel, then arm, one slot: a second switch mid-drain must not land the
     // first tab's anchor into this store.
     bindGen++;
@@ -589,7 +590,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       store.raisePagingFloor(raiseFloorTo);
     }
     store.applyHistoryScroll(msg, viewportAbs());
-    scheduleFlush();
+    storeChanged();
   }
 
   function applyResumeTransition(ack: {
@@ -616,7 +617,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       viewportAbs: pending ?? viewportAbs(),
       following: !pendingRestoreArmed && !scroll.isUserScrolledUp(),
     });
-    scheduleFlush();
+    storeChanged();
     return foreign;
   }
 
@@ -858,7 +859,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       discardedBelowPending = Math.max(discardedBelowPending, msg.base);
     }
     store.applyScreen(msg);
-    scheduleFlush();
+    storeChanged();
   }
 
   function handleScroll(msg: ScrollMessage): void {
@@ -867,23 +868,26 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     lastInboundMs = Date.now();
     store.applyScroll(msg);
-    scheduleFlush();
+    storeChanged();
   }
 
   function handleGrid(msg: GridMessage): void {
     if (Number.isInteger(msg.cols) && msg.cols > 0 && Number.isInteger(msg.rows) && msg.rows > 0) {
-      if (serverGrid?.cols !== msg.cols || serverGrid.rows !== msg.rows) {
-        layoutRev++;
-      }
       serverGrid = { cols: msg.cols, rows: msg.rows };
+      noteLayout();
     }
   }
 
   function clearGrid(): void {
-    if (serverGrid !== null) {
-      layoutRev++;
-    }
     serverGrid = null;
+    noteLayout();
+  }
+
+  // `gridSize()` rows come from the bound store's window or alt screen, so
+  // every store mutation goes through here rather than a bare scheduleFlush.
+  function storeChanged(): void {
+    noteLayout();
+    scheduleFlush();
   }
 
   function scheduleFlush(): void {
@@ -1730,13 +1734,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     widthMap.clear();
     resetVariantContexts();
     const measuredW = measureCellWidth(termWrap);
-    const prevCell = `${String(cellWidth)}x${String(cellHeight)}`;
     cellWidth = Math.round(measuredW);
     cellHeight = parseFloat(cs.lineHeight) || 17;
-    if (`${String(cellWidth)}x${String(cellHeight)}` !== prevCell) {
-      layoutRev++;
-    }
-    measuredCols = 0;
+    computeSize();
     defaultSpacing = cellWidth - measuredW;
     output.style.letterSpacing = `${defaultSpacing}px`;
     termWrap.style.setProperty("--char-w", `${cellWidth}px`);
@@ -1780,11 +1780,22 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     const contentH = termWrap.clientHeight - padY;
     const cols = Math.max(MIN_COLS, Math.floor(contentW / cellWidth));
     const rows = Math.max(MIN_ROWS, Math.floor(contentH / cellHeight));
-    if (cols !== measuredCols) {
+    measuredCols = cols;
+    noteLayout();
+    return { cols, rows };
+  }
+
+  // Bumps `layoutRev` when what `cellSize()` and `gridSize()` answer moved.
+  // Called after every mutation of an input they read. Reads the cached
+  // columns rather than `gridSize()`, which measures and so calls back here.
+  let layoutKey = "";
+  function noteLayout(): void {
+    const g = serverGrid ?? { cols: measuredCols, rows: windowRows() };
+    const key = `${String(cellWidth)}x${String(cellHeight)}:${String(g.cols)}x${String(g.rows)}`;
+    if (key !== layoutKey) {
+      layoutKey = key;
       layoutRev++;
     }
-    measuredCols = cols;
-    return { cols, rows };
   }
 
   // The server's, not `computeSize()`'s: one client's measured box need not be
@@ -1796,8 +1807,15 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (serverGrid !== null) {
       return { ...serverGrid };
     }
-    const rows = store.isAlt() ? store.getAltRows().length : store.getWindow().height;
+    const rows = windowRows();
     return { cols: measuredCols > 0 ? measuredCols : computeSize().cols, rows };
+  }
+
+  function windowRows(): number {
+    if (!store) {
+      return 0;
+    }
+    return store.isAlt() ? store.getAltRows().length : store.getWindow().height;
   }
 
   // A row's top in termWrap's coordinate space, which every absolutely

@@ -149,6 +149,19 @@ const flingBesideRetired: Sequence = {
   ],
 };
 
+// The same, with the retired finger still down through the fling and lifting unseen after it.
+const flingBesideHeldRetired: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "down", id: 3, row: 0, y: 100 },
+    { c: "dispose" },
+    { c: "flick", id: 1 },
+    { c: "up", id: 3, cancelable: false, seen: false },
+  ],
+};
+
 const sequences = fc.record({
   history: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
@@ -459,7 +472,7 @@ function replay(
       if (f.suppressed === true && cancelable && (f.retired !== true || f.target.isConnected)) {
         suppressedEnds.push(cancelled);
       }
-    } else {
+    } else if (f.retired !== true) {
       unseen = true;
     }
     fingers.delete(k);
@@ -801,7 +814,7 @@ describe("the mouse controller over generated touch input", () => {
         seen += ends.length;
         expect(ends.every(Boolean)).toBe(true);
       }),
-      { examples: [[flingBesideRetired]] },
+      { examples: [[flingBesideRetired], [flingBesideHeldRetired]] },
     );
     expect(seen).toBeGreaterThan(0);
   });

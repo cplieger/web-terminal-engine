@@ -661,8 +661,14 @@ func TestResumeBatch_AtomicOnTheSocketUnderLiveOutput(t *testing.T) {
 		}
 	}
 
-	highWater := -1
+	// acks counts every resumeAck read, so each round drains to its own ack:
+	// live frames reach the socket before the bootstrap resume, and a reader
+	// that slows under load can still hold an earlier round's ack.
+	highWater, acks := -1, 0
 	fold := func(b []byte) {
+		if len(b) > 0 && b[0] == wireMsgResumeAck {
+			acks++
+		}
 		if n, _ := wireFrameMaxCounter(b); n > highWater {
 			highWater = n
 		}
@@ -676,7 +682,7 @@ func TestResumeBatch_AtomicOnTheSocketUnderLiveOutput(t *testing.T) {
 			t.Fatal("bootstrap: emitter output never arrived; harness broken")
 		}
 		fold(msg)
-		if len(msg) > 0 && msg[0] == wireMsgScreen {
+		if acks == 1 && len(msg) > 0 && msg[0] == wireMsgScreen {
 			break
 		}
 	}
@@ -701,17 +707,14 @@ func TestResumeBatch_AtomicOnTheSocketUnderLiveOutput(t *testing.T) {
 		bootstrapResume(t, ws, "s-atomic")
 		time.Sleep(600 * time.Millisecond)
 
-		// Drain: find the resumeAck, then apply I1 until the batch window
-		// and I4 to every full screen frame until the stream quiets.
-		for {
+		// Drain: find this round's resumeAck, then apply I1 until the batch
+		// window and I4 to every full screen frame until the stream quiets.
+		for acks < round+2 {
 			msg := readOne(10 * time.Second)
 			if msg == nil {
 				t.Fatalf("round %d: resumeAck never arrived", round)
 			}
 			fold(msg)
-			if len(msg) > 0 && msg[0] == wireMsgResumeAck {
-				break
-			}
 		}
 		sawWindow := false
 		checkUntil := time.Now().Add(400 * time.Millisecond)

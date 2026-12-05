@@ -162,6 +162,20 @@ const flingBesideHeldRetired: Sequence = {
   ],
 };
 
+// A fling the next touch stops, that touch moving without a cancelable event: the
+// fling's own lift travelled too far for a tap, so no browser fires mouse events for it.
+const flingCaughtUncancelable: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "flick", id: 2 },
+    { c: "down", id: 2, row: 0, y: 233 },
+    { c: "move", id: 2, dx: 0, dy: 31, cancelable: false },
+    { c: "compat", pick: 0, heard: false },
+  ],
+};
+
 // Two taps lifted at one point, both outlived by a disarm: their events cannot
 // be told apart, and each is the terminal's.
 const crowdedDisarm: Sequence = {
@@ -904,7 +918,7 @@ describe("the mouse controller over generated touch input", () => {
         seen += ends.length;
         expect(ends.every(Boolean)).toBe(true);
       }),
-      { examples: [[flingBesideRetired], [flingBesideHeldRetired]] },
+      { examples: [[flingBesideRetired], [flingBesideHeldRetired], [flingCaughtUncancelable]] },
     );
     expect(seen).toBeGreaterThan(0);
   });

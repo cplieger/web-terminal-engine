@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 
 import { createModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController, type MouseInputHandler } from "./mouse.js";
 import { createScrollController } from "./scroll.js";
+import { dropRetired } from "./touch-arbiter.js";
 import { createEngineFixture, registerForDispose } from "./test-helpers/engine-fixture.js";
 
 type MouseController = ReturnType<typeof createMouseController>;
@@ -57,6 +58,12 @@ beforeEach(() => {
     frames.delete(id);
   });
   vi.spyOn(performance, "now").mockImplementation(() => now);
+});
+
+// A controller disposed under a finger leaves its gesture with the document's
+// arbiter, which outlives the test and would decide the next test's taps.
+afterEach(() => {
+  dropRetired(document);
 });
 
 function track(mode = 1002, pixels = false): void {

@@ -365,8 +365,15 @@ func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
 	// interval.
 	reprintFor := redrawSettleCap + redrawSettleCap/2
 	deadline := time.Now().Add(reprintFor)
+	var widestGap time.Duration
+	prevStart := time.Now()
 	for time.Now().Before(deadline) {
+		start := time.Now()
 		h.handlePTYData([]byte("reprint line\r\n"))
+		// From the previous write's start to this one's end bounds the gap the
+		// handler saw between the two.
+		widestGap = max(widestGap, time.Since(prevStart))
+		prevStart = start
 		time.Sleep(20 * time.Millisecond)
 	}
 
@@ -377,6 +384,13 @@ func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
 	// viewport — and streaming them is correct, so counting every websocket
 	// message would conflate the two and assert the wrong thing.
 	screens := readUntilQuietCounting(t, results, redrawSettleQuiet+500*time.Millisecond, wireMsgScreen)
+	if widestGap >= redrawSettleQuiet {
+		// A loaded machine paused the writer for a whole quiet window, so the
+		// hold settled for good, as designed, and the rest of the reprint
+		// streamed: this run measured no coalescing.
+		t.Skipf("the writer paused up to %v between reprint lines, past redrawSettleQuiet %v",
+			widestGap, redrawSettleQuiet)
+	}
 
 	// A release-and-stream lapse ships a mid-reprint screen on every
 	// flushInterval pass, tens in this window. Coalescing ships about one per cap

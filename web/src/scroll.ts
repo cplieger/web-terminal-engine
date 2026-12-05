@@ -220,10 +220,19 @@ export function createScrollController(
     positionOwed = false;
     // Reported before the follow decision and apart from it: a reader browsing
     // history never toggles follow, and idle browsing is when paging must work.
+    // Either callback may restore another view, which this event did not move.
+    const at = view;
     if (!silent && onPosition) {
       onPosition();
+      if (view !== at) {
+        return;
+      }
     }
-    if (classify(top) && pressHeld) {
+    const moved = classify(top);
+    if (view !== at) {
+      return;
+    }
+    if (moved && pressHeld) {
       scrolledSincePress = true;
     }
     if (momentumPending) {

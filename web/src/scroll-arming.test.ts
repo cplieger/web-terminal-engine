@@ -217,6 +217,39 @@ describe("the position seam (onScrollPosition)", () => {
   });
 });
 
+describe("a view restored from the position callback", () => {
+  it("is not classified against the movement of the view it replaced", () => {
+    // Tab A's event carries offset 800; the callback restores tab B holding at
+    // its own bottom, 400. Classifying A's 800 against B's baseline reads as a
+    // move down to B's bottom and would re-engage follow.
+    const f = makeManualScroller(1100, 300);
+    let switched = false;
+    scroll = registerForDispose(
+      createScrollController({
+        scrollEl: f.el,
+        onScrollPosition: () => {
+          if (switched) {
+            return;
+          }
+          switched = true;
+          scroll.restoreView({ top: 400, following: false });
+          f.shrinkTo(700, 400);
+        },
+      }),
+    );
+    f.userScrollTo(800);
+    f.userScrollTo(500); // holding
+    switched = false;
+    f.userScrollTo(800);
+
+    expect(switched).toBe(true);
+    expect(scroll.isUserScrolledUp()).toBe(true);
+    f.growTo(1000); // B's next output
+    scroll.stickToBottom();
+    expect(f.top).toBe(400);
+  });
+});
+
 describe("an unmoved scroll event infers nothing", () => {
   it("keeps following when output has grown below the viewport", () => {
     // Following with a real gap below is the normal state between a flush and

@@ -444,10 +444,17 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // tab just left. The POSITION half is armed and re-asserted across the
   // rebuild's frames (applyPendingRestore) because the row it names is usually
   // not built yet; a FOLLOWING view arms nothing, the per-flush pin answers.
+  // Every host callback this reaches (the follow callback, onCursorMove) may
+  // bind again or dispose; the inner call then owns the surface, so this one
+  // stops at the first generation mismatch.
   function bind(next: LineStore, bindOpts?: { view?: ViewMemory | null }): void {
     if (!store) {
       return;
     }
+    // Cancel, then arm, one slot: a second switch mid-drain must not land the
+    // first tab's anchor into this store.
+    const gen = ++bindGen;
+    clearPendingRestore();
     const view = bindOpts?.view ?? null;
     // A NULL view under `bindOpts` is "no memory", whose follow state is the
     // tail; otherwise such a tab inherits the OUTGOING tab's follow flag.
@@ -456,6 +463,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         top: scroll.currentScrollTop(),
         following: view === null ? true : view.following,
       });
+      if (gen !== bindGen) {
+        return;
+      }
     }
     // The transport's own `clearSolicited` lands on whichever store is bound
     // WHEN IT FIRES, and the order of `bind` against the consumer's teardown is
@@ -465,15 +475,14 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     store.clearSolicited();
     store = next;
     noteLayout();
-    // Cancel, then arm, one slot: a second switch mid-drain must not land the
-    // first tab's anchor into this store.
-    bindGen++;
-    clearPendingRestore();
     rebuild();
+    if (gen !== bindGen) {
+      return;
+    }
     if (view !== null && !view.following) {
       pendingRestore = {
         view,
-        gen: bindGen,
+        gen,
         lastWrote: scroll.currentScrollTop(),
         deadline: Date.now() + RESTORE_MAX_MS,
       };
@@ -518,6 +527,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!store || !output) {
       return;
     }
+    const gen = bindGen;
     const scrollTopBeforeWipe = scroll.currentScrollTop();
     output.replaceChildren();
     rowEls.clear();
@@ -535,6 +545,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // The overlays share content space with the rows; collapse them BEFORE the
     // offset below is read.
     collapseContentSpaceOverlays();
+    // The cursor callback bound another store, which rebuilt itself, or disposed.
+    if (gen !== bindGen) {
+      return;
+    }
     // Alt screen paints from the ephemeral grid in the flush.
     if (!store.isAlt()) {
       queueRowsViewportFirst();
@@ -1080,6 +1094,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // whether this pass's row removals actually moved the viewport.
     const scrollTopBefore = scroll.currentScrollTop();
     const anchor = captureReadAnchor();
+    // A callback in this pass that binds another store schedules that store's
+    // own flush; nothing below may measure or write for the one this pass began on.
+    const gen = bindGen;
     try {
       flushRenderInner();
       // Clean pass: give a later transient error its full retry budget again.
@@ -1102,6 +1119,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         console.error("vterm: giving up render retry after repeated no-progress errors");
       }
     }
+    if (gen !== bindGen) {
+      return;
+    }
     // Announce the shrink BEFORE any write of our own, or the comparison
     // measures our write instead of the browser's clamp; then reconcile an
     // out-of-range offset before the invariants below measure the geometry.
@@ -1116,8 +1136,11 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // correct it straight back out. Skipping it while merely ARMED would
     // reintroduce the WebKit slide for every frame of a multi-frame rebuild.
     const restoreLanded = applyPendingRestore();
-    if (!restoreLanded) {
+    if (!restoreLanded && gen === bindGen) {
       restoreReadAnchor(anchor);
+    }
+    if (gen !== bindGen) {
+      return;
     }
     // Single auto-follow invariant, applied after every DOM mutation.
     stickToBottomIfFollowing();
@@ -1382,8 +1405,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // space-cancelling reason, and idempotent: an already-satisfied restore
     // measures zero and writes nothing.
     const drift = el.offsetTop - now - p.view.screenTop;
-    scroll.adjustForContentShift(drift);
     clearPendingRestore();
+    scroll.adjustForContentShift(drift);
     return true;
   }
 
@@ -2013,6 +2036,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     historyBudgetFn = null;
     onCursorMove = null;
     pendingRestore = null;
+    bindGen++;
     store = null;
     altPrevRows = [];
     altRendered = false;

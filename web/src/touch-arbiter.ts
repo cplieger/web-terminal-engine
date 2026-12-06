@@ -507,6 +507,7 @@ function sweep(doc: Document, due = -Infinity): void {
   }
 }
 
+// deadset:ignore DS1102 -- test isolation seam: a retired gesture outlives its controller by design, so each touch test clears it
 /**
  * Forgets every disposed gesture on `doc`. @internal For test isolation only:
  * each test restarts the clock its events carry.

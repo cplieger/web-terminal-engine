@@ -79,6 +79,18 @@ describe("the layout revision without a server grid", () => {
     expect(revision()).toBe(at24 + 2);
   });
 
+  it("moves with each height a consumer writes into the bound store, then rebuilds", () => {
+    render.handleScreen(screenFrame(24));
+    const at24 = revision();
+    render.boundStore().applyScreen(screenFrame(8));
+    render.rebuild();
+    expect(render.gridSize().rows).toBe(8);
+    expect(revision()).toBe(at24 + 1);
+    render.boundStore().applyScreen(screenFrame(24));
+    render.rebuild();
+    expect(revision()).toBe(at24 + 2);
+  });
+
   it("moves when the alt screen takes over with another height", () => {
     render.handleScreen(screenFrame(12));
     const before = revision();

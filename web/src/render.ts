@@ -117,7 +117,10 @@ export interface Renderer {
    * the view, and a null view is "no memory", whose follow state is the tail.
    */
   bind(next: LineStore, opts?: { view?: ViewMemory | null }): void;
-  /** The store the renderer is currently bound to; a fresh detached store once disposed. */
+  /**
+   * The store the renderer is currently bound to; a fresh detached store once
+   * disposed. A caller that writes into it calls `rebuild()` after.
+   */
   boundStore(): LineStore;
   /** Wipe the DOM and rebuild it from the current store, viewport-first and budgeted. */
   rebuild(): void;
@@ -474,7 +477,6 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // range can resurrect an evicted row and be classified as browse cache.
     store.clearSolicited();
     store = next;
-    noteLayout();
     rebuild();
     if (gen !== bindGen) {
       return;
@@ -527,6 +529,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!store || !output) {
       return;
     }
+    // A consumer's own writes into `boundStore()` reach no handler here; the
+    // rebuild that follows them is where their height is first seen.
+    noteLayout();
     const gen = bindGen;
     const scrollTopBeforeWipe = scroll.currentScrollTop();
     output.replaceChildren();

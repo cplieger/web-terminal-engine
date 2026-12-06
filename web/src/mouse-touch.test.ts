@@ -4498,3 +4498,94 @@ describe("a physical press delivered to one terminal", () => {
     expect(sent).toEqual([press(3, 13), release(3, 13)]);
   });
 });
+
+describe("a physical mouse's events beside a touch's late ones, without sourceCapabilities", () => {
+  const trio = (target: HTMLElement, x: number, y: number, t: number): MouseEvent[] =>
+    (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, target, x, y, t + i, "unknown"),
+    );
+  // A pointermove with no button change carries button -1, which the constructor does not default to.
+  const overlay = (): HTMLElement => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    return el;
+  };
+
+  it("a move over another element at a lifted tap's point leaves the tap's press and release its own", () => {
+    track(1000);
+    const { term, sent, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    end(term, { x: 16, y: 200 }, 1040);
+    mouse.disarmGesture();
+    track(1000);
+    const over = overlay();
+    over.dispatchEvent(
+      new PointerEvent("pointermove", {
+        pointerType: "mouse",
+        button: -1,
+        clientX: 16,
+        clientY: 200,
+        bubbles: true,
+      }),
+    );
+    over.dispatchEvent(new MouseEvent("mousemove", { clientX: 16, clientY: 200, bubbles: true }));
+    over.remove();
+    const [, , click] = trio(term, 16, 200, 1045);
+    expect([sent, click?.defaultPrevented]).toEqual([[], true]);
+  });
+
+  it("a pointer move whose mouse move never came classifies no press at its point", () => {
+    track(1000);
+    const { term, sent, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    end(term, { x: 16, y: 200 }, 1040);
+    mouse.disarmGesture();
+    track(1000);
+    term.dispatchEvent(
+      new PointerEvent("pointermove", {
+        pointerType: "mouse",
+        button: -1,
+        clientX: 16,
+        clientY: 200,
+      }),
+    );
+    const [, , click] = trio(term, 16, 200, 1045);
+    expect([sent, click?.defaultPrevented]).toEqual([[], true]);
+  });
+
+  it("another button's press at the point, its mouse events cancelled, classifies no press", () => {
+    track(1000);
+    const { term, sent, mouse } = setup();
+    start(term, { x: 16, y: 200 }, 1000);
+    end(term, { x: 16, y: 200 }, 1040);
+    mouse.disarmGesture();
+    track(1000);
+    term.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        pointerType: "mouse",
+        button: 2,
+        buttons: 2,
+        clientX: 16,
+        clientY: 200,
+      }),
+    );
+    const [, , click] = trio(term, 16, 200, 1045);
+    expect([sent, click?.defaultPrevented]).toEqual([[], true]);
+  });
+
+  it("a physical click after a move at the same point is still reported", () => {
+    track(1000);
+    const { term, sent } = setup();
+    term.dispatchEvent(
+      new PointerEvent("pointermove", {
+        pointerType: "mouse",
+        button: -1,
+        clientX: 16,
+        clientY: 200,
+      }),
+    );
+    term.dispatchEvent(new MouseEvent("mousemove", { clientX: 16, clientY: 200 }));
+    physicalClick(term, 16, 200, 2000);
+    expect(sent).toEqual([press(3, 13), release(3, 13)]);
+  });
+});

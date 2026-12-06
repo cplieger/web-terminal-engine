@@ -119,16 +119,23 @@ function retire(owed: GestureState): GestureState {
   return { ...s, contacts, listened: new Set(), cancelling: false, frames: false };
 }
 
+type Kind = ButtonKind | "move";
+
 interface Provenance {
-  // The latest mouse or pen pointer event, until a mouse event matches it or
-  // a touch event shows it came from a touch. Where the browser has no
+  // The latest mouse or pen pointer event, until a mouse event of its kind and
+  // button matches it or a touch event shows it came from a touch. Where the browser has no
   // `sourceCapabilities` (Safari, Firefox:
   // https://developer.mozilla.org/docs/Web/API/UIEvent/sourceCapabilities), a
   // physical mouse event follows its own pointer event at its own point
   // (https://w3c.github.io/pointerevents/#compatibility-mapping-with-mouse-events).
   // Safari delivers a pen as touch events too, which follow its pointer events
   // (https://developer.mozilla.org/docs/Web/API/Touch/touchType); Firefox does not.
-  pointer: { readonly x: number; readonly y: number } | null;
+  pointer: {
+    readonly x: number;
+    readonly y: number;
+    readonly kind: Kind;
+    readonly button: number;
+  } | null;
   upFromTouch: boolean;
   readonly seen: WeakSet<Event>;
   readonly source: WeakMap<Event, boolean>;
@@ -151,6 +158,8 @@ function attach(doc: Document): void {
   for (const type of POINTERS) {
     doc.addEventListener(type, onPointer, PASSIVE);
   }
+  // Every mouse move takes its pointer event's evidence, wherever it lands.
+  doc.addEventListener("mousemove", onMove, PASSIVE);
   for (const type of TOUCHES) {
     // Non-passive only where a disposed touch's end may need cancelling.
     doc.addEventListener(type, onTouch, type === "touchend" ? CAPTURE : PASSIVE);
@@ -175,6 +184,7 @@ function detachFrom(doc: Document): void {
   for (const type of POINTERS) {
     doc.removeEventListener(type, onPointer, CAPTURE);
   }
+  doc.removeEventListener("mousemove", onMove, CAPTURE);
   for (const type of TOUCHES) {
     doc.removeEventListener(type, onTouch, CAPTURE);
   }
@@ -203,6 +213,13 @@ function onButton(e: Event): void {
 
 function onPointer(e: Event): void {
   pointer(e as PointerEvent);
+}
+
+function onMove(e: Event): void {
+  const doc = docOf(e);
+  if (doc !== null) {
+    fromTouch(doc, e as MouseEvent, "move");
+  }
 }
 
 function onTouch(e: Event): void {
@@ -321,8 +338,7 @@ function pointer(e: PointerEvent): void {
   }
   p.seen.add(e);
   if (e.type !== "lostpointercapture") {
-    p.pointer =
-      e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
+    p.pointer = e.pointerType === "mouse" || e.pointerType === "pen" ? evidence(e) : null;
   }
   if (e.pointerType !== "touch") {
     return;
@@ -339,6 +355,25 @@ function pointer(e: PointerEvent): void {
       m.lose(e);
     }
   }
+}
+
+// The mouse event a pointer event is followed by: a move, or a press or
+// release of its button, which a pointermove carries for a chorded button
+// (https://w3c.github.io/pointerevents/#chorded-button-interactions).
+function evidence(e: PointerEvent): Provenance["pointer"] {
+  if (e.type === "pointercancel") {
+    return null;
+  }
+  const at = { x: e.clientX, y: e.clientY, button: e.button };
+  if (e.type === "pointerdown" || e.type === "pointerup") {
+    return { ...at, kind: e.type === "pointerdown" ? "down" : "up" };
+  }
+  if (e.button < 0) {
+    return { ...at, kind: "move" };
+  }
+  // `buttons` numbers the middle and right buttons the other way round from `button`.
+  const bit = [1, 4, 2][e.button] ?? 1 << e.button;
+  return { ...at, kind: (e.buttons & bit) !== 0 ? "down" : "up" };
 }
 
 // A disposed member's touches are followed by identifier: a touchstart that
@@ -387,7 +422,7 @@ function touch(e: TouchEvent): void {
   sweep(doc);
 }
 
-function fromTouch(doc: Document, e: MouseEvent, kind: ButtonKind | "move"): boolean {
+function fromTouch(doc: Document, e: MouseEvent, kind: Kind): boolean {
   const p = provenance.get(doc);
   if (p === undefined) {
     return false;
@@ -401,7 +436,7 @@ function fromTouch(doc: Document, e: MouseEvent, kind: ButtonKind | "move"): boo
   return touch;
 }
 
-function classify(p: Provenance, e: MouseEvent, kind: ButtonKind | "move"): boolean {
+function classify(p: Provenance, e: MouseEvent, kind: Kind): boolean {
   const caps = (
     e as { readonly sourceCapabilities?: { readonly firesTouchEvents: boolean } | null }
   ).sourceCapabilities;
@@ -420,7 +455,11 @@ function classify(p: Provenance, e: MouseEvent, kind: ButtonKind | "move"): bool
   }
   const at = p.pointer;
   const physical =
-    at !== null && Math.abs(at.x - e.clientX) <= 1 && Math.abs(at.y - e.clientY) <= 1;
+    at !== null &&
+    at.kind === kind &&
+    (kind === "move" || at.button === e.button) &&
+    Math.abs(at.x - e.clientX) <= 1 &&
+    Math.abs(at.y - e.clientY) <= 1;
   if (physical) {
     p.pointer = null;
   }

@@ -706,6 +706,7 @@ function touch(
     new win.TouchEvent(type, {
       bubbles: true,
       cancelable: true,
+      composed: true,
       touches: down,
       targetTouches: down,
       changedTouches: [t],
@@ -2075,4 +2076,77 @@ describe("a host that restores another view from its follow callback", () => {
     ctl.stickToBottom();
     expect(live.el.scrollTop).toBe(5400);
   });
+});
+
+describe("a container inside a shadow root", () => {
+  for (const mode of ["open", "closed"] as const) {
+    describe(`(${mode})`, () => {
+      let live: LiveScroller;
+      beforeEach(() => {
+        live = makeLiveScroller(6000, 600);
+        const host = document.createElement("div");
+        document.body.append(host);
+        host.attachShadow({ mode }).append(live.el);
+        onTestFinished(() => {
+          host.remove();
+        });
+        scroll = registerForDispose(createScrollController({ scrollEl: live.el }));
+        live.userScrollTo(5400);
+        live.fire();
+      });
+
+      it("holds the pin under a resting finger on its output and performs it at the lift", () => {
+        touch("touchstart", live.child, 100);
+        live.grow(17);
+        scroll.stickToBottom();
+        expect(live.el.scrollTop).toBe(5400);
+        touch("touchend", live.child, 100);
+        expect(live.el.scrollTop).toBe(5417);
+      });
+
+      it("disengages on an upward wheel over its output", () => {
+        wheel(live.child, { deltaY: -10, composed: true });
+        expect(scroll.isUserScrolledUp()).toBe(true);
+      });
+
+      it("disengages on PageUp from inside it", () => {
+        live.child.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "PageUp",
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+        expect(scroll.isUserScrolledUp()).toBe(true);
+      });
+
+      it("holds the pin while its scrollbar is pressed", () => {
+        live.el.style.width = "100px";
+        live.el.style.height = "50px";
+        Object.defineProperty(live.el, "clientWidth", { get: () => 80, configurable: true });
+        const box = live.el.getBoundingClientRect();
+        live.el.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            pointerType: "mouse",
+            bubbles: true,
+            composed: true,
+            clientX: box.left + 90,
+            clientY: box.top + 10,
+          }),
+        );
+        live.grow(17);
+        scroll.stickToBottom();
+        expect(live.el.scrollTop).toBe(5400);
+        window.dispatchEvent(new PointerEvent("pointerup", { pointerType: "mouse" }));
+        expect(live.el.scrollTop).toBe(5417);
+      });
+
+      it("disengages on a finger pulling down its output", () => {
+        touch("touchstart", live.child, 100);
+        touch("touchmove", live.child, 140);
+        expect(scroll.isUserScrolledUp()).toBe(true);
+      });
+    });
+  }
 });

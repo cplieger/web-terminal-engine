@@ -16,6 +16,13 @@ const CLAMP_EPSILON_PX = 1;
 const RELEASE_QUIET_MS = 200;
 
 /** What `createScrollController` binds to and notifies. */
+// What an event reached in the container: the touches it started there, and
+// whether it pressed the container's scrollbar.
+interface Reach {
+  readonly touches: readonly Touch[];
+  readonly scrollbar: boolean;
+}
+
 export interface ScrollControllerOptions {
   /** Element whose scroll position is observed and owned. */
   scrollEl: HTMLElement;
@@ -249,6 +256,25 @@ export function createScrollController(
     );
   }
 
+  // At the window an event from inside a shadow root targets its host, and so
+  // do its touches (https://dom.spec.whatwg.org/#retarget), so what an event
+  // reached in the container is read at the container and judged at the window.
+  const reached = new WeakMap<Event, Reach>();
+  function onReach(e: Event): void {
+    const touches =
+      e.type === "touchstart"
+        ? [...(e as TouchEvent).changedTouches].filter((t) => inside(t.target))
+        : [];
+    const p = e as PointerEvent;
+    const scrollbar =
+      e.type === "pointerdown" &&
+      p.pointerType === "mouse" &&
+      scrollEl !== null &&
+      e.target === scrollEl &&
+      p.offsetX >= scrollEl.clientWidth;
+    reached.set(e, { touches, scrollbar });
+  }
+
   // Intent is provisional: it opens the quiet window a momentum scroll gets, and
   // the release restores follow unless a movement confirmed it meanwhile, so a
   // touch slop or a key that scrolled some other element cannot strand the reader.
@@ -322,7 +348,7 @@ export function createScrollController(
   // listener, so a gesture the page consumed (mouse tracking cancels the wheel,
   // a mapped key is cancelled and sent) is visible as `defaultPrevented`.
   function onWheel(e: WheelEvent): void {
-    if (e.deltaY < 0 && !e.ctrlKey && !e.defaultPrevented && inside(e.target)) {
+    if (e.deltaY < 0 && !e.ctrlKey && !e.defaultPrevented && reached.has(e)) {
       disengageForIntent();
     }
   }
@@ -335,7 +361,7 @@ export function createScrollController(
       return;
     }
     const doc = scrollEl?.ownerDocument;
-    if (e.target === doc?.body || inside(e.target)) {
+    if (e.target === doc?.body || reached.has(e)) {
       disengageForIntent();
     }
   }
@@ -385,15 +411,14 @@ export function createScrollController(
 
   function onTouchStart(e: TouchEvent): void {
     forget(e.changedTouches, e.touches);
-    if (e.defaultPrevented || !inside(e.target) || !scrollEl) {
+    const own = reached.get(e)?.touches;
+    if (e.defaultPrevented || own === undefined || !scrollEl) {
       return;
     }
     const before = ownTouches.size;
-    for (const t of e.changedTouches) {
-      if (inside(t.target)) {
-        ownTouches.set(t.identifier, t.clientY);
-        touchPath.listen(t.identifier, t.target, scrollEl);
-      }
+    for (const t of own) {
+      ownTouches.set(t.identifier, t.clientY);
+      touchPath.listen(t.identifier, t.target, scrollEl);
     }
     if (before === 0 && ownTouches.size > 0) {
       beginPress();
@@ -411,7 +436,7 @@ export function createScrollController(
 
   function onTouchMove(e: TouchEvent): void {
     forget(null, e.touches);
-    if (!e.defaultPrevented && inside(e.target)) {
+    if (!e.defaultPrevented && reached.has(e)) {
       notePull(e);
     }
   }
@@ -441,13 +466,7 @@ export function createScrollController(
   }
 
   function onPointerDown(e: PointerEvent): void {
-    if (
-      scrollEl !== null &&
-      e.pointerType === "mouse" &&
-      e.target === scrollEl &&
-      !e.defaultPrevented &&
-      e.offsetX >= scrollEl.clientWidth
-    ) {
+    if (reached.get(e)?.scrollbar === true && !e.defaultPrevented) {
       beginPress();
     }
   }
@@ -515,6 +534,8 @@ export function createScrollController(
     ["visibilitychange", onVisibilityChange, { passive: true, capture: true }],
   ];
   let windowAttached = false;
+  const REACHED = ["wheel", "keydown", "touchstart", "touchmove", "pointerdown"] as const;
+  const REACH_OPTIONS = { passive: true, capture: true } as const;
 
   /**
    * Announce that the caller's own mutation just REMOVED content, so the clamp
@@ -678,6 +699,9 @@ export function createScrollController(
     view++;
     if (scrollEl) {
       scrollEl.removeEventListener("scroll", onScroll);
+      for (const type of REACHED) {
+        scrollEl.removeEventListener(type, onReach, REACH_OPTIONS);
+      }
     }
     if (windowAttached && win) {
       for (const [type, fn, options] of windowListeners) {
@@ -699,8 +723,11 @@ export function createScrollController(
   }
 
   try {
-    // Exactly one listener on the container, registered first.
+    // The scroll listener is the container's first.
     opts.scrollEl.addEventListener("scroll", onScroll, { passive: true });
+    for (const type of REACHED) {
+      opts.scrollEl.addEventListener(type, onReach, REACH_OPTIONS);
+    }
     if (win) {
       windowAttached = true;
       for (const [type, fn, options] of windowListeners) {

@@ -189,6 +189,14 @@ const crowdedDisarm: Sequence = {
   ],
 };
 
+// A finger down when its terminal is disposed, on a row the page then replaces.
+const disposedOnReplacedRow: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [{ c: "down", id: 1, row: 0, y: 100 }, { c: "dispose" }, { c: "repaint", row: 0 }],
+};
+
 // A tap the disarm outlived and a fresh one at the same point: whose events are
 // whose cannot be told, so each is the terminal's.
 const crowdedMixed: Sequence = {
@@ -541,17 +549,16 @@ function replay(
       if (cancelled && f.suppressed === false) {
         wrongCancels++;
       }
-      if (f.suppressed === true && cancelable && (f.retired !== true || f.target.isConnected)) {
+      if (f.suppressed === true && cancelable) {
         suppressedEnds.push(cancelled);
       }
     } else if (f.retired !== true) {
       unseen = true;
     }
     fingers.delete(k);
-    // The terminal cancels only a cancelable end of a touch that is its own, and
-    // a disposed one only an end that still reaches its document.
-    const reaches = f.retired !== true || f.target.isConnected;
-    const prevented = seen && cancelable && f.suppressed === true && reaches;
+    // The terminal cancels only a cancelable end of a touch that is its own; a
+    // disposed one's end reaches it on the row the touch started on, even once removed.
+    const prevented = seen && cancelable && f.suppressed === true;
     const c = contactOf(f);
     if (c !== undefined) {
       c.until = prevented ? t : t + COMPAT_MOUSE_MS;
@@ -567,7 +574,7 @@ function replay(
     }
     // Whether the end fires the trio follows from the history; only a touch the
     // history cannot place leaves it to what the terminal did.
-    const fires = f.suppressed === null && seen && cancelable && reaches ? !cancelled : !prevented;
+    const fires = f.suppressed === null && seen && cancelable ? !cancelled : !prevented;
     // No browser takes a touch that travelled this far for a tap.
     if (fires && alone && Math.hypot(f.x - f.x0, f.y - f.y0) <= CROWD_PX) {
       // A plain tap: down and up in the slop, quickly, under tracking, with no
@@ -972,7 +979,7 @@ describe("the mouse controller over generated touch input", () => {
           }
         }
       }),
-      { examples: [[crowdedDisarm], [crowdedMixed]] },
+      { examples: [[crowdedDisarm], [crowdedMixed], [disposedOnReplacedRow]] },
     );
     const reached = ["stop", "disarm", "reset", "crowd", "click", "free", "release"].map(
       (k) => (seen.get(k) ?? 0) > 0,

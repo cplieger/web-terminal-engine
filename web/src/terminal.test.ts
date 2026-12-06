@@ -852,6 +852,9 @@ describe("construction rollback", () => {
     termWrap.remove();
   });
 
+  // The scroll controller's own listeners on the container, in order.
+  const SCROLL_LISTENERS = ["scroll", "wheel", "keydown", "touchstart", "touchmove", "pointerdown"];
+
   function build(
     opts: TerminalEngineOptions = { output, termWrap, callbacks: noopCallbacks() },
   ): unknown {
@@ -900,8 +903,8 @@ describe("construction rollback", () => {
     });
 
     expect(caught).toBe(injected);
-    expect(addWrap.mock.calls.map((c) => c[0])).toEqual(["scroll"]);
-    expect(removeWrap.mock.calls.map((c) => c[0])).toEqual(["scroll"]);
+    expect(addWrap.mock.calls.map((c) => c[0])).toEqual(SCROLL_LISTENERS);
+    expect(removeWrap.mock.calls.map((c) => c[0])).toEqual(SCROLL_LISTENERS);
     expectEverythingReleased();
     const modes = vi.mocked(createModeState).mock.results[0]!.value;
     modes.applySnapshot({ ...POWER_ON_MODES, bracketedPaste: true });
@@ -910,7 +913,8 @@ describe("construction rollback", () => {
 
   it("a mouse controller that cannot register its wheel listener unwinds the three before it and the renderer", () => {
     addWrap.mockImplementation((...args: unknown[]) => {
-      if (args[0] === "wheel") {
+      // The mouse controller's wheel listener is the one that may cancel.
+      if (args[0] === "wheel" && (args[2] as AddEventListenerOptions).passive === false) {
         throw injected;
       }
       return (EventTarget.prototype.addEventListener as (...a: unknown[]) => void).apply(
@@ -923,7 +927,7 @@ describe("construction rollback", () => {
 
     expect(caught).toBe(injected);
     expect(addWrap.mock.calls.map((c) => c[0])).toEqual([
-      "scroll",
+      ...SCROLL_LISTENERS,
       "mousedown",
       "mouseup",
       "mousemove",
@@ -944,7 +948,7 @@ describe("construction rollback", () => {
     expect(caught).toBe(injected);
     expect(createConnection).toHaveBeenCalledTimes(1);
     expect(addWrap.mock.calls.map((c) => c[0])).toEqual([
-      "scroll",
+      ...SCROLL_LISTENERS,
       "mousedown",
       "mouseup",
       "mousemove",
@@ -978,7 +982,7 @@ describe("construction rollback", () => {
       "touchstart",
       "touchend",
       "touchcancel",
-      "scroll",
+      ...SCROLL_LISTENERS,
     ]);
     expectEverythingReleased();
     expect(sockets).toHaveLength(0);

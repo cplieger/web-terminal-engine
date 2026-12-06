@@ -1820,11 +1820,6 @@ export function createConnection(
     sock.addEventListener(
       "close",
       (ev: CloseEvent) => {
-        // A superseded sock's listener is removed by its abort; the check
-        // guards the window before the abort has propagated.
-        if (!current()) {
-          return;
-        }
         connectAbort.abort();
         stopHeartbeat();
         resetForNewSocket();

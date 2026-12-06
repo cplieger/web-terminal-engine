@@ -15,7 +15,6 @@ const CLAMP_EPSILON_PX = 1;
 // https://developer.mozilla.org/docs/Web/API/Element/scrollend_event#browser_compatibility
 const RELEASE_QUIET_MS = 200;
 
-/** What `createScrollController` binds to and notifies. */
 // What an event reached in the container: the touches it started there, and
 // whether it pressed the container's scrollbar.
 interface Reach {
@@ -23,6 +22,7 @@ interface Reach {
   readonly scrollbar: boolean;
 }
 
+/** What `createScrollController` binds to and notifies. */
 export interface ScrollControllerOptions {
   /** Element whose scroll position is observed and owned. */
   scrollEl: HTMLElement;
@@ -477,21 +477,6 @@ export function createScrollController(
     }
   }
 
-  // The browser took a touch for its own pan: its touchcancel may never come,
-  // so the press ends and its scroll settles at `scrollend` or the quiet window.
-  // A pointer id names no touch identifier, so every own contact goes.
-  function onPointerCancel(e: PointerEvent): void {
-    if (e.pointerType !== "touch") {
-      onPointerUp(e);
-      return;
-    }
-    if (ownTouches.size > 0) {
-      ownTouches.clear();
-      touchPath.release();
-      endPress();
-    }
-  }
-
   // An element's `scrollend` does not bubble, so it is caught on the way down:
   // https://drafts.csswg.org/cssom-view/#scrolling-events
   function onScrollEnd(e: Event): void {
@@ -529,7 +514,7 @@ export function createScrollController(
     ["touchcancel", onTouchEnd, { passive: true, capture: true }],
     ["pointerdown", onPointerDown, { passive: true }],
     ["pointerup", onPointerUp, { passive: true }],
-    ["pointercancel", onPointerCancel, { passive: true, capture: true }],
+    ["pointercancel", onPointerUp, { passive: true }],
     ["scrollend", onScrollEnd, { passive: true, capture: true }],
     ["visibilitychange", onVisibilityChange, { passive: true, capture: true }],
   ];

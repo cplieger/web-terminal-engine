@@ -1402,36 +1402,23 @@ describe("follow classification against the library's own writes", () => {
     expect(f.el.scrollTop).toBe(5417);
   });
 
-  it("hands a press whose touch the browser took to its scroll's end", () => {
+  // The browser cancels a touch's pointer as its native pan starts, while the
+  // finger stays down and its touch events keep coming:
+  // https://w3c.github.io/pointerevents/#the-touch-action-css-property
+  it("holds the pin through a pan that cancelled the touch's pointer", () => {
     const f = followAtBottom();
     touch("touchstart", f.child, 300);
-    f.grow(17);
-    scroll.stickToBottom();
-    f.userScrollTo(5410);
-    f.fire();
-    document.body.dispatchEvent(
+    f.child.dispatchEvent(
       new PointerEvent("pointercancel", { pointerType: "touch", pointerId: 3, bubbles: true }),
     );
-    scroll.stickToBottom();
-
-    expect(f.el.scrollTop).toBe(5410);
-    scrollend(f.el);
-    expect(f.el.scrollTop).toBe(5417);
-  });
-
-  it("hands a press whose touch the browser took to the quiet window", () => {
-    vi.useFakeTimers();
-    const f = followAtBottom();
-    touch("touchstart", f.child, 300);
+    touch("touchmove", f.child, 290);
     f.grow(17);
     scroll.stickToBottom();
-    f.userScrollTo(5410);
-    f.fire();
-    document.body.dispatchEvent(
-      new PointerEvent("pointercancel", { pointerType: "touch", pointerId: 3, bubbles: true }),
-    );
-    vi.advanceTimersByTime(200);
+    touch("touchmove", f.child, 280);
+    scroll.stickToBottom();
 
+    expect(f.el.scrollTop).toBe(5400);
+    touch("touchend", f.child, 280);
     expect(f.el.scrollTop).toBe(5417);
   });
 

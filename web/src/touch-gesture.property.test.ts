@@ -733,12 +733,13 @@ describe("touch gesture machine properties", () => {
 });
 
 // Taps on one or two terminals of a document, some held through their
-// terminal's session switch, at points that do or do not fit one another. A
-// tap is the terminal's when its terminal switched session after it started;
-// a held tap with a cancelable end is cancelled and sends no mouse events. The
-// taps at 100 and 112 share every event's point: their events go to their
-// lifts in lift order, and when the sending taps there disagree on whose they
-// are, every one of their events is the terminal's.
+// terminal's session switch, at points that do or do not fit one another, and
+// their mouse events delivered in a generated order. A tap is the terminal's
+// when its terminal switched session after it started; a held tap with a
+// cancelable end is cancelled and sends no mouse events. The taps at 100 and
+// 112 share every event's point, so when the sending taps there differ in
+// terminal or ownership, every one of their events is the terminal's. Every
+// other event of a tap that is not the terminal's reaches its own terminal.
 interface Tap {
   readonly k: 0 | 1;
   readonly x: 100 | 112 | 300;
@@ -804,18 +805,6 @@ describe("compatibility events arbitrated across the terminals of one document",
           tapsOf.some((t, j) => j >= i && t.held && t.k === tapsOf[i]?.k);
         const sends = (t: Tap) => !(t.held && t.cancelable);
         const fits = (a: Tap, b: Tap) => Math.abs(a.x - b.x) <= 16;
-        // Each sending tap's lift, oldest first, with how far its events got.
-        const lifts = tapsOf.flatMap((t, i) =>
-          sends(t) ? [{ i, stage: "none" as "none" | "down" | "up" | "done" }] : [],
-        );
-        const recipient = (tap: Tap, kind: "down" | "up" | "click"): number | undefined => {
-          const want = kind === "down" ? ["none"] : kind === "up" ? ["down"] : ["down", "up"];
-          const l = lifts.find((x) => fits(tapsOf[x.i] ?? tap, tap) && want.includes(x.stage));
-          if (l !== undefined) {
-            l.stage = kind === "click" ? "done" : kind;
-          }
-          return l === undefined ? undefined : tapsOf[l.i]?.k;
-        };
         // Each sending tap's press, release and click, merged in a generated order that keeps each trio's own.
         const queues = tapsOf.map((t, i) =>
           (sends(t) ? (["down", "up", "click"] as const) : []).map((kind) => ({
@@ -853,7 +842,8 @@ describe("compatibility events arbitrated across the terminals of one document",
             fits(t, tap) && sends(t) ? [`${String(t.k)}:${String(ownedTap(j))}`] : [],
           );
           const mixed = new Set(near).size > 1;
-          expect([r.index, suppressed]).toEqual([recipient(tap, kind), ownedTap(i) || mixed]);
+          const got = r.index === null ? "host" : suppressed ? "terminal's" : r.index;
+          expect(got).toEqual(ownedTap(i) || mixed ? "terminal's" : tap.k);
         });
       }),
     );

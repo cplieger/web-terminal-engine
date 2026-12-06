@@ -996,3 +996,188 @@ describe("the mouse controller over generated touch input", () => {
     );
   });
 });
+
+// Taps on two terminals of one page, some held through their terminal's
+// session switch, their press, release and click merged in a generated order,
+// each landing on a generated element: either terminal or the page. Every
+// event of a tap that is not the terminal's reaches its own terminal. When the
+// sending taps at a shared point differ in terminal or ownership, or the event
+// lands off its tap's terminal, it is the terminal's; a press a program got is
+// still released there.
+interface Tap {
+  readonly k: 0 | 1;
+  readonly x: 100 | 112 | 300;
+  readonly held: boolean;
+  readonly cancelable: boolean;
+}
+
+const crossTaps = fc.record({
+  caps: fc.boolean(),
+  taps: fc.array(
+    fc.record({
+      k: fc.constantFrom<0 | 1>(0, 1),
+      x: fc.constantFrom<100 | 112 | 300>(100, 112, 300),
+      held: fc.boolean(),
+      cancelable: fc.boolean(),
+    }),
+    { minLength: 1, maxLength: 5 },
+  ),
+  order: fc.array(fc.nat(), { minLength: 15, maxLength: 15 }),
+  // 0 and 1 are the terminals, 2 the page.
+  lands: fc.array(fc.constantFrom<0 | 1 | 2>(0, 1, 2), { minLength: 15, maxLength: 15 }),
+});
+
+describe("tap events across two terminals of one page", () => {
+  it("reach their own tap's terminal, or none when they cannot be told apart or land elsewhere", () => {
+    fc.assert(
+      fc.property(crossTaps, ({ caps, taps, order, lands }) => {
+        const page = document.createElement("div");
+        document.body.append(page);
+        const boxes = [0, 1].map(() => {
+          const el = document.createElement("div");
+          el.style.cssText = "position: fixed; left: 0; top: 0; width: 800px; height: 400px";
+          const row = document.createElement("span");
+          el.append(row);
+          page.append(el);
+          const modes = createModeState();
+          modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1002, mouseSGR: true });
+          modes.setKnown(true);
+          const sent: string[] = [];
+          const send = (bytes: string): boolean => {
+            sent.push(bytes);
+            return true;
+          };
+          const mouse = createMouseController({
+            modes,
+            sendReport: send,
+            sendReportBatch: send,
+            cellSize: () => ({ width: 8, height: CELL_H }),
+            termElement: () => el,
+          });
+          return { el, row, modes, sent, mouse };
+        });
+        let t = replayClock;
+        try {
+          const stamp = <E extends Event>(ev: E): E => {
+            Object.defineProperty(ev, "timeStamp", { value: t });
+            now = t;
+            return ev;
+          };
+          taps.forEach((tap, i) => {
+            const box = boxes[tap.k];
+            if (box === undefined) {
+              return;
+            }
+            const finger = new Touch({
+              identifier: i + 1,
+              target: box.row,
+              clientX: tap.x,
+              clientY: 100,
+            });
+            t += 40;
+            const start = { bubbles: true, cancelable: true, changedTouches: [finger] };
+            box.row.dispatchEvent(
+              stamp(new TouchEvent("touchstart", { ...start, touches: [finger] })),
+            );
+            if (tap.held) {
+              box.mouse.disarmGesture();
+            }
+            t += 20;
+            const end = stamp(
+              new TouchEvent("touchend", {
+                bubbles: true,
+                cancelable: tap.cancelable,
+                changedTouches: [finger],
+                touches: [],
+              }),
+            );
+            box.row.dispatchEvent(end);
+            expect(end.defaultPrevented).toBe(tap.held && tap.cancelable);
+          });
+          const owned = (i: number) => taps.some((o, j) => j >= i && o.held && o.k === taps[i]?.k);
+          const sends = (tap: Tap) => !(tap.held && tap.cancelable);
+          const fits = (a: Tap, b: Tap) => Math.abs(a.x - b.x) <= 16;
+          const queues = taps.map((tap, i) =>
+            (sends(tap) ? (["mousedown", "mouseup", "click"] as const) : []).map((type) => ({
+              i,
+              type,
+            })),
+          );
+          const merged: { i: number; type: "mousedown" | "mouseup" | "click" }[] = [];
+          for (let n = 0; queues.some((q) => q.length > 0); n++) {
+            const live = queues.filter((q) => q.length > 0);
+            const next = live[(order[n % order.length] ?? 0) % live.length]?.shift();
+            if (next !== undefined) {
+              merged.push(next);
+            }
+          }
+          // Whether each terminal's program holds a press, and whether each tap's press reached it.
+          const held = [false, false];
+          const pressed = taps.map(() => false);
+          merged.forEach(({ i, type }, n) => {
+            const tap = taps[i];
+            const target = [boxes[0]?.el, boxes[1]?.el, page][lands[n % lands.length] ?? 2];
+            if (tap === undefined || target === undefined) {
+              return;
+            }
+            t += 1;
+            const before = boxes.map((b) => b.sent.length);
+            const ev = stamp(
+              new MouseEvent(type, {
+                clientX: tap.x,
+                clientY: 100,
+                button: 0,
+                buttons: type === "mousedown" ? 1 : 0,
+                detail: 1,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+            if (caps) {
+              Object.defineProperty(ev, "sourceCapabilities", {
+                value: { firesTouchEvents: true },
+              });
+            }
+            target.dispatchEvent(ev);
+            const reports = boxes.map(
+              (b, k) => b.sent.slice(before[k]).join("").match(BUTTON) ?? [],
+            );
+            const near = taps.flatMap((o, j) =>
+              fits(o, tap) && sends(o) ? [`${String(o.k)}:${String(owned(j))}`] : [],
+            );
+            const theirs = owned(i) || new Set(near).size > 1 || target !== boxes[tap.k]?.el;
+            const got = reports.map((r) => r.map((s) => s.slice(-1)));
+            // A press of its own tap is released there; the page has one compatibility
+            // mouse, so a mouseup may also end a press a program holds from another tap.
+            const want = [0, 1].map((k): string[] => {
+              if (type === "mousedown") {
+                return k === tap.k && !theirs ? ["M"] : [];
+              }
+              const owes = k === tap.k && pressed[i] === true;
+              return type === "mouseup" && held[k] === true && (owes || got[k]?.length === 1)
+                ? ["m"]
+                : [];
+            });
+            want.forEach((w, k) => {
+              held[k] = w[0] === "M" || (held[k] === true && w[0] !== "m");
+            });
+            pressed[i] = want[tap.k]?.[0] === "M";
+            // A reported press or release may be cancelled; a click the program got never is.
+            const prevented = theirs || (type !== "click" && ev.defaultPrevented);
+            expect([reports.map((r) => r.map((s) => s.slice(-1))), ev.defaultPrevented]).toEqual([
+              want,
+              prevented,
+            ]);
+          });
+        } finally {
+          for (const b of boxes) {
+            b.mouse.dispose();
+            b.modes.dispose();
+          }
+          page.remove();
+          replayClock = t + 2 * COMPAT_MOUSE_MS;
+        }
+      }),
+    );
+  });
+});

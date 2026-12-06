@@ -174,8 +174,10 @@ async function openTerminal(
       const now = performance.now();
       const text = decode(data);
       const reports = text.split("\x1b[<6").length - 1;
-      for (let k = text.split("\x1b[<0;").length - 1; k > 0; k--) {
-        probe.buttons.push(now);
+      for (const m of text.matchAll(
+        new RegExp(`${String.fromCharCode(27)}\\[<0;\\d+;\\d+([Mm])`, "g"),
+      )) {
+        probe.buttons.push({ at: now, press: m[1] === "M" });
       }
       for (let k = 0; k < reports; k++) {
         if (coastFrame) {
@@ -456,9 +458,10 @@ test.describe("a program tracking the mouse on the alternate screen", () => {
     expect(got.match(new RegExp(`${ESC}\\[<0;\\d+;\\d+m`, "g"))).toHaveLength(1);
     expect(count(got, WHEEL_UP) + count(got, WHEEL_DOWN)).toBe(0);
     const { buttons, touchEndAt } = await page.evaluate(() => window.__probe!);
-    expect(buttons).toHaveLength(2);
+    expect(buttons.map((b) => b.press)).toEqual([true, false]);
     expect(touchEndAt).toBeGreaterThan(0);
-    expect(buttons[0]! - touchEndAt).toBeLessThan(100);
+    const delay = buttons[0]!.at - touchEndAt;
+    expect([delay >= 0, delay < 100]).toEqual([true, true]);
   });
 
   // One row per step, each sent only after the program's repaint showed the
@@ -668,7 +671,8 @@ declare global {
 
 interface Probe {
   reports: number[];
-  buttons: number[];
+  // Each button report sent, and whether it was a press.
+  buttons: { at: number; press: boolean }[];
   paints: Record<string, number>;
   touchStartAt: number;
   touchEndAt: number;

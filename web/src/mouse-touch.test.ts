@@ -4413,7 +4413,7 @@ describe("a touch pointer the browser cancels anywhere on the page", () => {
     onTestFinished(() => {
       term.remove();
     });
-    return { term, row, ...setup(term) };
+    return { row, ...setup(term) };
   }
 
   for (const where of ["on the terminal", "outside the terminal"] as const) {

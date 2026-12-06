@@ -1474,6 +1474,26 @@ describe("a host callback that switches the session while a socket opens", () =>
     expect(live.map((s) => s.url)).toEqual([expect.stringContaining("session=b")]);
   });
 
+  it("onConnecting: a disconnect from the callback leaves no live socket", () => {
+    let disconnected = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onConnecting: () => {
+          if (!disconnected) {
+            disconnected = true;
+            fx.engine.connection.disconnect();
+          }
+        },
+      },
+    });
+    const before = sockets.length;
+
+    fx.engine.connection.setSession("a");
+
+    const live = sockets.slice(before).filter((s) => (s.listeners.get("open") ?? []).length > 0);
+    expect(live).toEqual([]);
+  });
+
   it("onWireVersionMismatch: leaves the incoming session's rows and process alone", () => {
     const { a, b, bounds } = switchingOnAck("onWireVersionMismatch");
 

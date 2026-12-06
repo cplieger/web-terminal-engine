@@ -611,8 +611,9 @@ export function createConnection(
   let disposed = false;
   const isDisposed = (): boolean => disposed;
   let connState: ConnState = { status: "disconnected" };
-  // Read through a call for the same reason as `isDisposed`.
-  const connStatus = (): ConnState["status"] => connState.status;
+  // Bumped by every connect() and teardown(), so a connect() whose host
+  // callback connected, switched, forgot or disconnected abandons its socket.
+  let attempt = 0;
   let reconnectDelay = INITIAL_DELAY_MS;
   let announcedSize: { cols: number; rows: number } | null = null;
 
@@ -1194,6 +1195,7 @@ export function createConnection(
         /* ignore */
       }
     }
+    attempt++;
     stopHeartbeat();
     resetForNewSocket();
     renderer.clearSolicited();
@@ -1412,6 +1414,7 @@ export function createConnection(
         /* ignore */
       }
     }
+    const mine = ++attempt;
     // A pending backoff timer would otherwise fire later and spawn a SECOND
     // socket beside the one created below, with the first one's listeners bound.
     cancelScheduledReconnect();
@@ -1423,8 +1426,7 @@ export function createConnection(
     // listeners, so a late frame is handled against the session it was opened for.
     const st = activeState();
     cb.onConnecting?.();
-    // The callback may have connected, switched or forgotten the session itself.
-    if (isDisposed() || connStatus() !== "disconnected" || sessions.get(st.id) !== st) {
+    if (isDisposed() || attempt !== mine) {
       return;
     }
     let url = wsURL(location.protocol, location.host, wsPath);

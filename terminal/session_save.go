@@ -98,7 +98,7 @@ func newSessionSaver(cfg *managerConfig) *sessionSaver {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &sessionSaver{
 		ctx: ctx, cancel: cancel, save: cfg.save, resume: cfg.saveResume, logger: cfg.logger,
-		wake: make(chan struct{}, 1), final: make(chan finalSave, 1),
+		wake: make(chan struct{}, 1), final: make(chan finalSave),
 		done: make(chan struct{}), savedCh: make(chan struct{}),
 	}
 }
@@ -242,17 +242,23 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 }
 
 // finishWith hands the worker build, the final set's capture, and waits for
-// its save, bounded by ctx from the hand-off; Shutdown's owner is its only
-// caller. The manager's context is cancelled on return, which aborts a save
-// still running. A ctx already done starts no save: the readers were not
-// waited for, so the set last saved is the better one to keep.
+// its save, both bounded by ctx; Shutdown's owner is its only caller. The
+// manager's context is cancelled on return, which aborts a save still
+// running. A ctx already done starts no save: the readers were not waited
+// for, so the set last saved is the better one to keep. The hand-off is
+// unbuffered, so a capture the worker never took dies with this call
+// instead of staying queued on a manager the host may keep.
 func (s *sessionSaver) finishWith(ctx context.Context, build func() *saveJob) error {
 	defer s.cancel()
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
 	}
 	result := make(chan error, 1)
-	s.final <- finalSave{build: build, result: result}
+	select {
+	case s.final <- finalSave{build: build, result: result}:
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+	}
 	select {
 	case err := <-result:
 		if err != nil {

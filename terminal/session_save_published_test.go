@@ -201,3 +201,95 @@ func openAndClose(t *testing.T, m *SessionManager) weak.Pointer[resumeRecords] {
 	}
 	return p
 }
+
+// TestSessionSetSave_timedOutLastSaveReleasesItsCapture: a Shutdown whose
+// budget ends while an ordinary save holds the worker leaves no capture of
+// the closed sessions behind once that save returns. A worker offered both a
+// queued hand-off and its cancellation picks at random, so it runs 8 times.
+func TestSessionSetSave_timedOutLastSaveReleasesItsCapture(t *testing.T) {
+	for range 8 {
+		l := newSaveLog()
+		l.ignores = true
+		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+		reportedSession(t, m, "alias-r", "a")
+		l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+		release := l.hold(t)
+		info, err := m.CreateWith(CreateSpec{Alias: "alias-held", Build: func(id SessionID) *Handler {
+			return NewHandler([]string{"/bin/sh", "-c", "exec sleep 60"},
+				WithLogger(nil), WithWorkDir("/"), WithProgramResume(true), WithContainment(nil, id))
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := handlerOf(t, m, info.ID)
+		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), resumeArgv("b")+":"+resumeCwd("/srv")))
+		l.awaitHeld(t, "stuck on the second session", holdsTab("alias-held"))
+		p := weak.Make(h.resume)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		err = m.Shutdown(ctx)
+		cancel()
+		if !errors.Is(err, ErrSaveUnfinished) {
+			t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
+		}
+		done := h.teardownDone()
+		h = nil
+		release()
+		for _, ch := range []chan struct{}{m.saver.done, done} {
+			select {
+			case <-ch:
+			case <-time.After(waitPatience):
+				t.Fatal("the worker or the session's teardown did not finish")
+			}
+		}
+		released := false
+		for range 10 {
+			runtime.GC()
+			if released = p.Value() == nil; released {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		runtime.KeepAlive(m)
+		if !released {
+			t.Fatal("the manager still holds the timed-out last save's capture")
+		}
+	}
+}
+
+// TestSessionSetSave_staleCommitWithAPlainReplacingSession: a save captured
+// before a restore replaced an entry with a session built without program
+// resume commits, and the saver keeps saving.
+func TestSessionSetSave_staleCommitWithAPlainReplacingSession(t *testing.T) {
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion, Layout: SessionSetLayout{Left: new(0), Selected: PaneLeft, Handle: 0.5},
+		Sessions: []SessionSetEntry{
+			{Alias: "e0", ProgramResume: &ProgramResume{Argv: []string{"p0"}}},
+			{Alias: "e1", ProgramResume: &ProgramResume{Argv: []string{"p1"}}},
+		},
+	}
+	l := newSaveLog()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&stored))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	live, err := m.CreateWith(CreateSpec{Alias: "live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "the pre-restore save", func(s SessionSet) bool { return len(s.Sessions) == 3 })
+	release := l.hold(t)
+	m.SetSessionPinnedTitle(live.ID, "held")
+	l.awaitHeld(t, "the held save", holdsTab("live"))
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		spec := specFor(e)
+		spec.Defer = i != 0
+		return spec, true
+	})
+	if err != nil || len(res.Restored) != 1 {
+		t.Fatalf("RestoreSessionSet = %d restored, %v; want the first entry restored", len(res.Restored), err)
+	}
+	release()
+	m.SetSessionPinnedTitle(live.ID, "after")
+	l.awaitSaved(t, "after the held save", func(s SessionSet) bool {
+		return slices.ContainsFunc(s.Sessions, func(e SessionSetEntry) bool { return e.PinnedTitle == "after" })
+	})
+}

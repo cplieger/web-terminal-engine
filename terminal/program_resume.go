@@ -327,6 +327,9 @@ func (r *resumeRecords) capturedLocked(now time.Time) *ProgramResume {
 // publish makes rec, captured at seq and owned by r from now on, the record
 // readers see, unless a later capture was already published.
 func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if seq < r.pubSeq {

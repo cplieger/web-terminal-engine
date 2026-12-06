@@ -23,6 +23,10 @@ export interface ArbiterMember {
   element(): Element | null;
   /** `e` reached the member's terminal and goes on to its report: a physical event, or a touch's that no gesture claimed. */
   pass(e: MouseEvent, kind: ButtonKind, physical: boolean): void;
+  /** A mouseup wherever it landed: ends the member's delivered press of its button. */
+  release(e: MouseEvent): void;
+  /** The browser cancelled a touch pointer that went down on the member, or another node took its capture. */
+  lose(e: PointerEvent): void;
 }
 
 /** A member's handle on its document's arbiter. */
@@ -31,7 +35,7 @@ export interface Membership {
   button(e: MouseEvent): void;
   /** Observes a touch event, for provenance and for a disposed member's touches. */
   touch(e: TouchEvent): void;
-  /** Observes a pointer event, for provenance. */
+  /** Observes a pointer event, for provenance and for the member's touch pointers. */
   pointer(e: PointerEvent): void;
   /** Whether a mouse move came from a touch. */
   fromTouch(e: MouseEvent): boolean;
@@ -50,6 +54,10 @@ type ButtonKind = "down" | "up" | "click";
 interface Arbiter {
   readonly live: Set<ArbiterMember>;
   retired: GestureState[];
+  // Each touch pointer down on a member, from its pointerdown to its up or cancel.
+  readonly pointers: Map<number, ArbiterMember>;
+  // A disposed member's contacts' start nodes, listened on until the contact ends.
+  readonly paths: Map<number, Node>;
 }
 
 const arbiters = new WeakMap<Document, Arbiter>();
@@ -63,7 +71,7 @@ const TOUCHES = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
 export function joinArbiter(doc: Document, m: ArbiterMember): Membership {
   let a = arbiters.get(doc);
   if (a === undefined) {
-    a = { live: new Set(), retired: [] };
+    a = { live: new Set(), retired: [], pointers: new Map(), paths: new Map() };
     arbiters.set(doc, a);
     attach(doc);
   }
@@ -82,6 +90,19 @@ export function joinArbiter(doc: Document, m: ArbiterMember): Membership {
       }
       left = true;
       arbiter.live.delete(m);
+      for (const [id, x] of arbiter.pointers) {
+        if (x === m) {
+          arbiter.pointers.delete(id);
+        }
+      }
+      // A touch's later events target its start node, which the page may then
+      // remove from the document (touch-path.ts).
+      for (const c of owed.contacts.values()) {
+        if (isNode(c.target) && !arbiter.paths.has(c.id)) {
+          arbiter.paths.set(c.id, c.target);
+          listenPath(c.target, true);
+        }
+      }
       if (owed.guards.length > 0) {
         arbiter.retired.push(retire(owed));
       }
@@ -136,6 +157,17 @@ function attach(doc: Document): void {
   }
 }
 
+function listenPath(node: Node, on: boolean): void {
+  for (const type of TOUCHES.slice(1)) {
+    const opts = type === "touchend" ? CAPTURE : PASSIVE;
+    if (on) {
+      node.addEventListener(type, onTouch, opts);
+    } else {
+      node.removeEventListener(type, onTouch, opts);
+    }
+  }
+}
+
 function detachFrom(doc: Document): void {
   for (const type of BUTTONS) {
     doc.removeEventListener(type, onButton, CAPTURE);
@@ -149,6 +181,9 @@ function detachFrom(doc: Document): void {
   const p = provenance.get(doc);
   if (p?.timer != null) {
     clearTimeout(p.timer);
+  }
+  for (const node of arbiters.get(doc)?.paths.values() ?? []) {
+    listenPath(node, false);
   }
   provenance.delete(doc);
   arbiters.delete(doc);
@@ -193,6 +228,11 @@ function button(e: MouseEvent): void {
   const kind: ButtonKind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "click";
   const holder = holderAt(a, e);
   if (!fromTouch(doc, e, kind)) {
+    if (kind === "up") {
+      for (const m of [...a.live]) {
+        m.release(e);
+      }
+    }
     holder?.pass(e, kind, true);
     return;
   }
@@ -223,6 +263,9 @@ function button(e: MouseEvent): void {
   const owner = index === null ? undefined : index < retired ? null : members[index - retired]?.m;
   if (owner === null || (owner !== undefined && owner !== holder)) {
     claimed = true;
+  }
+  if (kind === "up" && owner !== null) {
+    (owner ?? holder)?.release(e);
   }
   if (claimed) {
     e.preventDefault();
@@ -265,23 +308,41 @@ function holderAt(a: Arbiter, e: MouseEvent): ArbiterMember | undefined {
   return node !== undefined && isNode(node) ? holderOf(a, node) : undefined;
 }
 
+// A cancel can land anywhere once the node holding the pointer's capture is
+// gone, so it goes to the member its pointer went down on. A capture node the
+// page removed loses its capture at the document, which no member hears
+// (https://w3c.github.io/pointerevents/#implicit-release-of-pointer-capture).
 function pointer(e: PointerEvent): void {
-  const p = provenanceOf(e);
-  if (p === undefined || p.seen.has(e)) {
+  const doc = docOf(e);
+  const a = doc === null ? undefined : arbiters.get(doc);
+  const p = doc === null ? undefined : provenance.get(doc);
+  if (a === undefined || p === undefined || p.seen.has(e)) {
     return;
   }
   p.seen.add(e);
-  p.pointer =
-    e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
-}
-
-function provenanceOf(e: Event): Provenance | undefined {
-  const doc = docOf(e);
-  return doc === null ? undefined : provenance.get(doc);
+  if (e.type !== "lostpointercapture") {
+    p.pointer =
+      e.pointerType === "mouse" || e.pointerType === "pen" ? { x: e.clientX, y: e.clientY } : null;
+  }
+  if (e.pointerType !== "touch") {
+    return;
+  }
+  const m = a.pointers.get(e.pointerId);
+  if (e.type === "pointerdown") {
+    const holder = holderAt(a, e);
+    if (holder !== undefined) {
+      a.pointers.set(e.pointerId, holder);
+    }
+  } else if (m !== undefined && e.type !== "pointermove") {
+    a.pointers.delete(e.pointerId);
+    if (e.type !== "pointerup") {
+      m.lose(e);
+    }
+  }
 }
 
 // A disposed member's touches are followed by identifier: a touchstart that
-// lists one of them as new, or a list that no longer holds it, shows it lifted unseen.
+// lists one of them as new shows it lifted unseen.
 function touch(e: TouchEvent): void {
   const doc = docOf(e);
   const a = doc === null ? undefined : arbiters.get(doc);
@@ -299,22 +360,25 @@ function touch(e: TouchEvent): void {
   const fresh = new Set(
     e.type === "touchstart" ? [...e.changedTouches].map((x) => x.identifier) : [],
   );
+  const ends = e.type === "touchend" || e.type === "touchcancel";
   a.retired = a.retired.map((s) => {
     const points = (list: TouchList) =>
       [...list]
         .filter((x) => s.contacts.has(x.identifier) && !fresh.has(x.identifier))
         .map((x) => ({ id: x.identifier, x: x.clientX, y: x.clientY, target: null }));
-    const event: GestureEvent =
-      e.type === "touchend" || e.type === "touchcancel"
-        ? {
-            type: e.type === "touchend" ? "end" : "cancel",
-            ...clock,
-            cancelable: e.cancelable,
-            changed: points(e.changedTouches),
-            active: points(e.touches),
-          }
-        : { type: "move", ...clock, cancelable: false, points: points(e.touches) };
-    const r = step(s, event);
+    // Every touch event lists each touch still down, so one it leaves out lifted unseen.
+    const listed = [...points(e.touches), ...(ends ? points(e.changedTouches) : [])];
+    const seen = step(s, { type: "move", ...clock, cancelable: false, points: listed }).state;
+    if (!ends) {
+      return seen;
+    }
+    const r = step(seen, {
+      type: e.type === "touchend" ? "end" : "cancel",
+      ...clock,
+      cancelable: e.cancelable,
+      changed: points(e.changedTouches),
+      active: points(e.touches),
+    });
     if (r.effects.some((f) => f.type === "prevent")) {
       e.preventDefault();
     }
@@ -377,6 +441,12 @@ function sweep(doc: Document, due = -Infinity): void {
   }
   const now = Math.max(performance.now(), due);
   a.retired = a.retired.filter((s) => s.guards.some((g) => g.open || now <= g.until));
+  for (const [id, node] of a.paths) {
+    if (!a.retired.some((s) => s.contacts.has(id))) {
+      a.paths.delete(id);
+      listenPath(node, false);
+    }
+  }
   if (p.timer !== null) {
     clearTimeout(p.timer);
     p.timer = null;

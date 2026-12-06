@@ -370,10 +370,10 @@ export function createScrollController(
   // An own contact missing from a later event's list is gone, though its end
   // never reached the window (a page listener stopped it first). The press
   // ends with the last own contact; another finger on the page holds nothing.
-  function forget(lifted: TouchList, down: TouchList): void {
+  function forget(lifted: TouchList | null, down: TouchList): void {
     const held = ownTouches.size > 0;
     for (const id of ownTouches.keys()) {
-      if (listed(lifted, id) || !listed(down, id)) {
+      if ((lifted !== null && listed(lifted, id)) || !listed(down, id)) {
         ownTouches.delete(id);
         touchPath.unlisten(id);
       }
@@ -410,6 +410,7 @@ export function createScrollController(
   }
 
   function onTouchMove(e: TouchEvent): void {
+    forget(null, e.touches);
     if (!e.defaultPrevented && inside(e.target)) {
       notePull(e);
     }
@@ -457,6 +458,21 @@ export function createScrollController(
     }
   }
 
+  // The browser took a touch for its own pan: its touchcancel may never come,
+  // so the press ends and its scroll settles at `scrollend` or the quiet window.
+  // A pointer id names no touch identifier, so every own contact goes.
+  function onPointerCancel(e: PointerEvent): void {
+    if (e.pointerType !== "touch") {
+      onPointerUp(e);
+      return;
+    }
+    if (ownTouches.size > 0) {
+      ownTouches.clear();
+      touchPath.release();
+      endPress();
+    }
+  }
+
   // An element's `scrollend` does not bubble, so it is caught on the way down:
   // https://drafts.csswg.org/cssom-view/#scrolling-events
   function onScrollEnd(e: Event): void {
@@ -494,7 +510,7 @@ export function createScrollController(
     ["touchcancel", onTouchEnd, { passive: true, capture: true }],
     ["pointerdown", onPointerDown, { passive: true }],
     ["pointerup", onPointerUp, { passive: true }],
-    ["pointercancel", onPointerUp, { passive: true }],
+    ["pointercancel", onPointerCancel, { passive: true, capture: true }],
     ["scrollend", onScrollEnd, { passive: true, capture: true }],
     ["visibilitychange", onVisibilityChange, { passive: true, capture: true }],
   ];

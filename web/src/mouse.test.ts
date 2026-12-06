@@ -619,10 +619,9 @@ describe("gesture pairing: a release belongs to a press that was delivered", () 
     expect(sent.slice(afterRefusedRelease)).toEqual([expectedSGR(0, 3, 3, true)]);
   });
 
-  it("keeps the gesture when the release could not be hit-tested", () => {
-    // Same permanent desync through a different door: a cell size that goes
-    // degenerate between the press and the release (an unmeasured re-layout)
-    // reports nothing, so the record has to survive that too.
+  it("releases at the press's cell when the release could not be hit-tested", () => {
+    // A cell size that goes degenerate between the press and the release (an
+    // unmeasured re-layout) has no cell for the release, and the press is still owed one.
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     enableSGR(1002);
     const term = document.createElement("div");
@@ -642,12 +641,12 @@ describe("gesture pairing: a release belongs to a press that was delivered", () 
     term.dispatchEvent(makeMouse("mousedown", { button: 0, buttons: 1 }));
     cell = { width: 0, height: 0 };
     term.dispatchEvent(makeMouse("mouseup", { button: 0, buttons: 0 }));
-    expect(sent).toEqual([expectedSGR(0, 3, 3, false)]);
+    expect(sent).toEqual([expectedSGR(0, 3, 3, false), expectedSGR(0, 3, 3, true)]);
 
     cell = { width: 8, height: 16 };
     mouse.resyncGesture();
 
-    expect(sent.slice(1)).toEqual([expectedSGR(0, 3, 3, true)]);
+    expect(sent).toHaveLength(2);
   });
 
   it("still reports a delivered gesture's release once a Shift-press has set the bypass", () => {

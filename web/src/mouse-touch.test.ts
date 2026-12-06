@@ -4321,3 +4321,180 @@ describe("a touch pointer the browser cancels", () => {
     expect(sent.length).toBeGreaterThan(at);
   });
 });
+
+describe("a disposed terminal's finger after its row left the page", () => {
+  function two(): {
+    a: { term: HTMLElement; row: HTMLElement; mouse: MouseController };
+    b: { term: HTMLElement; link: HTMLElement; sent: string[]; opened: () => number };
+  } {
+    const mk = (): HTMLElement => {
+      const term = document.createElement("div");
+      term.style.height = "400px";
+      document.body.append(term);
+      onTestFinished(() => {
+        term.remove();
+      });
+      return term;
+    };
+    const aTerm = mk();
+    const row = document.createElement("span");
+    aTerm.append(row);
+    const bTerm = mk();
+    const link = document.createElement("a");
+    bTerm.append(link);
+    let opened = 0;
+    bTerm.addEventListener("click", (e) => {
+      if (e.target === link && !e.defaultPrevented) {
+        opened++;
+      }
+    });
+    const a = setup(aTerm);
+    const b = setup(bTerm);
+    return {
+      a: { term: aTerm, row, mouse: a.mouse },
+      b: { term: bTerm, link, sent: b.sent, opened: () => opened },
+    };
+  }
+  const tap = (target: HTMLElement, id: number, t: number): MouseEvent[] => {
+    const p = mkTouch(id, target, 16, 200);
+    fire("touchstart", target, [p], [p], t);
+    fire("touchend", target, [], [p], t + 40);
+    return (["mousedown", "mouseup", "click"] as const).map((type, i) =>
+      mouseAt(type, target, 16, 200, t + 45 + i, "touch"),
+    );
+  };
+
+  it("follows the finger's moves and cancel on the removed row", () => {
+    track(1000);
+    const { a, b } = two();
+    const p = mkTouch(1, a.row, 16, 200);
+    fire("touchstart", a.row, [p], [p], 1000);
+    a.mouse.dispose();
+    a.row.remove();
+    const away = mkTouch(1, a.row, 300, 300);
+    fire("touchmove", a.row, [away], [away], 1100, false);
+    a.row.dispatchEvent(
+      new TouchEvent("touchcancel", { bubbles: true, touches: [], changedTouches: [away] }),
+    );
+    const [, , click] = tap(b.link, 2, 1200);
+    expect([click?.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+
+  it("is closed by a later lift whose list no longer holds it", () => {
+    track(1000);
+    const { a, b } = two();
+    const p = mkTouch(1, a.row, 16, 200);
+    fire("touchstart", a.row, [p], [p], 1000);
+    a.mouse.dispose();
+    a.row.remove();
+    const other = mkTouch(5, document.body, 500, 500);
+    fire("touchend", document.body, [], [other], 1100);
+    const [, , click] = tap(b.link, 2, 3000);
+    expect([click?.defaultPrevented, b.opened()]).toEqual([false, 1]);
+  });
+});
+
+describe("a touch pointer the browser cancels anywhere on the page", () => {
+  const ptr = (target: EventTarget, type: string): void => {
+    target.dispatchEvent(
+      new PointerEvent(type, { pointerType: "touch", pointerId: 7, bubbles: true }),
+    );
+  };
+  function attached(): {
+    term: HTMLElement;
+    row: HTMLElement;
+    sent: string[];
+    mouse: MouseController;
+  } {
+    const term = document.createElement("div");
+    const row = document.createElement("span");
+    term.append(row);
+    document.body.append(term);
+    onTestFinished(() => {
+      term.remove();
+    });
+    return { term, row, ...setup(term) };
+  }
+
+  for (const where of ["on the terminal", "outside the terminal"] as const) {
+    it(`ends the drag and lets go of its finger when the cancel lands ${where}`, () => {
+      track();
+      const { term, row, sent, mouse } = attached();
+      ptr(row, "pointerdown");
+      start(row, { x: 16, y: 600 }, 1000);
+      move(row, { x: 16, y: 600 - 2 * CELL_H }, 1016);
+      const at = sent.length;
+      ptr(where === "on the terminal" ? term : document.body, "pointercancel");
+      move(row, { x: 16, y: 600 - 6 * CELL_H }, 1032);
+      runFrames(1048, 1200);
+      expect(sent).toHaveLength(at);
+      const held = mkTouch(1, row, 16, 600 - 6 * CELL_H);
+      const next = mkTouch(2, row, 40, 200);
+      fire("touchstart", row, [held, next], [next], 1300);
+      expect(mouse.touchClaimed()).toBe(false);
+    });
+  }
+});
+
+describe("a physical press delivered to one terminal", () => {
+  it("is released when the button lifts over another terminal", () => {
+    track(1002);
+    const mk = (): HTMLElement => {
+      const term = document.createElement("div");
+      document.body.append(term);
+      onTestFinished(() => {
+        term.remove();
+      });
+      return term;
+    };
+    const a = setup(mk());
+    const b = setup(mk());
+    mouseAt("mousedown", a.term, 16, 200, 1000, "physical");
+    mouseAt("mouseup", b.term, 16, 216, 1010, "physical");
+    expect([a.sent, b.sent]).toEqual([[press(3, 13), release(3, 14)], []]);
+  });
+
+  it("is released when a listener under the terminal changes the grid before the release bubbles", () => {
+    track(1002);
+    const term = document.createElement("div");
+    const child = document.createElement("span");
+    term.append(child);
+    document.body.append(term);
+    onTestFinished(() => {
+      term.remove();
+    });
+    let revision = 0;
+    const sent: string[] = [];
+    registerForDispose(
+      createMouseController({
+        modes,
+        sendReport: (d) => {
+          sent.push(d);
+          return true;
+        },
+        cellSize: () => ({ width: 8, height: CELL_H }),
+        termElement: () => term,
+        layoutRevision: () => revision,
+      }),
+    );
+    child.addEventListener("mouseup", () => {
+      revision++;
+    });
+    mouseAt("mousedown", child, 16, 200, 1000, "physical");
+    mouseAt("mouseup", child, 16, 200, 1010, "physical");
+    expect(sent).toEqual([press(3, 13), release(3, 13)]);
+  });
+
+  it("is released at its own cell when the release has no cell to report", () => {
+    track(1002);
+    const term = document.createElement("div");
+    document.body.append(term);
+    onTestFinished(() => {
+      term.remove();
+    });
+    const { sent } = setup(term);
+    mouseAt("mousedown", term, 16, 200, 1000, "physical");
+    mouseAt("mouseup", document.body, -40, -40, 1010, "physical");
+    expect(sent).toEqual([press(3, 13), release(3, 13)]);
+  });
+});

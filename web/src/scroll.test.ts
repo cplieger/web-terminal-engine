@@ -1390,6 +1390,50 @@ describe("follow classification against the library's own writes", () => {
     expect(f.el.scrollTop).toBe(5417);
   });
 
+  it("ends the press when a later touch move no longer lists its finger", () => {
+    const f = followAtBottom();
+    const { outside, outer } = ownAndOther(f);
+    touch("touchstart", f.child, 100);
+    f.grow(17);
+    scroll.stickToBottom();
+    sendTouch("touchmove", outside, [outer], outer);
+
+    expect(f.el.scrollTop).toBe(5417);
+  });
+
+  it("hands a press whose touch the browser took to its scroll's end", () => {
+    const f = followAtBottom();
+    touch("touchstart", f.child, 300);
+    f.grow(17);
+    scroll.stickToBottom();
+    f.userScrollTo(5410);
+    f.fire();
+    document.body.dispatchEvent(
+      new PointerEvent("pointercancel", { pointerType: "touch", pointerId: 3, bubbles: true }),
+    );
+    scroll.stickToBottom();
+
+    expect(f.el.scrollTop).toBe(5410);
+    scrollend(f.el);
+    expect(f.el.scrollTop).toBe(5417);
+  });
+
+  it("hands a press whose touch the browser took to the quiet window", () => {
+    vi.useFakeTimers();
+    const f = followAtBottom();
+    touch("touchstart", f.child, 300);
+    f.grow(17);
+    scroll.stickToBottom();
+    f.userScrollTo(5410);
+    f.fire();
+    document.body.dispatchEvent(
+      new PointerEvent("pointercancel", { pointerType: "touch", pointerId: 3, bubbles: true }),
+    );
+    vi.advanceTimersByTime(200);
+
+    expect(f.el.scrollTop).toBe(5417);
+  });
+
   it("holds for a pull of its own finger while a finger outside was down first", () => {
     const f = followAtBottom();
     const { outside, inner, outer } = ownAndOther(f);

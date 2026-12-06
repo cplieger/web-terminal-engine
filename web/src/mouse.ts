@@ -275,8 +275,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   // The epoch each press or release the arbiter let through was classified
   // under; the element's own listener reports it only under that epoch.
   const heardAt = new WeakMap<Event, number>();
-  // Touch pointers down on the element: a cancel or a lost capture of one ends its drag.
-  const activeTouchPointers = new Set<number>();
   let arbiter: Membership | null = null;
   // What every report is built for, read again before each event and payload.
   // `epoch` is bumped by every change of them and every reset but a focus move;
@@ -404,7 +402,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     for (const type of POINTER_EVENTS) {
       attachedEl.removeEventListener(type, onPointer, CAPTURE);
     }
-    attachedEl.removeEventListener("lostpointercapture", onLostCapture, CAPTURE);
+    attachedEl.removeEventListener("lostpointercapture", onPointer, CAPTURE);
     for (const type of BUTTON_EVENTS) {
       attachedEl.removeEventListener(type, onButton, CAPTURE);
     }
@@ -589,28 +587,24 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     return { type: "mouse", t: e.timeStamp + skew, kind, source, x: e.clientX, y: e.clientY };
   }
 
-  // A cancelled touch pointer is no lift: the browser took it, and its touchcancel may never come.
+  // The element's own capture, for an element outside a document.
   function onPointer(e: PointerEvent): void {
     arbiter?.pointer(e);
-    if (e.pointerType !== "touch") {
-      return;
-    }
-    if (e.type === "pointerdown") {
-      activeTouchPointers.add(e.pointerId);
-    } else if (e.type === "pointerup") {
-      activeTouchPointers.delete(e.pointerId);
-    } else if (e.type === "pointercancel" && activeTouchPointers.delete(e.pointerId)) {
-      onInterrupt();
-    }
   }
 
-  // Another control taking a touch's pointer capture takes its drag. A capture
-  // node a repaint removed loses it at the document instead, which this element
-  // never hears (https://w3c.github.io/pointerevents/#implicit-release-of-pointer-capture),
-  // and the contact's own path follows the finger.
-  function onLostCapture(e: PointerEvent): void {
-    if (e.pointerType === "touch" && activeTouchPointers.delete(e.pointerId)) {
-      onInterrupt();
+  // Another control taking a touch's capture takes its drag. A cancelled touch
+  // pointer is no lift: the browser took the touch, its touchcancel may never
+  // come, and a pointer id names no touch identifier, so every contact goes.
+  function lose(e: PointerEvent): void {
+    onInterrupt();
+    if (e.type === "pointercancel") {
+      const changed = [...gesture.contacts.values()].map((c) => ({
+        id: c.id,
+        x: c.x,
+        y: c.y,
+        target: c.target,
+      }));
+      dispatch({ type: "cancel", t: e.timeStamp + skew, cancelable: false, changed, active: [] });
     }
   }
 
@@ -678,7 +672,31 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     e.preventDefault();
   }
 
+  // A delivered press is owed its release wherever the button lifts and
+  // whatever the grid did since, at the release's cell or, with none, the
+  // press's. With touch input the arbiter calls it at the document's capture,
+  // before any listener under it runs.
+  function onRelease(e: MouseEvent): void {
+    lastButtons = e.buttons;
+    if (trackingOff() || !handler) {
+      return;
+    }
+    const held = pressed.get(e.button);
+    if (held === undefined) {
+      return;
+    }
+    cancelPendingMotion();
+    const pos = pixelToCell(e) ?? held;
+    const code = buttonCode(domButtonToXterm(e.button), false, e.shiftKey, e.altKey, e.ctrlKey);
+    if (send(encodeSGR(code, pos.col, pos.row, true))) {
+      release(e.button, held);
+    }
+  }
+
   function onMouseUp(e: MouseEvent): void {
+    if (!touch) {
+      onRelease(e);
+    }
     lastButtons = e.buttons;
     if (!heard(e)) {
       return;
@@ -689,21 +707,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     const bypassed = shiftBypass;
     shiftBypass = false;
     cancelPendingMotion();
-    const pos = pixelToCell(e);
-    if (!pos) {
-      // The record SURVIVES a release that could not be reported. `pressed` is what
-      // the application believes is held, and it was told nothing here, so
-      // resyncGesture must still find the button and cancel it after a reconnect.
-      return;
-    }
-    const held = pressed.get(e.button);
-    if (held !== undefined) {
-      const btn = domButtonToXterm(e.button);
-      const code = buttonCode(btn, false, e.shiftKey, e.altKey, e.ctrlKey);
-      if (send(encodeSGR(code, pos.col, pos.row, true))) {
-        release(e.button, held);
-      }
-    }
     if (bypassed) {
       // The Shift-initiated gesture is the browser's (native selection), so its
       // own default is left alone; a button recorded BEFORE the bypass began
@@ -1103,7 +1106,6 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     disposed = true;
     arbiter?.leave(owed);
     arbiter = null;
-    activeTouchPointers.clear();
     gesture = createGestureState({ history: false });
     handler = null;
     scrollHistory = null;
@@ -1128,7 +1130,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       for (const type of POINTER_EVENTS) {
         termEl.addEventListener(type, onPointer, { passive: true, capture: true });
       }
-      termEl.addEventListener("lostpointercapture", onLostCapture, CAPTURE);
+      termEl.addEventListener("lostpointercapture", onPointer, CAPTURE);
       arbiter = joinArbiter(doc, {
         state: () => {
           syncContext();
@@ -1137,6 +1139,8 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
         apply: (from, r, e) => !disposed && gesture === from && run(r, performance.now(), e),
         element: () => attachedEl,
         pass,
+        release: onRelease,
+        lose,
       });
       for (const type of BUTTON_EVENTS) {
         termEl.addEventListener(type, onButton, CAPTURE);

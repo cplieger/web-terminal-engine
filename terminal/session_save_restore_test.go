@@ -254,30 +254,30 @@ func TestRestoreSessionSet_planEditsDoNotPublish(t *testing.T) {
 // trimmed a stored record to fit MaxSessionSetBytes, a restore of
 // WithPendingRestore's set publishes only the records that save holds.
 func TestRestoreSessionSet_pendingRecordTrimmed(t *testing.T) {
-	own := processUID()
-	big := func(c string) *ProgramResume { return &ProgramResume{Argv: []string{strings.Repeat(c, 600_000)}} }
-	stored := SessionSet{UID: &own, Version: SessionSetVersion, Sessions: []SessionSetEntry{
-		{Alias: "a0", ProgramResume: big("x")},
-		{Alias: "a1", ProgramResume: big("y")},
-	}}
+	stored := nearCapSet(t)
+	last := len(stored.Sessions) - 1
 	l := newSaveLog()
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil), WithPendingRestore(&stored))
 	t.Cleanup(func() { shutdownManager(t, m) })
-	if _, err := m.CreateWith(CreateSpec{Alias: "live"}); err != nil {
+	if _, err := m.CreateWith(CreateSpec{Alias: "live", PinnedTitle: strings.Repeat("字", maxPinnedTitleRunes)}); err != nil {
 		t.Fatal(err)
 	}
-	saved := l.awaitSaved(t, "the pre-restore save", func(s SessionSet) bool { return len(s.Sessions) == 3 })
-	if saved.Sessions[0].ProgramResume == nil || saved.Sessions[1].ProgramResume != nil {
-		t.Fatalf("pre-restore save records: a0=%v a1=%v; want a0 only", saved.Sessions[0].ProgramResume != nil, saved.Sessions[1].ProgramResume != nil)
+	saved := l.awaitSaved(t, "the pre-restore save", func(s SessionSet) bool { return len(s.Sessions) == last+2 })
+	if !m.saver.awaitSaved(t.Context(), m.saver.gen.Load()) {
+		t.Fatal("the pre-restore save did not commit")
+	}
+	if saved.Sessions[0].ProgramResume == nil || saved.Sessions[last].ProgramResume != nil {
+		t.Fatalf("pre-restore save records: first=%v last=%v; want the first only", saved.Sessions[0].ProgramResume != nil, saved.Sessions[last].ProgramResume != nil)
 	}
 	l.hold(t)
-	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
 		spec := specFor(e)
+		spec.Defer = i != 0 && i != last
 		spec.Build = resumeFactory(t)
 		return spec, true
 	})
 	if err != nil || len(res.Restored) != 2 {
-		t.Fatalf("RestoreSessionSet = %+v, %v; want 2 restored", res, err)
+		t.Fatalf("RestoreSessionSet = %d restored, %v; want the first and last entries", len(res.Restored), err)
 	}
 	for _, r := range res.Restored {
 		_, ok := handlerOf(t, m, r.Info.ID).ProgramResume()

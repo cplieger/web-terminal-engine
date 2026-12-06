@@ -845,39 +845,44 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
       }
     }
     let wheels: Wheels | null = null;
-    for (const fx of r.effects) {
-      if (fx.type === "wheel") {
-        const per = reportsPerPayload(encodeSGR(fx.button, fx.col, fx.row, false));
-        wheels ??= {
-          anchor: { col: fx.col, row: fx.row, perPayload: per },
-          runs: [],
-          charged: 0,
-          departed: 0,
-          at: null,
-        };
-        wheels.charged += Math.ceil(fx.count / per);
-        // After one effect went back, none of the later ones go out.
-        const left = wheels.runs.length === 0 ? sendWheel(fx, live, charged, wheels) : fx.count;
-        if (left > 0) {
-          wheels.runs.push({ button: fx.button, count: left });
-        }
-      } else if (fx.type === "history" && live()) {
-        const room = scrollHistory?.(fx.deltaPx) ?? 0;
-        if (live()) {
-          dispatch({ type: "history", room });
+    // The reducer runs no other drain until `sent` answers this one, so it is
+    // sent even when a host sender or context read throws.
+    try {
+      for (const fx of r.effects) {
+        if (fx.type === "wheel") {
+          const per = reportsPerPayload(encodeSGR(fx.button, fx.col, fx.row, false));
+          wheels ??= {
+            anchor: { col: fx.col, row: fx.row, perPayload: per },
+            runs: [],
+            charged: 0,
+            departed: 0,
+            at: null,
+          };
+          wheels.charged += Math.ceil(fx.count / per);
+          // After one effect went back, none of the later ones go out.
+          const left = wheels.runs.length === 0 ? sendWheel(fx, live, charged, wheels) : fx.count;
+          if (left > 0) {
+            wheels.runs.push({ button: fx.button, count: left });
+          }
+        } else if (fx.type === "history" && live()) {
+          const room = scrollHistory?.(fx.deltaPx) ?? 0;
+          if (live()) {
+            dispatch({ type: "history", room });
+          }
         }
       }
-    }
-    if (wheels !== null) {
-      const { anchor, at } = wheels;
-      const runs = live() ? wheels.runs : [];
-      dispatch({
-        type: "sent",
-        anchor,
-        runs,
-        payloads: wheels.charged - wheels.departed,
-        at: at ?? charged,
-      });
+    } finally {
+      if (wheels !== null) {
+        const { anchor, at } = wheels;
+        const runs = live() ? wheels.runs : [];
+        dispatch({
+          type: "sent",
+          anchor,
+          runs,
+          payloads: wheels.charged - wheels.departed,
+          at: at ?? charged,
+        });
+      }
     }
     return suppressed;
   }

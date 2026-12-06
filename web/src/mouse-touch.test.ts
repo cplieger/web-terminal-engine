@@ -3652,6 +3652,56 @@ describe("a host callback inside the last frame of a drain", () => {
   });
 });
 
+describe("a payload sender that throws", () => {
+  it("leaves a later swipe on the same terminal the reports a fresh terminal sends", () => {
+    track();
+    let armed = false;
+    const terminal = (): { term: HTMLElement; payloads: string[] } => {
+      const term = document.createElement("div");
+      const payloads: string[] = [];
+      registerForDispose(
+        createMouseController({
+          modes,
+          sendReport: () => true,
+          sendReportBatch: (d) => {
+            if (armed) {
+              armed = false;
+              throw new Error("sender failed");
+            }
+            payloads.push(d);
+            return true;
+          },
+          cellSize: () => ({ width: 8, height: 1 }),
+          termElement: () => term,
+        }),
+      );
+      return { term, payloads };
+    };
+    const { term, payloads } = terminal();
+    // As above: 240 payloads by the lift, the rest in the frame 480 ms after it,
+    // whose first payload throws out to the frame's caller.
+    start(term, { x: 16, y: 3000 }, 1000);
+    move(term, { x: 16, y: 1600 }, 1016);
+    end(term, { x: 16, y: 1600 }, 1516);
+    expect(payloads).toHaveLength(240);
+    armed = true;
+    expect(() => {
+      frame(1996);
+    }).toThrow("sender failed");
+    runFrames(2012, 2012 + 16 * 40);
+    const before = payloads.length;
+    start(term, { x: 16, y: 600 }, 5000);
+    move(term, { x: 16, y: 560 }, 5016);
+    end(term, { x: 16, y: 560 }, 5520);
+    const fresh = terminal();
+    start(fresh.term, { x: 16, y: 600 }, 9000);
+    move(fresh.term, { x: 16, y: 560 }, 9016);
+    end(fresh.term, { x: 16, y: 560 }, 9520);
+    expect(fresh.payloads.length).toBeGreaterThan(0);
+    expect(payloads.slice(before)).toEqual(fresh.payloads);
+  });
+});
+
 describe("a payload sender that stalls", () => {
   const allowed = (times: readonly number[]): boolean =>
     bucketHolds(times.map((t, i) => ({ t, n: i + 1 })));

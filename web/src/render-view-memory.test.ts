@@ -54,6 +54,9 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
   let scroll: ScrollController;
   let geom: RowGeometry;
   let frames: FrameRequestCallback[];
+  // Host callbacks a test can point at a re-entrant switch.
+  let onFollow: ((scrolledUp: boolean) => void) | null;
+  let onCursor: (() => void) | null;
 
   /** Run exactly one animation frame's worth of scheduled work. */
   function pumpFrame(): void {
@@ -134,9 +137,22 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     termWrap = document.getElementById("term") as HTMLDivElement;
     output = document.getElementById("term-output") as HTMLDivElement;
     geom = installRowGeometry({ output, termWrap, rowHeight: ROW_H, clientHeight: VIEWPORT_H });
-    scroll = registerForDispose(createScrollController({ scrollEl: termWrap }));
+    onFollow = null;
+    onCursor = null;
+    scroll = registerForDispose(
+      createScrollController({
+        scrollEl: termWrap,
+        onUserScrollChange: (up) => onFollow?.(up),
+      }),
+    );
     render = registerForDispose(
-      createRenderer({ output, termWrap, scroll, modes: createModeState() }),
+      createRenderer({
+        output,
+        termWrap,
+        scroll,
+        modes: createModeState(),
+        onCursorMove: () => onCursor?.(),
+      }),
     );
     render.updateFontMetrics();
   });
@@ -263,6 +279,126 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     // Tab C holds 20000..20703; A's line 300 must not have been applied here.
     expect(lineAtViewportTop()).not.toBe(300);
     expect(render.pendingRestoreAbs()).toBeNull();
+  });
+
+  it("a follow callback that binds another tab mid-bind leaves that tab bound", () => {
+    const tabA = populated(700);
+    render.bind(tabA);
+    pumpUntilIdle();
+    userScrollTo(300 * ROW_H);
+    const savedA = render.captureViewMemory();
+    render.bind(populated(50, 5000), { view: null }); // following again
+    pumpUntilIdle();
+
+    const tabC = populated(700, 20000);
+    let switched = false;
+    onFollow = (): void => {
+      if (!switched) {
+        switched = true;
+        render.bind(tabC, { view: null });
+      }
+    };
+    render.bind(tabA, { view: savedA });
+
+    expect(switched).toBe(true);
+    expect(render.boundStore() === tabC).toBe(true);
+    expect(render.pendingRestoreAbs()).toBeNull();
+    pumpUntilIdle();
+    expect(lineAtViewportTop()).toBeGreaterThanOrEqual(20000);
+  });
+
+  it("a follow callback that disposes the renderer mid-bind ends the bind", () => {
+    const tabA = populated(700);
+    render.bind(tabA);
+    pumpUntilIdle();
+    userScrollTo(300 * ROW_H);
+    const savedA = render.captureViewMemory();
+    render.bind(populated(50, 5000), { view: null });
+    pumpUntilIdle();
+
+    onFollow = (): void => {
+      render.dispose();
+    };
+    expect(() => {
+      render.bind(tabA, { view: savedA });
+    }).not.toThrow();
+    expect(render.pendingRestoreAbs()).toBeNull();
+  });
+
+  it("a switch from the rebuild's cursor callback keeps the incoming tab's restore", () => {
+    const tabA = populated(700);
+    render.bind(tabA);
+    pumpUntilIdle();
+    userScrollTo(300 * ROW_H);
+    const savedA = render.captureViewMemory();
+    const tabC = populated(700, 20000);
+    render.bind(tabC);
+    pumpUntilIdle();
+    userScrollTo(100 * ROW_H);
+    const savedC = render.captureViewMemory();
+    expect(savedC?.abs).toBe(20100);
+
+    let switched = false;
+    onCursor = (): void => {
+      if (!switched) {
+        switched = true;
+        render.bind(tabC, { view: savedC });
+      }
+    };
+    render.bind(tabA, { view: savedA });
+
+    expect(switched).toBe(true);
+    expect(render.boundStore() === tabC).toBe(true);
+    expect(render.pendingRestoreAbs()).toBe(20100);
+    onCursor = null;
+    pumpUntilIdle();
+    expect(lineAtViewportTop()).toBe(20100);
+  });
+
+  it("a switch while a restore lands keeps the incoming tab's restore armed", () => {
+    // The scroll controller may run the follow callback inside any call that
+    // settles a pending movement, adjustForContentShift included.
+    render.dispose();
+    const tabA = populated(700);
+    const tabC = populated(700, 20000);
+    let savedC: ReturnType<Renderer["captureViewMemory"]> = null;
+    let switched = false;
+    let armed = false;
+    const seam: ScrollController = {
+      ...scroll,
+      adjustForContentShift(deltaPx: number): void {
+        if (armed && !switched) {
+          switched = true;
+          inner.bind(tabC, { view: savedC });
+          return;
+        }
+        scroll.adjustForContentShift(deltaPx);
+      },
+    };
+    const inner = registerForDispose(
+      createRenderer({ output, termWrap, scroll: seam, modes: createModeState() }),
+    );
+    inner.updateFontMetrics();
+    inner.bind(tabC);
+    pumpUntilIdle();
+    userScrollTo(100 * ROW_H);
+    savedC = inner.captureViewMemory();
+    inner.bind(tabA);
+    pumpUntilIdle();
+    userScrollTo(300 * ROW_H);
+    const savedA = inner.captureViewMemory();
+    inner.bind(populated(50, 5000), { view: null });
+    pumpUntilIdle();
+
+    inner.bind(tabA, { view: savedA });
+    armed = true;
+    for (let i = 0; i < 100 && !switched && frames.length > 0; i++) {
+      pumpFrame();
+    }
+
+    expect(switched).toBe(true);
+    expect(inner.boundStore() === tabC).toBe(true);
+    expect(inner.pendingRestoreAbs()).toBe(20100);
   });
 
   it("a user scroll mid-drain cancels the restore instead of fighting it", () => {

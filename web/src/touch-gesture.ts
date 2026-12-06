@@ -125,7 +125,8 @@ export type GestureEvent =
     }
   /** The terminal now shows another session. */
   | { readonly type: "disarm" }
-  | (Clock & { readonly type: "frame" })
+  /** `sendable`: the host has a batch sender now; without one, the rows stay owed. */
+  | (Clock & { readonly type: "frame"; readonly sendable: boolean })
   /** The page was hidden: it may deliver no frames and no lift. */
   | { readonly type: "hidden" }
   /**
@@ -148,15 +149,18 @@ export type GestureEvent =
   /** The answer to the last `history` effect: the pixels the history can still move that way. */
   | { readonly type: "history"; readonly room: number }
   /**
-   * Wheel steps a `wheel` effect charged for but did not send, because they
-   * would have left later than the allowance charged them, and the payloads
-   * charged for them. They are owed again, ahead of the rows owed after them.
+   * What became of a step's `wheel` effects, the answer every such step is
+   * owed: the steps owed again ahead of the rows owed after them, because no
+   * sender was there or they would have left later than the allowance charged
+   * them; the payloads charged that did not leave, refunded; `at` is
+   * `performance.now()` after the last payload left, from which the allowance refills.
    */
   | {
-      readonly type: "unsent";
+      readonly type: "sent";
       readonly anchor: WheelAnchor;
       readonly runs: readonly WheelRun[];
       readonly payloads: number;
+      readonly at: number;
     };
 
 /** A machine output, applied in order. */
@@ -281,12 +285,14 @@ type Phase =
 // end, at the lift point; `stage` is how far its press got. The events are the
 // terminal's, never reported, when the contact stopped a fling or outlived a
 // reset (`suppress`), started under an older `generation`, or shared an event
-// with a touch on the other side of a reset (`ambiguous`). `claimed`: the
-// terminal took its swipe.
+// with a touch whose ownership differs (`ambiguous`). `claimed`: the terminal
+// took its swipe. `doubt`: its events may never come, as it caught a fling or
+// its lift went unheard.
 interface CompatGuard {
   readonly id: number;
   readonly generation: number;
   readonly suppress: boolean;
+  readonly doubt: boolean;
   readonly ambiguous: boolean;
   readonly claimed: boolean;
   readonly open: boolean;
@@ -321,12 +327,18 @@ export interface GestureState {
   /** Whether the latest contact group is the terminal's, so a tap on it is no focus request. */
   readonly claimed: boolean;
   /**
-   * Bumped when the gesture ends or another replaces it, so a host applying a
-   * step's effects can tell that a callback it ran ended their gesture.
+   * Bumped when the gesture ends or another replaces it, or a physical press,
+   * wheel or reset interrupts it, so a host applying a step's effects can tell
+   * that a callback it ran ended them.
    */
   readonly serial: number;
   readonly cancelling: boolean;
   readonly frames: boolean;
+  /**
+   * A step's `wheel` effects are leaving: no drain sends more until the host
+   * answers them with `sent`, so rows a sender's own callback adds wait behind them.
+   */
+  readonly sending: boolean;
 }
 
 export interface GestureStep {
@@ -351,6 +363,7 @@ export function createGestureState(opts: { readonly history: boolean }): Gesture
     serial: 0,
     cancelling: false,
     frames: false,
+    sending: false,
   };
 }
 
@@ -359,14 +372,20 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 interface Draft extends Mutable<Omit<GestureState, "contacts">> {
   contacts: Map<number, Contact>;
   fx: GestureEffect[];
+  // The step ends the effects in flight, though the phase stays.
+  cut: boolean;
 }
 
 const RELEASED: Phase = { kind: "released" };
 const IDLE: Phase = { kind: "idle" };
 
+function draft(state: GestureState): Draft {
+  return { ...state, contacts: new Map(state.contacts), fx: [], cut: false };
+}
+
 /** One transition: the next state and the effects to apply, in order. */
 export function step(state: GestureState, event: GestureEvent): GestureStep {
-  const d: Draft = { ...state, contacts: new Map(state.contacts), fx: [] };
+  const d = draft(state);
   switch (event.type) {
     case "start":
       onStart(d, event);
@@ -397,8 +416,8 @@ export function step(state: GestureState, event: GestureEvent): GestureStep {
     case "history":
       onHistory(d, event.room);
       break;
-    case "unsent":
-      onUnsent(d, event);
+    case "sent":
+      onSent(d, event);
       break;
   }
   return finish(state, d, event.type === "frame");
@@ -420,19 +439,19 @@ function onContext(d: Draft, e: Extract<GestureEvent, { type: "context" }>): voi
   }
 }
 
-// Ends whatever the gesture was doing, and makes every earlier touch's
-// compatibility events the terminal's (`owned`): they were aimed at what the
-// terminal showed before. A finger still down is ignored until it lifts; after
-// a session switch its end is cancelled too. A hidden or blurred page may never
-// deliver the lifts, so its paths are let go; its contacts and their open
-// guards stay until they lift or a later touch list shows them gone, as
-// compatibility events follow a lift, not a hide. With tracking off a hidden
-// page owns no touch, as no program saw it; a blur owns none either way.
+// Ends the gesture and makes every earlier touch's compatibility events the
+// terminal's (`owned`): they were aimed at what it showed before. A finger still
+// down is ignored until it lifts, and after a session switch its end is
+// cancelled too. A hidden page may deliver no lift, so its paths go, while its
+// contacts and open guards stay until a lift or a later touch list ends them. A
+// blurred page still delivers lifts, a repainted row's only on its path. With
+// tracking off a hidden page owns no touch; a blur owns none either way.
 function reset(d: Draft, kind: "disarm" | "rekey" | "hidden" | "blur"): void {
   if (kind === "disarm" || kind === "rekey" || (kind === "hidden" && d.mode !== "off")) {
     d.generation++;
   }
-  if (kind === "hidden" || kind === "blur") {
+  d.cut = true;
+  if (kind === "hidden") {
     for (const c of [...d.contacts.values()]) {
       d.contacts.set(c.id, { ...c, unheard: true });
     }
@@ -502,6 +521,7 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
         id: p.id,
         generation: d.generation,
         suppress: false,
+        doubt: false,
         ambiguous: false,
         claimed: false,
         open: true,
@@ -540,6 +560,9 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
             suppress(d, c);
           }
         }
+        d.guards = d.guards.map((g) =>
+          g.open && e.changed.some((p) => p.id === g.id) ? { ...g, doubt: true } : g,
+        );
         admit(d, e.t, e.rowPx);
       }
       break;
@@ -552,7 +575,9 @@ function onStart(d: Draft, e: Extract<GestureEvent, { type: "start" }>): void {
 // events may still come: its guard waits the window from now.
 function lostLift(d: Draft, c: Contact, clock: Clock): void {
   d.guards = d.guards.map((g) =>
-    g.open && g.id === c.id ? { ...g, open: false, until: clock.t + COMPAT_MOUSE_MS } : g,
+    g.open && g.id === c.id
+      ? { ...g, open: false, doubt: true, until: clock.t + COMPAT_MOUSE_MS }
+      : g,
   );
   onEnd(d, [c], false, false, clock, []);
 }
@@ -939,25 +964,30 @@ function liftPan(
   };
 }
 
-function onFrame(d: Draft, clock: Clock): void {
+// With no sender a drag keeps its rows for a later frame, and a fling keeps
+// counting rows only while it still coasts.
+function onFrame(d: Draft, e: Extract<GestureEvent, { type: "frame" }>): void {
   const phase = d.phase;
+  const send = (s: WheelScroll) => (e.sendable ? drain(d, s, e) : s);
   if (phase.kind === "wheel-drag") {
-    d.phase = { ...phase, scroll: drain(d, phase.scroll, clock) };
+    d.phase = { ...phase, scroll: send(phase.scroll) };
     return;
   }
   if (phase.kind !== "fling") {
     return;
   }
-  const coast = phase.distance * (1 - Math.exp(-Math.max(0, clock.t - phase.lift) / FLING_TAU_MS));
+  const coast = phase.distance * (1 - Math.exp(-Math.max(0, e.t - phase.lift) / FLING_TAU_MS));
   const left = Math.abs(phase.distance - coast);
   if (phase.scroll !== null) {
+    const done = left < phase.scroll.rowPx / 2;
     const next = scrollTo(phase.scroll, phase.from + coast, true);
-    const scroll = drain(d, next.scroll, clock);
-    if (next.full) {
+    const scroll = send(next.scroll);
+    if (!e.sendable && done) {
+      d.phase = IDLE;
+    } else if (next.full) {
       d.phase = draining(scroll);
     } else {
-      d.phase =
-        left < phase.scroll.rowPx / 2 && scroll.owed.rows === 0 ? IDLE : { ...phase, scroll };
+      d.phase = done && scroll.owed.rows === 0 ? IDLE : { ...phase, scroll };
     }
     return;
   }
@@ -968,54 +998,103 @@ function onFrame(d: Draft, clock: Clock): void {
   d.phase = left < 0.5 ? IDLE : { ...phase, applied: phase.applied + whole };
 }
 
-function onMouse(d: Draft, e: Extract<GestureEvent, { type: "mouse" }>): void {
+type MouseInput = Extract<GestureEvent, { type: "mouse" }>;
+
+function onMouse(d: Draft, e: MouseInput): void {
   if (e.source === "physical") {
-    if (d.phase.kind === "fling" && (e.kind === "down" || e.kind === "wheel")) {
-      d.phase = IDLE;
+    if (e.kind === "down" || e.kind === "wheel") {
+      d.cut = true;
+      if (d.phase.kind === "fling") {
+        d.phase = IDLE;
+      }
     }
     return;
   }
-  prune(d, e.t);
-  if (e.kind === "wheel") {
-    return;
+  select([d], e);
+}
+
+/**
+ * One compatibility mouse event against every machine on a document, as one
+ * decision: the event lands where the browser put it, not on the terminal whose
+ * touch it follows. `index` is the machine whose guard took it, or null; each
+ * step is that machine's transition, its `suppress` the event's verdict.
+ */
+export function arbitrate(
+  states: readonly GestureState[],
+  e: MouseInput & { readonly source: "touch" },
+): { readonly index: number | null; readonly steps: readonly GestureStep[] } {
+  const drafts = states.map(draft);
+  const index = select(drafts, e);
+  return { index, steps: states.map((s, k) => finish(s, drafts[k] ?? draft(s), false)) };
+}
+
+interface Candidate {
+  readonly d: Draft;
+  readonly k: number;
+  readonly i: number;
+  readonly g: CompatGuard;
+}
+
+// Compatibility events follow their touches' ends in order, so the earliest
+// heard lift at the point takes the event, and the guard that took a press
+// keeps its click. A touch in doubt takes only what no heard lift fits, owned
+// first, newest first. Where heard lifts that fit disagree on ownership or
+// terminal, or a touch on another terminal fits beside them, any of them may
+// have sent the event, so each is the terminal's.
+function select(ds: readonly Draft[], e: MouseInput): number | null {
+  for (const d of ds) {
+    prune(d, e.t);
   }
-  // Compatibility events follow their touches' ends in order, so the oldest
-  // heard tap at the point takes the event; where taps from both sides of a
-  // reset fit, it cannot be told whose it is, and each is the terminal's. A
-  // touch whose events may never come (a fling's catch, a lift the terminal
-  // missed) takes only what no heard tap does, newest first.
-  const guards = [...d.guards];
+  if (e.kind === "wheel") {
+    return null;
+  }
   const fits = (g: CompatGuard) =>
     e.t <= g.until &&
     Math.hypot(e.x - g.x, e.y - g.y) <= COMPAT_MOUSE_PX &&
     (e.kind === "down" ? g.stage === "none" : e.kind !== "up" || g.stage === "down");
-  const firm = guards.flatMap((g, i) => (!g.open && !g.suppress && fits(g) ? [i] : []));
-  if (new Set(firm.map((k) => guards.at(k)).map((g) => g !== undefined && owned(d, g))).size > 1) {
-    for (const k of firm) {
-      guards.splice(k, 1, ...guards.slice(k, k + 1).map((g) => ({ ...g, ambiguous: true })));
-    }
+  const fitting = ds.flatMap((d, k) =>
+    d.guards.flatMap((g, i): Candidate[] => (fits(g) ? [{ d, k, i, g }] : [])),
+  );
+  const ownedBy = (c: Candidate) => owned(c.d, c.g);
+  const firm = (c: Candidate) => !c.g.open && !c.g.doubt;
+  const kinds = (cs: readonly Candidate[]) =>
+    new Set(cs.map((c) => `${String(c.k)}:${String(ownedBy(c))}`)).size;
+  const terminals = new Set(fitting.map((c) => c.k)).size;
+  const marked =
+    kinds(fitting.filter(firm)) > 1 || (terminals > 1 && kinds(fitting) > 1)
+      ? fitting.map((c) => ({ ...c, g: { ...c.g, ambiguous: true } }))
+      : fitting;
+  for (const c of marked) {
+    c.d.guards = c.d.guards.map((g, i) => (i === c.i ? c.g : g));
   }
-  const heard = guards.findLastIndex((g) => (!g.open || owned(d, g)) && fits(g));
-  const i = firm[0] ?? (heard >= 0 ? heard : guards.findLastIndex(fits));
-  const g = guards[i];
-  if (g === undefined) {
-    d.guards = guards;
-    return;
+  const bound = e.kind === "click" ? marked.filter((c) => c.g.stage !== "none") : [];
+  const pool = bound.length > 0 ? bound : marked;
+  const earliest = pool
+    .filter(firm)
+    .reduce<Candidate | undefined>(
+      (a, c) => (a === undefined || c.g.until < a.g.until ? c : a),
+      undefined,
+    );
+  const chosen = earliest ?? pool.findLast((c) => !c.g.open || ownedBy(c)) ?? pool.at(-1);
+  if (chosen === undefined) {
+    return null;
   }
+  const { d, g } = chosen;
   if (owned(d, g) || e.outside === true) {
     d.fx.push({ type: "suppress" });
   }
   if (e.kind === "click") {
-    guards.splice(i, 1);
+    d.guards = d.guards.filter((_, i) => i !== chosen.i);
   } else if (e.kind !== "move") {
-    guards[i] = { ...g, stage: e.kind };
+    const stage = e.kind;
+    d.guards = d.guards.map((x, i) => (i === chosen.i ? { ...g, stage } : x));
   }
-  d.guards = guards;
   // A compatibility press or click follows its touch's end, so that touch lifted unheard.
   const c = g.open && e.kind !== "move" ? d.contacts.get(g.id) : undefined;
   if (c !== undefined) {
     lostLift(d, c, { t: e.t, now: e.t });
   }
+  return chosen.k;
 }
 
 /**
@@ -1041,9 +1120,14 @@ export function ownsTouch(
 }
 
 // The refund is exact: the reducer charged these payloads and none went out.
-// Rows of a swipe that has since ended stay unsent.
-function onUnsent(d: Draft, e: Extract<GestureEvent, { type: "unsent" }>): void {
-  d.bucket = { ...d.bucket, tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads) };
+// The time the payloads spent leaving refills nothing. Rows of a swipe that
+// has since ended stay unsent.
+function onSent(d: Draft, e: Extract<GestureEvent, { type: "sent" }>): void {
+  d.sending = false;
+  d.bucket = {
+    tokens: Math.min(TOUCH_PAYLOAD_BURST, d.bucket.tokens + e.payloads),
+    at: d.bucket.at === null ? e.at : Math.max(d.bucket.at, e.at),
+  };
   const phase = d.phase;
   if (phase.kind === "wheel-drag") {
     d.phase = { ...phase, scroll: { ...phase.scroll, owed: oweFirst(phase.scroll.owed, e.runs) } };
@@ -1115,8 +1199,8 @@ function finish(prev: GestureState, d: Draft, frameTick: boolean): GestureStep {
   if (frames ? !prev.frames || frameTick : prev.frames) {
     fx.push({ type: "frames", on: frames });
   }
-  const serial = continues(prev.phase, d.phase) ? prev.serial : prev.serial + 1;
-  const { fx: _fx, ...rest } = d;
+  const serial = !d.cut && continues(prev.phase, d.phase) ? prev.serial : prev.serial + 1;
+  const { fx: _fx, cut: _cut, ...rest } = d;
   return { state: { ...rest, listened: want, cancelling, frames, serial }, effects: fx };
 }
 
@@ -1218,7 +1302,7 @@ function scrollTo(
 // Sends the owed runs, in order, as far as the payload allowance admits at `now`.
 function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
   const o = s.owed;
-  if (o.rows === 0) {
+  if (o.rows === 0 || d.sending) {
     return s;
   }
   const b = d.bucket;
@@ -1237,6 +1321,7 @@ function drain(d: Draft, s: WheelScroll, clock: Clock): WheelScroll {
     }
     tokens -= Math.ceil(count / per);
     rows -= count;
+    d.sending = true;
     d.fx.push({
       type: "wheel",
       button: run.button,

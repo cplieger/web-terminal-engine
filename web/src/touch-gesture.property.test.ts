@@ -8,6 +8,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
+  arbitrate,
   COMPAT_MOUSE_MS,
   createGestureState,
   step,
@@ -309,6 +310,12 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
       lifting,
     };
     state = r.state;
+    // The host answers a step's wheel effects once its reports have left.
+    const wheel = r.effects.find((f) => f.type === "wheel");
+    if (wheel !== undefined) {
+      const anchor = { col: wheel.col, row: wheel.row, perPayload: 1 };
+      state = step(state, { type: "sent", anchor, runs: [], payloads: 0, at: t }).state;
+    }
   };
   // A reset ends any fling and makes every touch so far the terminal's.
   const resetAll = (cause: "disarm" | "reset") => {
@@ -475,7 +482,7 @@ function* deliver(history: boolean, commands: readonly Command[]): Generator<App
         }
         break;
       case "frame":
-        yield* apply({ type: "frame", ...clock() });
+        yield* apply({ type: "frame", ...clock(), sendable: true });
         break;
       case "hidden":
         // The machine forgets every finger: their lifts stay unheard.
@@ -720,6 +727,124 @@ describe("touch gesture machine properties", () => {
         const down = applied.findLastIndex((a) => a.event.type === "start");
         const swipe = applied.slice(down, -1).flatMap((a) => a.effects);
         expect(swipe.some((e) => e.type === "wheel")).toBe(true);
+      }),
+    );
+  });
+});
+
+// Taps on one or two terminals of a document, some held through their
+// terminal's session switch, at points that do or do not fit one another, and
+// their mouse events delivered in a generated order. A tap is the terminal's
+// when its terminal switched session after it started; a held tap with a
+// cancelable end is cancelled and sends no mouse events. The taps at 100 and
+// 112 share every event's point, so when the sending taps there differ in
+// terminal or ownership, every one of their events is the terminal's. Every
+// other event of a tap that is not the terminal's reaches its own terminal.
+interface Tap {
+  readonly k: 0 | 1;
+  readonly x: 100 | 112 | 300;
+  readonly held: boolean;
+  readonly cancelable: boolean;
+}
+
+const taps = fc.record({
+  shared: fc.boolean(),
+  taps: fc.array(
+    fc.record({
+      k: fc.constantFrom<0 | 1>(0, 1),
+      x: fc.constantFrom<100 | 112 | 300>(100, 112, 300),
+      held: fc.boolean(),
+      cancelable: fc.boolean(),
+    }),
+    { minLength: 1, maxLength: 6 },
+  ),
+  order: fc.array(fc.nat(), { minLength: 18, maxLength: 18 }),
+});
+
+describe("compatibility events arbitrated across the terminals of one document", () => {
+  it("are the terminal's for a tap that is, and reach the host for a tap no such tap is near", () => {
+    fc.assert(
+      fc.property(taps, ({ shared, taps: list, order }) => {
+        const tapsOf: readonly Tap[] = list.map((t) => (shared ? { ...t, k: 0 } : t));
+        let states = [0, 1].map(
+          () =>
+            step(createGestureState({ history: false }), {
+              type: "context",
+              mode: "cells",
+              modes: "1000 sgr known",
+              geometry: "8x16:80x40",
+            }).state,
+        );
+        tapsOf.forEach((tap, i) => {
+          const p = { id: i + 1, x: tap.x, y: 100, target: null };
+          const events: GestureEvent[] = [
+            {
+              type: "start",
+              t: 60 * i,
+              now: 60 * i,
+              cancelable: true,
+              changed: [{ ...p, anchor: { col: 3, row: 13, perPayload: 4 } }],
+              active: [p],
+              rowPx: 16,
+            },
+            ...(tap.held ? [{ type: "disarm" } as const] : []),
+            {
+              type: "end",
+              t: 60 * i + 40,
+              now: 60 * i + 40,
+              cancelable: tap.cancelable,
+              changed: [p],
+              active: [],
+            },
+          ];
+          states = states.map((s, k) =>
+            k === tap.k ? events.reduce((x, e) => step(x, e).state, s) : s,
+          );
+        });
+        const ownedTap = (i: number) =>
+          tapsOf.some((t, j) => j >= i && t.held && t.k === tapsOf[i]?.k);
+        const sends = (t: Tap) => !(t.held && t.cancelable);
+        const fits = (a: Tap, b: Tap) => Math.abs(a.x - b.x) <= 16;
+        // Each sending tap's press, release and click, merged in a generated order that keeps each trio's own.
+        const queues = tapsOf.map((t, i) =>
+          (sends(t) ? (["down", "up", "click"] as const) : []).map((kind) => ({
+            i,
+            kind,
+          })),
+        );
+        const merged: { i: number; kind: "down" | "up" | "click" }[] = [];
+        for (let n = 0; queues.some((q) => q.length > 0); n++) {
+          const live = queues.filter((q) => q.length > 0);
+          const q = live[(order[n % order.length] ?? 0) % live.length];
+          const next = q?.shift();
+          if (next !== undefined) {
+            merged.push(next);
+          }
+        }
+        const t0 = 60 * tapsOf.length + 10;
+        merged.forEach(({ i, kind }, n) => {
+          const tap = tapsOf[i];
+          if (tap === undefined) {
+            return;
+          }
+          const r = arbitrate(states, {
+            type: "mouse",
+            t: t0 + n,
+            kind,
+            source: "touch",
+            x: tap.x,
+            y: 100,
+          });
+          states = r.steps.map((x) => x.state);
+          const taker = r.index === null ? undefined : r.steps[r.index];
+          const suppressed = taker?.effects.some((f) => f.type === "suppress") === true;
+          const near = tapsOf.flatMap((t, j) =>
+            fits(t, tap) && sends(t) ? [`${String(t.k)}:${String(ownedTap(j))}`] : [],
+          );
+          const mixed = new Set(near).size > 1;
+          const got = r.index === null ? "host" : suppressed ? "terminal's" : r.index;
+          expect(got).toEqual(ownedTap(i) || mixed ? "terminal's" : tap.k);
+        });
       }),
     );
   });

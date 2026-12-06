@@ -1387,18 +1387,13 @@ describe("connection: a close event from a superseded socket", () => {
   it("does not tear down the socket that replaced it", () => {
     conn.setSession(freshId("stale-close"));
     const stale = latest();
-    // Captured BEFORE the supersession: the abort removes the listener, and the
-    // window this guard exists for is the one where the event was already
-    // dispatched to it. Calling the captured handler is that window.
-    const staleClose = stale.listeners.get("close")?.[0];
-    expect(staleClose).toBeTypeOf("function");
 
     conn.reconnectNow();
     const live = latest();
     live.fireOpen();
     expect(live).not.toBe(stale);
 
-    staleClose!({ code: 1006, reason: "" });
+    stale.fireClose(1006, "");
 
     // Reporting this close would tell the consumer the terminal went away while
     // a healthy socket is attached, and the reconnect it schedules would open a

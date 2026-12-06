@@ -1,6 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import fc from "fast-check";
 import { decodeWireBinary } from "./wire-binary.js";
+
+// The decoder warns once per dropped frame, and these properties drop about
+// two thousand: forwarding each warning from the browser floods the runner's
+// output and has stalled a full run on a loaded host.
+beforeEach(() => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
 
 describe("wire-binary fuzz: random ArrayBuffers", () => {
   it("never throws on arbitrary input; parsed messages have well-typed fields", () => {

@@ -117,7 +117,10 @@ export interface Renderer {
    * the view, and a null view is "no memory", whose follow state is the tail.
    */
   bind(next: LineStore, opts?: { view?: ViewMemory | null }): void;
-  /** The store the renderer is currently bound to; a fresh detached store once disposed. */
+  /**
+   * The store the renderer is currently bound to; a fresh detached store once
+   * disposed. A caller that writes into it calls `rebuild()` after.
+   */
   boundStore(): LineStore;
   /** Wipe the DOM and rebuild it from the current store, viewport-first and budgeted. */
   rebuild(): void;
@@ -211,8 +214,8 @@ export interface Renderer {
   /** The measured pixel size of one cell; the 8x17 fallback before `updateFontMetrics`. */
   cellSize(): { width: number; height: number };
   /**
-   * A count bumped by every accepted change of `gridSize()` or `cellSize()`,
-   * so a change and its reversal between two reads still show. For
+   * A count bumped whenever what `gridSize()` or `cellSize()` answers changes,
+   * whichever input moved it, so a change and its reversal between two reads still show. For
    * `MouseInputHandler.layoutRevision`. Optional, so an earlier
    * implementation still type-checks; `createRenderer`'s always has it.
    */
@@ -428,7 +431,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     store.reset();
-    scheduleFlush();
+    storeChanged();
   }
 
   function resetScrollback(): void {
@@ -436,7 +439,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     store.reset();
-    scheduleFlush();
+    storeChanged();
   }
 
   // The FOLLOW half of the view is adopted SYNCHRONOUSLY, before the wipe, so
@@ -444,10 +447,17 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // tab just left. The POSITION half is armed and re-asserted across the
   // rebuild's frames (applyPendingRestore) because the row it names is usually
   // not built yet; a FOLLOWING view arms nothing, the per-flush pin answers.
+  // Every host callback this reaches (the follow callback, onCursorMove) may
+  // bind again or dispose; the inner call then owns the surface, so this one
+  // stops at the first generation mismatch.
   function bind(next: LineStore, bindOpts?: { view?: ViewMemory | null }): void {
     if (!store) {
       return;
     }
+    // Cancel, then arm, one slot: a second switch mid-drain must not land the
+    // first tab's anchor into this store.
+    const gen = ++bindGen;
+    clearPendingRestore();
     const view = bindOpts?.view ?? null;
     // A NULL view under `bindOpts` is "no memory", whose follow state is the
     // tail; otherwise such a tab inherits the OUTGOING tab's follow flag.
@@ -456,6 +466,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         top: scroll.currentScrollTop(),
         following: view === null ? true : view.following,
       });
+      if (gen !== bindGen) {
+        return;
+      }
     }
     // The transport's own `clearSolicited` lands on whichever store is bound
     // WHEN IT FIRES, and the order of `bind` against the consumer's teardown is
@@ -464,15 +477,14 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // range can resurrect an evicted row and be classified as browse cache.
     store.clearSolicited();
     store = next;
-    // Cancel, then arm, one slot: a second switch mid-drain must not land the
-    // first tab's anchor into this store.
-    bindGen++;
-    clearPendingRestore();
     rebuild();
+    if (gen !== bindGen) {
+      return;
+    }
     if (view !== null && !view.following) {
       pendingRestore = {
         view,
-        gen: bindGen,
+        gen,
         lastWrote: scroll.currentScrollTop(),
         deadline: Date.now() + RESTORE_MAX_MS,
       };
@@ -517,6 +529,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!store || !output) {
       return;
     }
+    // A consumer's own writes into `boundStore()` reach no handler here; the
+    // rebuild that follows them is where their height is first seen.
+    noteLayout();
+    const gen = bindGen;
     const scrollTopBeforeWipe = scroll.currentScrollTop();
     output.replaceChildren();
     rowEls.clear();
@@ -534,6 +550,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // The overlays share content space with the rows; collapse them BEFORE the
     // offset below is read.
     collapseContentSpaceOverlays();
+    // The cursor callback bound another store, which rebuilt itself, or disposed.
+    if (gen !== bindGen) {
+      return;
+    }
     // Alt screen paints from the ephemeral grid in the flush.
     if (!store.isAlt()) {
       queueRowsViewportFirst();
@@ -589,7 +609,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       store.raisePagingFloor(raiseFloorTo);
     }
     store.applyHistoryScroll(msg, viewportAbs());
-    scheduleFlush();
+    storeChanged();
   }
 
   function applyResumeTransition(ack: {
@@ -616,7 +636,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       viewportAbs: pending ?? viewportAbs(),
       following: !pendingRestoreArmed && !scroll.isUserScrolledUp(),
     });
-    scheduleFlush();
+    storeChanged();
     return foreign;
   }
 
@@ -858,7 +878,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       discardedBelowPending = Math.max(discardedBelowPending, msg.base);
     }
     store.applyScreen(msg);
-    scheduleFlush();
+    storeChanged();
   }
 
   function handleScroll(msg: ScrollMessage): void {
@@ -867,23 +887,26 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     lastInboundMs = Date.now();
     store.applyScroll(msg);
-    scheduleFlush();
+    storeChanged();
   }
 
   function handleGrid(msg: GridMessage): void {
     if (Number.isInteger(msg.cols) && msg.cols > 0 && Number.isInteger(msg.rows) && msg.rows > 0) {
-      if (serverGrid?.cols !== msg.cols || serverGrid.rows !== msg.rows) {
-        layoutRev++;
-      }
       serverGrid = { cols: msg.cols, rows: msg.rows };
+      noteLayout();
     }
   }
 
   function clearGrid(): void {
-    if (serverGrid !== null) {
-      layoutRev++;
-    }
     serverGrid = null;
+    noteLayout();
+  }
+
+  // `gridSize()` rows come from the bound store's window or alt screen, so
+  // every store mutation goes through here rather than a bare scheduleFlush.
+  function storeChanged(): void {
+    noteLayout();
+    scheduleFlush();
   }
 
   function scheduleFlush(): void {
@@ -1076,6 +1099,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // whether this pass's row removals actually moved the viewport.
     const scrollTopBefore = scroll.currentScrollTop();
     const anchor = captureReadAnchor();
+    // A callback in this pass that binds another store schedules that store's
+    // own flush; nothing below may measure or write for the one this pass began on.
+    const gen = bindGen;
     try {
       flushRenderInner();
       // Clean pass: give a later transient error its full retry budget again.
@@ -1098,6 +1124,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         console.error("vterm: giving up render retry after repeated no-progress errors");
       }
     }
+    if (gen !== bindGen) {
+      return;
+    }
     // Announce the shrink BEFORE any write of our own, or the comparison
     // measures our write instead of the browser's clamp; then reconcile an
     // out-of-range offset before the invariants below measure the geometry.
@@ -1112,8 +1141,11 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // correct it straight back out. Skipping it while merely ARMED would
     // reintroduce the WebKit slide for every frame of a multi-frame rebuild.
     const restoreLanded = applyPendingRestore();
-    if (!restoreLanded) {
+    if (!restoreLanded && gen === bindGen) {
       restoreReadAnchor(anchor);
+    }
+    if (gen !== bindGen) {
+      return;
     }
     // Single auto-follow invariant, applied after every DOM mutation.
     stickToBottomIfFollowing();
@@ -1378,8 +1410,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // space-cancelling reason, and idempotent: an already-satisfied restore
     // measures zero and writes nothing.
     const drift = el.offsetTop - now - p.view.screenTop;
-    scroll.adjustForContentShift(drift);
     clearPendingRestore();
+    scroll.adjustForContentShift(drift);
     return true;
   }
 
@@ -1730,13 +1762,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     widthMap.clear();
     resetVariantContexts();
     const measuredW = measureCellWidth(termWrap);
-    const prevCell = `${String(cellWidth)}x${String(cellHeight)}`;
     cellWidth = Math.round(measuredW);
     cellHeight = parseFloat(cs.lineHeight) || 17;
-    if (`${String(cellWidth)}x${String(cellHeight)}` !== prevCell) {
-      layoutRev++;
-    }
-    measuredCols = 0;
+    computeSize();
     defaultSpacing = cellWidth - measuredW;
     output.style.letterSpacing = `${defaultSpacing}px`;
     termWrap.style.setProperty("--char-w", `${cellWidth}px`);
@@ -1780,11 +1808,22 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     const contentH = termWrap.clientHeight - padY;
     const cols = Math.max(MIN_COLS, Math.floor(contentW / cellWidth));
     const rows = Math.max(MIN_ROWS, Math.floor(contentH / cellHeight));
-    if (cols !== measuredCols) {
+    measuredCols = cols;
+    noteLayout();
+    return { cols, rows };
+  }
+
+  // Bumps `layoutRev` when what `cellSize()` and `gridSize()` answer moved.
+  // Called after every mutation of an input they read. Reads the cached
+  // columns rather than `gridSize()`, which measures and so calls back here.
+  let layoutKey = "";
+  function noteLayout(): void {
+    const g = serverGrid ?? { cols: measuredCols, rows: windowRows() };
+    const key = `${String(cellWidth)}x${String(cellHeight)}:${String(g.cols)}x${String(g.rows)}`;
+    if (key !== layoutKey) {
+      layoutKey = key;
       layoutRev++;
     }
-    measuredCols = cols;
-    return { cols, rows };
   }
 
   // The server's, not `computeSize()`'s: one client's measured box need not be
@@ -1796,8 +1835,15 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (serverGrid !== null) {
       return { ...serverGrid };
     }
-    const rows = store.isAlt() ? store.getAltRows().length : store.getWindow().height;
+    const rows = windowRows();
     return { cols: measuredCols > 0 ? measuredCols : computeSize().cols, rows };
+  }
+
+  function windowRows(): number {
+    if (!store) {
+      return 0;
+    }
+    return store.isAlt() ? store.getAltRows().length : store.getWindow().height;
   }
 
   // A row's top in termWrap's coordinate space, which every absolutely
@@ -1995,6 +2041,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     historyBudgetFn = null;
     onCursorMove = null;
     pendingRestore = null;
+    bindGen++;
     store = null;
     altPrevRows = [];
     altRendered = false;

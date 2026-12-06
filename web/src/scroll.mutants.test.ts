@@ -60,7 +60,7 @@ describe("scroll: the container listener registration", () => {
     spy.mockRestore();
   });
 
-  it("dispose removes the listener it registered, and only then", () => {
+  it("dispose removes the listeners it registered, and only then", () => {
     // The registration assertion above has a mirror: a detached controller
     // must leave nothing on the container, and it is the SAME function that
     // goes, or the browser keeps the original listener alive.
@@ -68,14 +68,13 @@ describe("scroll: the container listener registration", () => {
     const added = vi.spyOn(f.el, "addEventListener");
     const removed = vi.spyOn(f.el, "removeEventListener");
     const controller = createScrollController({ scrollEl: f.el });
-    const handler = added.mock.calls[0]![1];
+    const listeners = added.mock.calls.map((c) => [c[0], c[1]]);
 
     expect(removed).not.toHaveBeenCalled();
     controller.dispose();
 
-    expect(removed).toHaveBeenCalledTimes(1);
-    expect(removed.mock.calls[0]![0]).toBe("scroll");
-    expect(removed.mock.calls[0]![1]).toBe(handler);
+    expect(listeners[0]?.[0]).toBe("scroll");
+    expect(removed.mock.calls.map((c) => [c[0], c[1]])).toEqual(listeners);
     added.mockRestore();
     removed.mockRestore();
   });
@@ -223,7 +222,7 @@ describe("scroll: a container that refuses the scroll listener", () => {
     expect(() => createScrollController({ scrollEl: el })).toThrow("listener refused");
 
     expect(added).toHaveLength(1);
-    expect(removed).toEqual(added); // the same handler, released again
+    expect(removed).toContain(added[0]); // the same handler, released again
   });
 });
 

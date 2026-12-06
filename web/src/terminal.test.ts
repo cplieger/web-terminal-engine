@@ -10,7 +10,7 @@ import {
   type EngineFixture,
   noopCallbacks,
 } from "./test-helpers/engine-fixture.js";
-import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
+import type { ScreenMessage, ScrollMessage, ServerMessage, WireRun } from "./types.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 
 // Spies that call through: the rollback cases make `createConnection` throw and
@@ -138,6 +138,8 @@ function resumeAckFrame(
     paging?: boolean;
     /** The server's capability bits beside paging (ackFlags bit3 is `ephemeralInput`). */
     flags?: number;
+    /** The server's declared wire revision (default this client's). */
+    wireVersion?: number;
   } = {},
 ): ArrayBuffer {
   const buf = new ArrayBuffer(35);
@@ -147,7 +149,7 @@ function resumeAckFrame(
   v.setBigUint64(9, BigInt(opts.serverEpoch ?? 0), true);
   v.setBigUint64(17, BigInt(opts.committed ?? 0), true);
   v.setBigUint64(25, BigInt(opts.oldestIndex ?? 0), true);
-  v.setUint8(33, WIRE_PROTOCOL_VERSION);
+  v.setUint8(33, opts.wireVersion ?? WIRE_PROTOCOL_VERSION);
   v.setUint8(34, (opts.paging === true ? 2 : 0) | (opts.flags ?? 0));
   return buf;
 }
@@ -206,15 +208,29 @@ function scrollFrame(firstIndex: number, count: number): ArrayBuffer {
   return buf;
 }
 
-/** MSG_MODES with the given flags byte; mouseMode 0 and no kitty flags. */
-function modesFrame(flags: number): ArrayBuffer {
+// The modes frame flag for SGR 1006 (wire_binary.go).
+const MODES_MOUSE_SGR = 4;
+
+/** MSG_MODES with the given flags byte, mouse mode and input ack, and no kitty flags. */
+function modesFrame(flags: number, mouseMode = 0, inputAck = 0): ArrayBuffer {
   const buf = new ArrayBuffer(13);
   const v = new DataView(buf);
   v.setUint8(0, 3);
-  v.setBigUint64(1, 0n, true);
+  v.setBigUint64(1, BigInt(inputAck), true);
   v.setUint8(9, flags);
-  v.setUint16(10, 0, true);
+  v.setUint16(10, mouseMode, true);
   v.setUint8(12, 0);
+  return buf;
+}
+
+/** A rows-less MSG_SCREEN at `base` carrying ED3 and an input ack. */
+function clearingScreenFrame(base: number, inputAck: number): ArrayBuffer {
+  const buf = new ArrayBuffer(27);
+  const v = new DataView(buf);
+  v.setUint8(0, 0);
+  v.setBigUint64(1, BigInt(inputAck), true);
+  v.setBigUint64(9, BigInt(base), true);
+  v.setUint8(26, 16); // cursorFlags bit4: ED3
   return buf;
 }
 
@@ -291,6 +307,7 @@ function mouseEvent(type: string, el: HTMLElement, init: MouseEventInit = {}): M
     clientY: r.bottom - 4,
     button: 0,
     buttons: 1,
+    detail: 1,
     ...init,
   });
 }
@@ -835,6 +852,9 @@ describe("construction rollback", () => {
     termWrap.remove();
   });
 
+  // The scroll controller's own listeners on the container, in order.
+  const SCROLL_LISTENERS = ["scroll", "wheel", "keydown", "touchstart", "touchmove", "pointerdown"];
+
   function build(
     opts: TerminalEngineOptions = { output, termWrap, callbacks: noopCallbacks() },
   ): unknown {
@@ -883,8 +903,8 @@ describe("construction rollback", () => {
     });
 
     expect(caught).toBe(injected);
-    expect(addWrap.mock.calls.map((c) => c[0])).toEqual(["scroll"]);
-    expect(removeWrap.mock.calls.map((c) => c[0])).toEqual(["scroll"]);
+    expect(addWrap.mock.calls.map((c) => c[0])).toEqual(SCROLL_LISTENERS);
+    expect(removeWrap.mock.calls.map((c) => c[0])).toEqual(SCROLL_LISTENERS);
     expectEverythingReleased();
     const modes = vi.mocked(createModeState).mock.results[0]!.value;
     modes.applySnapshot({ ...POWER_ON_MODES, bracketedPaste: true });
@@ -893,7 +913,8 @@ describe("construction rollback", () => {
 
   it("a mouse controller that cannot register its wheel listener unwinds the three before it and the renderer", () => {
     addWrap.mockImplementation((...args: unknown[]) => {
-      if (args[0] === "wheel") {
+      // The mouse controller's wheel listener is the one that may cancel.
+      if (args[0] === "wheel" && (args[2] as AddEventListenerOptions).passive === false) {
         throw injected;
       }
       return (EventTarget.prototype.addEventListener as (...a: unknown[]) => void).apply(
@@ -906,7 +927,7 @@ describe("construction rollback", () => {
 
     expect(caught).toBe(injected);
     expect(addWrap.mock.calls.map((c) => c[0])).toEqual([
-      "scroll",
+      ...SCROLL_LISTENERS,
       "mousedown",
       "mouseup",
       "mousemove",
@@ -927,7 +948,7 @@ describe("construction rollback", () => {
     expect(caught).toBe(injected);
     expect(createConnection).toHaveBeenCalledTimes(1);
     expect(addWrap.mock.calls.map((c) => c[0])).toEqual([
-      "scroll",
+      ...SCROLL_LISTENERS,
       "mousedown",
       "mouseup",
       "mousemove",
@@ -961,7 +982,7 @@ describe("construction rollback", () => {
       "touchstart",
       "touchend",
       "touchcancel",
-      "scroll",
+      ...SCROLL_LISTENERS,
     ]);
     expectEverythingReleased();
     expect(sockets).toHaveLength(0);
@@ -1258,6 +1279,248 @@ describe("a touch on the outgoing session, through connection.setSession and for
     touch("touchend", fx.termWrap, false);
     compat(fx.termWrap);
     expect(sends).not.toHaveBeenCalled();
+  });
+});
+
+describe("a delivered press when its own session is attached again", () => {
+  it.each([
+    ["before", "a release lost offline"],
+    ["after", "a release while the reattached modes are unknown"],
+  ])("is released once the session's modes are known, released %s setSession: %s", (order) => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    const delivered: string[] = [];
+    const real = fx.engine.connection.sendEphemeral.bind(fx.engine.connection);
+    vi.spyOn(fx.engine.connection, "sendEphemeral").mockImplementation((data) => {
+      const ok = real(data);
+      if (ok) {
+        delivered.push(data);
+      }
+      return ok;
+    });
+    const lift = (): void => {
+      fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    };
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    if (order === "before") {
+      lift();
+    }
+
+    fx.engine.connection.setSession("a");
+    if (order === "after") {
+      lift();
+    }
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame());
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]?.endsWith("M")).toBe(true);
+    expect(delivered[1]).toBe(`${delivered[0]?.slice(0, -1) ?? ""}m`);
+  });
+
+  it("is forgotten when the reattached session runs a new server process", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a", { serverEpoch: 1 });
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    fx.engine.connection.setSession("a");
+    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    const sends = vi.spyOn(fx.engine.connection, "sendEphemeral");
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame({ serverEpoch: 2 }));
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+
+    expect(sends).not.toHaveBeenCalled();
+  });
+
+  it("is forgotten once the reattached session's modes say it is not tracking", () => {
+    const fx = createEngineFixture();
+    fx.termWrap.style.width = "400px";
+    fx.termWrap.style.height = "100px";
+    const first = openSession(fx, "a");
+    fx.engine.renderer.handleScreen(screenMessage(3));
+    first.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.termWrap.dispatchEvent(mouseEvent("mousedown", fx.termWrap));
+    first.fireClose(1006);
+    fx.engine.connection.setSession("a");
+    fx.termWrap.dispatchEvent(mouseEvent("mouseup", fx.termWrap, { buttons: 0 }));
+    const second = latest();
+    second.fireOpen();
+    second.fireMessage(resumeAckFrame());
+    second.fireMessage(modesFrame(0, 0));
+    const sends = vi.spyOn(fx.engine.connection, "sendEphemeral");
+    second.fireMessage(modesFrame(MODES_MOUSE_SGR, 1000));
+    fx.engine.mouse.resyncGesture();
+
+    expect(sends).not.toHaveBeenCalled();
+  });
+});
+
+describe("a frame whose input ack lets the session switch", () => {
+  const MiB = 1 << 20;
+  // B's store holds ten history lines, and the drain of A's last pending bytes
+  // binds it and switches to B.
+  function switchingOnDrain(): { a: MockWS; b: LineStore; afterSwitch: ServerMessage[] } {
+    const b = new LineStore();
+    b.applyScroll(scrollMessage(10));
+    const afterSwitch: ServerMessage[] = [];
+    let armed = false;
+    let switched = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onMessage: (msg) => {
+          if (switched) {
+            afterSwitch.push(msg);
+          }
+        },
+        onPendingInput: (bytes) => {
+          if (armed && bytes === 0 && !switched) {
+            switched = true;
+            fx.engine.renderer.bind(b);
+            fx.engine.connection.setSession("b");
+          }
+        },
+      },
+    });
+    const a = openSession(fx, "a");
+    fx.engine.connection.sendBinary(new Uint8Array(MiB + 10).fill(0x61));
+    armed = true;
+    return { a, b, afterSwitch };
+  }
+
+  it("keeps the outgoing screen frame's clear out of the incoming session", () => {
+    const { a, b, afterSwitch } = switchingOnDrain();
+
+    a.fireMessage(clearingScreenFrame(5, MiB));
+
+    expect(b.oldestIndex()).toBe(0);
+    expect(b.highestIndex()).toBe(9);
+    expect(afterSwitch).toEqual([]);
+  });
+
+  it("keeps the outgoing modes frame from the host's callback", () => {
+    const { a, afterSwitch } = switchingOnDrain();
+
+    a.fireMessage(modesFrame(0, 0, MiB));
+
+    expect(afterSwitch).toEqual([]);
+  });
+});
+
+describe("a host callback that switches the session while a socket opens", () => {
+  // B is attached under process 5 with ten rows, then A is attached; A's ack
+  // reports process 9 and bounds, and `onSwitch` binds B's store and switches.
+  function switchingOnAck(hook: "onWireVersionMismatch" | "onServerRestart"): {
+    a: MockWS;
+    b: LineStore;
+    bounds: [number, number][];
+  } {
+    const b = new LineStore();
+    const bounds: [number, number][] = [];
+    let switched = false;
+    const onSwitch = (): void => {
+      if (!switched) {
+        switched = true;
+        fx.engine.renderer.bind(b);
+        fx.engine.connection.setSession("b");
+      }
+    };
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        [hook]: onSwitch,
+        onResumeBounds: (committed: number, oldest: number) => {
+          if (switched) {
+            bounds.push([committed, oldest]);
+          }
+        },
+      },
+    });
+    fx.engine.renderer.bind(b);
+    openSession(fx, "b", { serverEpoch: 5 }).fireMessage(scrollFrame(0, 10));
+    fx.engine.renderer.bind(new LineStore());
+    const a = openSession(fx, "a", { serverEpoch: 8 });
+    return { a, b, bounds };
+  }
+
+  it("onConnecting: a switch from the callback leaves one live socket, the incoming session's", () => {
+    let switched = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onConnecting: () => {
+          if (!switched) {
+            switched = true;
+            fx.engine.connection.setSession("b");
+          }
+        },
+      },
+    });
+    const before = sockets.length;
+
+    fx.engine.connection.setSession("a");
+
+    const live = sockets.slice(before).filter((s) => (s.listeners.get("open") ?? []).length > 0);
+    expect(live.map((s) => s.url)).toEqual([expect.stringContaining("session=b")]);
+  });
+
+  it("onConnecting: a disconnect from the callback leaves no live socket", () => {
+    let disconnected = false;
+    const fx: EngineFixture = createEngineFixture({
+      callbacks: {
+        onConnecting: () => {
+          if (!disconnected) {
+            disconnected = true;
+            fx.engine.connection.disconnect();
+          }
+        },
+      },
+    });
+    const before = sockets.length;
+
+    fx.engine.connection.setSession("a");
+
+    const live = sockets.slice(before).filter((s) => (s.listeners.get("open") ?? []).length > 0);
+    expect(live).toEqual([]);
+  });
+
+  it("onWireVersionMismatch: leaves the incoming session's rows and process alone", () => {
+    const { a, b, bounds } = switchingOnAck("onWireVersionMismatch");
+
+    a.fireMessage(
+      resumeAckFrame({
+        serverEpoch: 9,
+        committed: 40,
+        oldestIndex: 30,
+        wireVersion: WIRE_PROTOCOL_VERSION + 1,
+      }),
+    );
+
+    expect(b.highestIndex()).toBe(9);
+    expect(b.serverEpoch()).toBe(5);
+    expect(b.serverOldestIndex()).toBe(0);
+    expect(bounds).toEqual([]);
+  });
+
+  it("onServerRestart: writes none of the outgoing ack's bounds into the incoming session", () => {
+    const { a, b, bounds } = switchingOnAck("onServerRestart");
+
+    a.fireMessage(resumeAckFrame({ serverEpoch: 9, committed: 40, oldestIndex: 30 }));
+
+    expect(b.highestIndex()).toBe(9);
+    expect(b.serverEpoch()).toBe(5);
+    expect(b.serverOldestIndex()).toBe(0);
+    expect(bounds).toEqual([]);
   });
 });
 

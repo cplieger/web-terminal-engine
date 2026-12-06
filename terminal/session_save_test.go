@@ -467,6 +467,51 @@ func TestSessionSetSave_deleteAnswersOnceSaved(t *testing.T) {
 	}
 }
 
+// TestSessionSetSave_deletedSessionReportsNoRecord: once a DELETE answered
+// 204, a handler the host kept reports no record, as the saved set holds none.
+func TestSessionSetSave_deletedSessionReportsNoRecord(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	h := handlerOf(t, m, id)
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	assertResume(t, h, ProgramResume{Argv: []string{"a"}, Cwd: "/srv"})
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s, want 204", rec.Code, rec.Body.String())
+	}
+	assertNoResume(t, h)
+}
+
+// TestSessionSetSave_deleteDuringShutdown: a Shutdown that lands after a
+// DELETE removed its session saves the set without it, so the DELETE answers
+// 204 rather than waiting for a save the stopped worker never makes.
+func TestSessionSetSave_deleteDuringShutdown(t *testing.T) {
+	old := saveAckBound
+	saveAckBound = 300 * time.Millisecond
+	t.Cleanup(func() { saveAckBound = old })
+	l := newSaveLog()
+	m := savingManager(t, l)
+	id := reportedSession(t, m, "alias-r", "a")
+	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
+	prev := closeRemovedHook
+	t.Cleanup(func() { closeRemovedHook = prev })
+	closeRemovedHook = func() { shutdownManager(t, m) }
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s, want 204 once Shutdown saved the set without the session", rec.Code, rec.Body.String())
+	}
+	if set, _ := l.last(); slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.Alias == "alias-r" }) {
+		t.Fatalf("the last save still holds the deleted tab: %+v", set.Sessions)
+	}
+}
+
 // TestSessionSetSave_deleteUnsaved: while every save fails, DELETE closes the
 // session but answers 503 session_close_unsaved after saveAckBound; once the
 // store works again a DELETE answers 204.
@@ -506,6 +551,38 @@ func TestSessionSetSave_deleteUnsaved(t *testing.T) {
 	set, _ := l.last()
 	if _, ok := recordOf(set, "alias-a"); ok {
 		t.Fatalf("the retried save still holds the first deleted tab: %+v", set.Sessions)
+	}
+}
+
+// TestSessionSetSave_deleteNeverSaved: closing a tab created while every save
+// fails answers 503 without claiming the stored set holds it, since no save
+// ever did.
+func TestSessionSetSave_deleteNeverSaved(t *testing.T) {
+	old := saveAckBound
+	saveAckBound = 300 * time.Millisecond
+	t.Cleanup(func() { saveAckBound = old })
+	setSaveRetry(t, 50*time.Millisecond)
+	l := newSaveLog()
+	l.fail.Store(true)
+	m := savingManager(t, l)
+	t.Cleanup(func() { l.fail.Store(false) }) // runs before the manager's Shutdown
+	id := reportedSession(t, m, "alias-n", "n")
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
+	req.SetPathValue("id", string(id))
+	rec := httptest.NewRecorder()
+	m.handleDelete(rec, req)
+	var body struct{ Code, Message, Remediation string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusServiceUnavailable || body.Code != string(codeSessionCloseUnsaved) {
+		t.Fatalf("DELETE with a failing store = %d %q, want 503 %q", rec.Code, body.Code, codeSessionCloseUnsaved)
+	}
+	if !strings.Contains(body.Message, "could not be confirmed") {
+		t.Errorf("message = %q, want it to say persistence could not be confirmed", body.Message)
+	}
+	for _, text := range []string{body.Message, body.Remediation} {
+		if strings.Contains(text, "still holds") {
+			t.Errorf("the 503 claims the stored set holds a tab no save ever held: %q", text)
+		}
 	}
 }
 
@@ -790,6 +867,38 @@ func TestSessionSetSave_deferredEntry(t *testing.T) {
 	if _, err := m.CreateWith(CreateSpec{Defer: true}); err == nil {
 		t.Error("CreateWith(Defer) = nil error, want it refused outside a restore")
 	}
+}
+
+// TestSessionSetSave_callerLayoutAfterRestore: a restore that keeps its
+// progress (a deferred entry) saves the panes the set held when it was
+// called, whatever the caller writes through the set's layout afterwards.
+func TestSessionSetSave_callerLayoutAfterRestore(t *testing.T) {
+	l := newSaveLog()
+	m := savingManager(t, l)
+	own := processUID()
+	stored := SessionSet{
+		UID: &own, Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "alias-0"}, {Alias: "alias-1"}, {Alias: "alias-2"}},
+		Layout:   SessionSetLayout{Left: new(0), Right: new(2), Selected: PaneRight, Handle: 0.5, Open: true},
+	}
+	res, err := m.RestoreSessionSet(t.Context(), &stored, func(_ context.Context, i int, e SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Alias: e.Alias, Defer: i == 1}, true
+	})
+	if err != nil || res.Deferred != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want 1 deferred", res, err)
+	}
+	panes := func(n int) func(SessionSet) bool {
+		return func(s SessionSet) bool {
+			return len(s.Sessions) == n && s.Layout.Left != nil && *s.Layout.Left == 0 &&
+				s.Layout.Right != nil && *s.Layout.Right == 2
+		}
+	}
+	l.awaitSaved(t, "holding the stored panes after the restore", panes(3))
+	*stored.Layout.Left, *stored.Layout.Right = 1, 1
+	if _, err := m.CreateWith(CreateSpec{Alias: "alias-new"}); err != nil {
+		t.Fatal(err)
+	}
+	l.awaitSaved(t, "holding the stored panes after the caller rewrote its layout", panes(4))
 }
 
 // TestSessionSetSave_restoresOnce: a second RestoreSessionSet is refused

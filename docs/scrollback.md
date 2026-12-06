@@ -19,7 +19,7 @@ The memory cost depends on what the session printed. Measured on this ring, a fu
 | `ScrollbackEnvVar` | `SCROLLBACK`, the variable name to read. The engine does not read it. Your server reads it and passes the option. |
 | `DefaultScrollbackCapacity` | The default, so your server can log the depth in effect without hard-coding it. |
 | `MinPagingCapacity` | The depth at or above which the handler offers demand-paged scrollback to the client. |
-| `ClampScrollbackCapacity(n)` | Turns an operator's number into the one to configure, plus a reason when it changed it. |
+| `ClampScrollbackCapacity(n)` | Turns an operator's number into the one to configure, plus a reason when it changed it. The reason names the variable and never the number, so you can log it as is. |
 
 `ClampScrollbackCapacity` exists because one range does the opposite of what the operator wants. A depth between 1 and `MinPagingCapacity` is kept by the ring but is too shallow for the server to offer paged history. A client that can page then holds its whole older buffer in memory instead. Lowering the server number to save memory would spend more of it in the browser, so the function raises that range to `MinPagingCapacity` and says why. A negative number becomes 0. `0` passes through, because a client cannot page against a server that holds no history.
 

@@ -58,9 +58,10 @@ type sessionSaver struct {
 	done    chan struct{}
 	savedCh chan struct{}
 	last    []byte
-	// gen counts changes; saved is the highest gen a successful save covered.
+	// gen counts changes; saved is the highest gen a successful save
+	// covered, stored under mu with savedCh's close.
 	gen     atomic.Uint64
-	saved   uint64
+	saved   atomic.Uint64
 	mu      sync.Mutex
 	failing bool
 }
@@ -68,9 +69,12 @@ type sessionSaver struct {
 // saveJob is one capture's set and the records to publish once it is saved;
 // skip is a capture taken after Shutdown emptied the manager.
 type saveJob struct {
-	pubs []publishedRecord
-	set  SessionSet
-	skip bool
+	// stored, when the set merged a restore's entries, records once the set
+	// is saved which records it holds for them.
+	stored func()
+	pubs   []publishedRecord
+	set    SessionSet
+	skip   bool
 }
 
 // finalSave is Shutdown's last save: build runs on the worker, so the host's
@@ -94,7 +98,7 @@ func newSessionSaver(cfg *managerConfig) *sessionSaver {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &sessionSaver{
 		ctx: ctx, cancel: cancel, save: cfg.save, resume: cfg.saveResume, logger: cfg.logger,
-		wake: make(chan struct{}, 1), final: make(chan finalSave, 1),
+		wake: make(chan struct{}, 1), final: make(chan finalSave),
 		done: make(chan struct{}), savedCh: make(chan struct{}),
 	}
 }
@@ -111,6 +115,18 @@ func (s *sessionSaver) changed() uint64 {
 	case s.wake <- struct{}{}:
 	default:
 	}
+	return gen
+}
+
+// removedSession records a session's removal as changed does; once a save
+// covering it returns nil, r reports no record. Called under the lock that
+// removed the session, so a capture covering the gen cannot hold it.
+func (s *sessionSaver) removedSession(r *resumeRecords) uint64 {
+	if s == nil {
+		return 0
+	}
+	gen := s.changed()
+	r.removed(gen)
 	return gen
 }
 
@@ -175,8 +191,11 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 	for _, p := range job.pubs {
 		p.r.publish(p.seq, p.rec)
 	}
+	if job.stored != nil {
+		job.stored()
+	}
 	s.mu.Lock()
-	s.saved = max(s.saved, gen)
+	s.saved.Store(max(s.saved.Load(), gen))
 	close(s.savedCh)
 	s.savedCh = make(chan struct{})
 	s.mu.Unlock()
@@ -209,7 +228,7 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 	defer cancel()
 	for {
 		s.mu.Lock()
-		saved, ch := s.saved, s.savedCh
+		saved, ch := s.saved.Load(), s.savedCh
 		s.mu.Unlock()
 		if saved >= gen {
 			return true
@@ -223,17 +242,23 @@ func (s *sessionSaver) awaitSaved(ctx context.Context, gen uint64) bool {
 }
 
 // finishWith hands the worker build, the final set's capture, and waits for
-// its save, bounded by ctx from the hand-off; Shutdown's owner is its only
-// caller. The manager's context is cancelled on return, which aborts a save
-// still running. A ctx already done starts no save: the readers were not
-// waited for, so the set last saved is the better one to keep.
+// its save, both bounded by ctx; Shutdown's owner is its only caller. The
+// manager's context is cancelled on return, which aborts a save still
+// running. A ctx already done starts no save: the readers were not waited
+// for, so the set last saved is the better one to keep. The hand-off is
+// unbuffered, so a capture the worker never took dies with this call
+// instead of staying queued on a manager the host may keep.
 func (s *sessionSaver) finishWith(ctx context.Context, build func() *saveJob) error {
 	defer s.cancel()
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
 	}
 	result := make(chan error, 1)
-	s.final <- finalSave{build: build, result: result}
+	select {
+	case s.final <- finalSave{build: build, result: result}:
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrSaveUnfinished, ctx.Err())
+	}
 	select {
 	case err := <-result:
 		if err != nil {
@@ -282,17 +307,21 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 		list[i].ProgramResume = rec
 	}
 	set, ids := buildSessionSet(list, cleanExit, layout, m.saver.resume)
+	var from []int
 	if pending != nil {
-		ids = pending.merge(&set, ids)
+		ids, from = pending.merge(&set, ids)
 	}
 	fitSessionSet(&set)
+	job := &saveJob{set: set}
+	if pending != nil {
+		job.stored = m.storedRecordsOf(pending.progress, set.Sessions, from)
+	}
 	stored := make(map[SessionID]*ProgramResume, len(ids))
 	for k, id := range ids {
 		if id != "" {
 			stored[id] = set.Sessions[k].ProgramResume
 		}
 	}
-	var pubs []publishedRecord
 	for i := range items {
 		r := items[i].handler.resume
 		if r == nil {
@@ -303,19 +332,61 @@ func (m *SessionManager) saveJobOf(list []SessionInfo, cleanExit []bool, items [
 			own := s.clone()
 			rec = &own
 		}
-		pubs = append(pubs, publishedRecord{r: r, rec: rec, seq: seqs[i]})
+		job.pubs = append(job.pubs, publishedRecord{r: r, rec: rec, seq: seqs[i]})
 	}
-	return &saveJob{set: set, pubs: pubs}
+	return job
+}
+
+// storedRecordsOf returns the commit step that makes the saved copy of each
+// stored entry's record, nil when the save left it out, the one a session
+// that later replaces the entry publishes; a session that replaced a saved
+// entry after the capture publishes it at once. from maps each of the saved
+// sessions to its stored index, -1 for a live session.
+func (m *SessionManager) storedRecordsOf(p *restoreProgress, sessions []SessionSetEntry, from []int) func() {
+	recs := make([]*ProgramResume, len(p.entries))
+	saved := make([]bool, len(p.entries))
+	for k, i := range from {
+		if i < 0 {
+			continue
+		}
+		saved[i] = true
+		if r := sessions[k].ProgramResume; r != nil {
+			own := r.clone()
+			recs[i] = &own
+		}
+	}
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		copy(p.stored, recs)
+		for i, id := range p.created {
+			if !saved[i] || id == nil || m.sessions[*id] == nil {
+				continue
+			}
+			// No save holding the session has committed yet: saves commit
+			// in capture order, and this capture predates it.
+			var rec *ProgramResume
+			if recs[i] != nil {
+				own := recs[i].clone()
+				rec = &own
+			}
+			m.sessions[*id].handler.resume.publish(0, rec)
+		}
+	}
 }
 
 // restoreProgress is a RestoreSessionSet's state for the save capture.
 // Guarded by the manager's mu.
 type restoreProgress struct {
 	entries []SessionSetEntry
+	// stored holds, per stored index, the record the last saved set held
+	// for the entry, nil for none: what readers see of a session replacing
+	// it until a save commits the session's own.
+	stored []*ProgramResume
 	// created holds, per stored index, the session that replaced the entry.
 	created []*SessionID
-	// failed marks the entries whose create failed; they stay saved while
-	// the progress lives.
+	// failed marks the entries whose create failed; they stay saved until
+	// Shutdown.
 	failed []bool
 	// deferred marks the entries plan deferred; they stay saved until
 	// Shutdown.
@@ -326,21 +397,25 @@ type restoreProgress struct {
 	next                int
 	orderGen, layoutGen uint64
 	// trusted is whether the set's records may be kept: it was saved under
-	// this process's effective user id.
+	// this process's user id (ownUID).
 	trusted bool
 }
 
 func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
+	stored := make([]*ProgramResume, len(entries))
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {
 			own := rec.clone()
 			entries[i].ProgramResume = &own
+			stored[i] = entryForPlan(entries[i], trusted).ProgramResume
 		}
 	}
+	layout := set.Layout
+	layout.Left, layout.Right = clonePtr(layout.Left), clonePtr(layout.Right)
 	return &restoreProgress{
-		entries: entries, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
-		deferred: make([]bool, len(entries)), trusted: trusted, layout: set.Layout,
+		entries: entries, stored: stored, created: make([]*SessionID, len(entries)), failed: make([]bool, len(entries)),
+		deferred: make([]bool, len(entries)), trusted: trusted, layout: layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}
 }
@@ -353,8 +428,7 @@ func (m *SessionManager) passRestoreEntry(p *restoreProgress, i int) {
 	m.saver.changed()
 }
 
-// failRestoreEntry records that entry i's create failed: the entry stays
-// saved, for a next start, while the progress lives.
+// failRestoreEntry records that entry i's create failed: it stays saved.
 func (m *SessionManager) failRestoreEntry(p *restoreProgress, i int) {
 	m.mu.Lock()
 	p.next = i + 1
@@ -374,6 +448,7 @@ func (m *SessionManager) deferRestoreEntry(p *restoreProgress, i int) {
 
 // restoreSnapshot is a restoreProgress copy a capture merges outside mu.
 type restoreSnapshot struct {
+	progress *restoreProgress
 	entries  []SessionSetEntry
 	created  []*SessionID
 	failed   []bool
@@ -396,7 +471,7 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 		return nil
 	}
 	return &restoreSnapshot{
-		entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
+		progress: p, entries: p.entries, created: slices.Clone(p.created), failed: slices.Clone(p.failed),
 		deferred: slices.Clone(p.deferred), layout: p.layout, next: p.next,
 		storedLayout: m.layoutGen == p.layoutGen,
 		clientOrder:  m.orderGen != p.orderGen,
@@ -410,15 +485,15 @@ func (m *SessionManager) pendingRestoreLocked() *restoreSnapshot {
 // to create it, and the other live sessions follow. A slot holds the session
 // that replaced its entry, or, under clientOrder, the next live session in
 // display order. It returns the ids in the merged order, "" for a stored
-// entry.
-func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
+// entry, and each merged entry's stored index, -1 for a live session.
+func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) (outIDs []SessionID, from []int) {
 	fill, replaced := p.slots(ids)
 	storedAt, liveAt := unplaced(len(p.entries)), unplaced(len(ids))
 	out := make([]SessionSetEntry, 0, len(p.entries)+len(ids))
-	outIDs := make([]SessionID, 0, cap(out))
+	outIDs, from = make([]SessionID, 0, cap(out)), make([]int, 0, cap(out))
 	place := func(j int) {
 		liveAt[j] = len(out)
-		out, outIDs = append(out, live.Sessions[j]), append(outIDs, ids[j])
+		out, outIDs, from = append(out, live.Sessions[j]), append(outIDs, ids[j]), append(from, -1)
 	}
 	for i := range p.entries {
 		switch {
@@ -426,7 +501,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 			place(fill[i])
 		case p.created[i] == nil && (i >= p.next || p.failed[i] || p.deferred[i]):
 			storedAt[i] = len(out)
-			out, outIDs = append(out, p.pendingEntry(i)), append(outIDs, "")
+			out, outIDs, from = append(out, p.pendingEntry(i)), append(outIDs, ""), append(from, i)
 		}
 	}
 	for j := range ids {
@@ -440,7 +515,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 		}
 	}
 	n := min(len(out), MaxSessionSetSessions)
-	out, outIDs = out[:n], outIDs[:n]
+	out, outIDs, from = out[:n], outIDs[:n], from[:n]
 	dropDuplicateAliases(out)
 	at, l := liveAt, live.Layout
 	if p.storedLayout {
@@ -448,7 +523,7 @@ func (p *restoreSnapshot) merge(live *SessionSet, ids []SessionID) []SessionID {
 	}
 	live.Sessions = out
 	live.Layout = normalizeSetLayout(remapLayout(l, at, len(out)), len(out))
-	return outIDs
+	return outIDs, from
 }
 
 // slots maps each stored entry to the index in ids of the live session

@@ -435,7 +435,7 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 	h.cfg.errs = m.errs
 	if m.saver != nil {
 		h.setChanged = m.saver.changed
-		h.resume.attachSaver(m.saver.changed)
+		h.resume.attachSaver(m.saver.changed, m.saver.saved.Load)
 	}
 	return id, h
 }
@@ -701,11 +701,11 @@ const (
 // clonePaneLayout copies l with fresh allocations for its sides, which are
 // pointers a body or a reader could write through, as SetSessionOrder's slice.
 func clonePaneLayout(l PaneLayout) PaneLayout {
-	l.Left, l.Right = cloneID(l.Left), cloneID(l.Right)
+	l.Left, l.Right = clonePtr(l.Left), clonePtr(l.Right)
 	return l
 }
 
-func cloneID(p *SessionID) *SessionID {
+func clonePtr[T any](p *T) *T {
 	if p == nil {
 		return nil
 	}
@@ -882,6 +882,10 @@ func (m *SessionManager) Close(id SessionID) bool {
 	return ok
 }
 
+// closeRemovedHook runs between a close's removal and its handler's close; a
+// test seam for a Shutdown that lands there. A no-op in production.
+var closeRemovedHook = func() {}
+
 // closeSession is Close that also returns the change's save gen.
 func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 	m.mu.Lock()
@@ -890,12 +894,14 @@ func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 		delete(m.sessions, id)
 		m.dropFromOrderLocked(id)
 		m.dropFromLayoutLocked(id)
+		// Under m.mu, so a Shutdown that follows the removal saves this gen.
+		gen = m.saver.removedSession(s.handler.resume)
 	}
 	m.mu.Unlock()
 	if !ok {
 		return false, 0
 	}
-	gen = m.saver.changed()
+	closeRemovedHook()
 	s.handler.Close()
 	m.logger.Info("session: closed", "session", LogID(id))
 	return true, gen
@@ -1082,7 +1088,10 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		if m.saver != nil {
 			saveErr = run.awaitSave(ctx)
 		}
-		return errors.Join(saveErr, awaitTeardown(ctx, run.victims, run.loopsDone))
+		if err := waitClosed(ctx, run.closed); err != nil {
+			return errors.Join(saveErr, fmt.Errorf("%w: sessions still closing: %w", ErrTeardownUnfinished, err))
+		}
+		return errors.Join(saveErr, awaitTeardown(ctx, run.teardowns, run.loopsDone))
 	}
 	var items []listItem
 	var layout PaneLayout
@@ -1092,7 +1101,7 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		pending = m.pendingRestoreLocked()
 	}
 	victims, loopsDone := m.closeLocked()
-	run := &shutdownRun{saved: make(chan struct{}), victims: victims, loopsDone: loopsDone}
+	run := &shutdownRun{saved: make(chan struct{}), closed: make(chan struct{}), loopsDone: loopsDone}
 	m.shutdown = run
 	m.mu.Unlock()
 	var list []SessionInfo
@@ -1100,9 +1109,13 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 	if m.saver != nil {
 		list = finishList(items, &cleanExit)
 	}
-	for _, s := range victims {
+	teardowns := make([]chan struct{}, len(victims))
+	for i, s := range victims {
 		s.handler.Close()
+		teardowns[i] = s.handler.teardownDone()
 	}
+	run.teardowns = teardowns
+	close(run.closed)
 	if m.saver != nil {
 		undrained := m.awaitReads(ctx, victims)
 		run.saveErr = m.saver.finishWith(ctx, func() *saveJob {
@@ -1110,16 +1123,20 @@ func (m *SessionManager) Shutdown(ctx context.Context) error {
 		})
 	}
 	close(run.saved)
-	return errors.Join(run.saveErr, awaitTeardown(ctx, victims, loopsDone))
+	return errors.Join(run.saveErr, awaitTeardown(ctx, teardowns, loopsDone))
 }
 
 // shutdownRun is the teardown and last save every Shutdown call shares.
 type shutdownRun struct {
 	// saved closes once saveErr is final.
-	saved     chan struct{}
+	saved chan struct{}
+	// closed closes once every session is closed and teardowns is final.
+	closed    chan struct{}
 	loopsDone chan struct{}
 	saveErr   error
-	victims   []*session
+	// teardowns holds each session's teardown signal, not the session, so a
+	// closed manager kept for a later Shutdown frees every session's screen.
+	teardowns []chan struct{}
 }
 
 // awaitSave returns the shared save's error, or ErrSaveUnfinished when ctx
@@ -1149,14 +1166,24 @@ func (m *SessionManager) awaitReads(ctx context.Context, victims []*session) map
 	ctx, cancel := context.WithTimeout(ctx, shutdownDrainBound)
 	defer cancel()
 	var undrained map[*Handler]bool
+	var busy []SessionID
 	for _, s := range victims {
 		if s.handler.waitRead(ctx) != nil || s.handler.awaitUnseenExit(ctx) != nil {
 			if undrained == nil {
 				undrained = make(map[*Handler]bool)
 			}
 			undrained[s.handler] = true
-			m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(s.id))
+			busy = append(busy, s.id)
 		}
+	}
+	if len(busy) > 0 {
+		// Off Shutdown's goroutine: a stalled log sink must hold neither the
+		// last save nor Shutdown's deadline.
+		go func() {
+			for _, id := range busy {
+				m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(id))
+			}
+		}()
 	}
 	return undrained
 }
@@ -1184,18 +1211,18 @@ func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struc
 	return victims, m.loopsDone
 }
 
-// awaitTeardown waits for every victim's teardown, then the manager's loops,
-// bounded by ctx.
-func awaitTeardown(ctx context.Context, victims []*session, loopsDone chan struct{}) error {
+// awaitTeardown waits for every session's teardown signal (nil for one that
+// never started), then the manager's loops, bounded by ctx.
+func awaitTeardown(ctx context.Context, teardowns []chan struct{}, loopsDone chan struct{}) error {
 	outstanding := 0
-	for _, s := range victims {
-		if err := s.handler.wait(ctx); err != nil {
+	for _, done := range teardowns {
+		if done != nil && waitClosed(ctx, done) != nil {
 			outstanding++
 		}
 	}
 	if outstanding > 0 {
 		return fmt.Errorf("%w: %d of %d sessions: %w",
-			ErrTeardownUnfinished, outstanding, len(victims), ctx.Err())
+			ErrTeardownUnfinished, outstanding, len(teardowns), ctx.Err())
 	}
 	if loopsDone != nil {
 		if err := waitClosed(ctx, loopsDone); err != nil {
@@ -1376,7 +1403,7 @@ func (m *SessionManager) handleSetLayout(w http.ResponseWriter, r *http.Request)
 func (m *SessionManager) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if ok, gen := m.closeSession(SessionID(r.PathValue("id"))); ok {
 		if !m.saver.awaitSaved(r.Context(), gen) {
-			m.errs(w, r, http.StatusServiceUnavailable, codeSessionCloseUnsaved, "session closed; the saved session set still holds it")
+			m.errs(w, r, http.StatusServiceUnavailable, codeSessionCloseUnsaved, "session closed; persistence could not be confirmed")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -1660,12 +1687,12 @@ func (m *SessionManager) maybeReap() {
 	victims := make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		victims = append(victims, s)
+		m.saver.removedSession(s.handler.resume)
 	}
 	m.sessions = make(map[SessionID]*session)
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.mu.Unlock()
-	m.saver.changed()
 	for _, s := range victims {
 		s.handler.Close()
 		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))

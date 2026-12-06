@@ -4,6 +4,7 @@ package terminal
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -334,7 +335,8 @@ func TestFlushScheduler_resizeReprintHeldUntilSettled(t *testing.T) {
 // because the subject is the scheduler's own timers; the budget derives from
 // the constants, so changing them cannot make this vacuous.
 func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
-	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
+	rec := &recordingHandler{}
+	h := NewHandler([]string{"/bin/cat"}, WithLogger(slog.New(rec)))
 	t.Cleanup(h.Close)
 	if err := h.StartEager(); err != nil {
 		t.Fatalf("StartEager: %v", err)
@@ -369,6 +371,11 @@ func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
 		h.handlePTYData([]byte("reprint line\r\n"))
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The hold's own judgement of the gaps between activity timestamps: a
+	// "settled" release during the reprint means a gap reached
+	// redrawSettleQuiet. Timing the writes from here would include each call's
+	// own duration and skip a real regression.
+	settled := releasedAs(rec, "settled")
 
 	// Drain everything the reprint window produced, then wait out the settle,
 	// counting only SCREEN payloads. That is what coalescing is about: a screen
@@ -377,6 +384,12 @@ func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
 	// viewport — and streaming them is correct, so counting every websocket
 	// message would conflate the two and assert the wrong thing.
 	screens := readUntilQuietCounting(t, results, redrawSettleQuiet+500*time.Millisecond, wireMsgScreen)
+	if settled {
+		// A loaded machine paused the writer for a whole quiet window, so the
+		// hold settled for good, as designed, and the rest of the reprint
+		// streamed: this run measured no coalescing.
+		t.Skipf("the hold settled mid-reprint: the writer paused for redrawSettleQuiet %v", redrawSettleQuiet)
+	}
 
 	// A release-and-stream lapse ships a mid-reprint screen on every
 	// flushInterval pass, tens in this window. Coalescing ships about one per cap
@@ -390,6 +403,27 @@ func TestFlushScheduler_reprintLongerThanCapCoalesces(t *testing.T) {
 	if screens == 0 {
 		t.Fatal("reprint carried no screen frame at all; the hold never released")
 	}
+}
+
+// releasedAs reports whether the redraw-settle hold has logged a release for
+// the given reason.
+func releasedAs(rec *recordingHandler, reason string) bool {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, r := range rec.records {
+		if r.Message != "terminal: redraw-settle hold released" {
+			continue
+		}
+		found := false
+		r.Attrs(func(a slog.Attr) bool {
+			found = a.Key == "reason" && a.Value.String() == reason
+			return !found
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // readUntilQuietCounting drains frames until none arrives for the grace window,

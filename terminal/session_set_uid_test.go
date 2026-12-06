@@ -11,12 +11,61 @@ import (
 	"testing"
 )
 
-// withProcessUID makes the process's effective user id read as uid for one test.
+// withProcessUID makes the process's real and effective user ids read as uid
+// for one test.
 func withProcessUID(t *testing.T, uid int) {
 	t.Helper()
 	old := processUID
 	processUID = func() int { return uid }
 	t.Cleanup(func() { processUID = old })
+	withRealUID(t, uid)
+}
+
+// withRealUID makes the process's real user id read as uid for one test.
+func withRealUID(t *testing.T, uid int) {
+	t.Helper()
+	old := processRealUID
+	processRealUID = func() int { return uid }
+	t.Cleanup(func() { processRealUID = old })
+}
+
+// A setuid process does not decide which user a spawned shell runs as (dash
+// resets the effective id to the real one), so it owns no user id: its own
+// set's records are dropped, and its captures name no user and hold none.
+func TestSessionSet_realAndEffectiveUserDiffer(t *testing.T) {
+	withProcessUID(t, 0)
+	withRealUID(t, 1000)
+	rec := ProgramResume{Argv: []string{"prog", "s-1"}}
+	data := []byte(`{"version":1,"uid":0,"sessions":[{"alias":"a","exited":true,"programResume":{"argv":["prog","s-1"]}}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5}}`)
+	parsed, err := ParseSessionSet(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := parsed.Sessions[0]; e.ProgramResume != nil || e.Exited {
+		t.Errorf("ParseSessionSet kept %+v, want a fresh entry", e)
+	}
+	built := SessionSet{
+		UID: new(0), Version: SessionSetVersion,
+		Sessions: []SessionSetEntry{{Alias: "a", ProgramResume: &rec}},
+		Layout:   SessionSetLayout{Left: new(0), Selected: PaneLeft, Handle: 0.5},
+	}
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	res, err := m.RestoreSessionSet(t.Context(), &built, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		if e.ProgramResume != nil {
+			t.Errorf("plan got the record %+v, want none", e.ProgramResume)
+		}
+		return CreateSpec{Alias: e.Alias, Build: catFactory}, true
+	})
+	if err != nil || len(res.Restored) != 1 {
+		t.Fatalf("RestoreSessionSet = %+v, %v; want the tab restored", res, err)
+	}
+	list := []SessionInfo{{ID: "id-0", Alias: "alias-0", ProgramResume: &rec}}
+	set := captureSessionSet(list, []bool{false}, PaneLayout{Left: new(SessionID("id-0"))}, nil)
+	if set.UID != nil || set.Sessions[0].ProgramResume != nil {
+		t.Errorf("captured uid %v and record %+v, want neither", set.UID, set.Sessions[0].ProgramResume)
+	}
 }
 
 // A record runs as the user who accepted it: a set saved under another user,

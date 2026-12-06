@@ -22,7 +22,7 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
-	// UID is the effective user id at capture, nil where the platform has
+	// UID is this process's user id at capture (ownUID), nil where it has
 	// none, which stores no record. RestoreSessionSet hands plan no record
 	// unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
@@ -35,8 +35,13 @@ type SessionSet struct {
 // -1 on Windows.
 var processUID = os.Geteuid
 
+var processRealUID = os.Getuid
+
+// ownUID is the user a record runs as, nil when that is unknown: on Windows,
+// or when the real and effective ids differ, since a shell the host spawns
+// may reset its effective id to the real one (dash does by default).
 func ownUID() *int {
-	if uid := processUID(); uid >= 0 {
+	if uid := processUID(); uid >= 0 && uid == processRealUID() {
 		return &uid
 	}
 	return nil
@@ -197,8 +202,8 @@ func fitSessionSet(set *SessionSet) {
 // ParseSessionSet decodes and validates bytes a host stored. Every refusal
 // wraps ErrInvalidSessionSet with the first broken rule. Unknown fields are
 // ignored, so a later version-1 field does not break a downgrade. Records are
-// read and checked only when the set's UID is this process's effective user
-// id; otherwise RestoreSessionSet would never hand them over, so they are
+// read and checked only when the set's UID is this process's user id
+// (ownUID); otherwise RestoreSessionSet would never hand them over, so they are
 // dropped unread and a record no one may resume cannot cost the tabs. A
 // record past its Expires is dropped.
 func ParseSessionSet(data []byte) (SessionSet, error) {
@@ -303,7 +308,7 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 	return out, nil
 }
 
-// ownsSet reports whether uid, a set's, is this process's effective user id.
+// ownsSet reports whether uid, a set's, is this process's (ownUID).
 func ownsSet(uid *int) bool {
 	own := ownUID()
 	return uid != nil && own != nil && *uid == *own
@@ -462,8 +467,8 @@ type RestoreResult struct {
 // returns ErrRestoreRunning while another call runs, ErrRestoreDone while a
 // saving manager still saves an earlier call's entries, and ctx.Err() or
 // ErrManagerClosed with the partial result when it stopped early. set is only
-// read. plan gets an entry's record only when set.UID is this process's
-// effective user id and before its Expires; docs/session-restore.md has more.
+// read. plan gets an entry's record only when set.UID is this process's user
+// id (ownUID) and before its Expires; docs/session-restore.md has more.
 func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet, plan RestorePlan) (RestoreResult, error) {
 	m.mu.Lock()
 	if m.restoring {
@@ -479,6 +484,13 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
+		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, set.Sessions, sameEntry) {
+			// Shared, so this restore publishes the records the last save
+			// of the same entries holds (fitSessionSet may have trimmed
+			// one), and a save still in flight records here and reaches
+			// the sessions replacing them. old created none: its next is 0.
+			progress.stored, progress.created = old.stored, old.created
+		}
 		m.restore = progress
 	}
 	m.mu.Unlock()
@@ -495,14 +507,9 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 
 	m.mu.Lock()
 	m.applyRestoredLocked(set.Layout, progress.created, orderGen, layoutGen)
-	switch {
-	case stop != nil:
-		// The progress stays: its unreached entries are saved for the next start.
-	case res.Deferred > 0:
-		if len(res.Restored) > 0 {
-			clear(progress.failed)
-		}
-	case len(res.Restored) > 0 || res.Failed == 0:
+	// Otherwise the progress stays: its unreached, deferred and failed
+	// entries are saved for the next start.
+	if stop == nil && res.Deferred == 0 && res.Failed == 0 {
 		m.restore = nil
 	}
 	m.mu.Unlock()
@@ -545,7 +552,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 		info, err := m.createWith(spec, false, func(id SessionID, h *Handler) {
 			progress.created[i] = &id
 			progress.next = i + 1
-			h.resume.publishStored(planned.ProgramResume)
+			h.resume.publishStored(progress.stored[i])
 		})
 		switch {
 		case errors.Is(err, ErrManagerClosed):
@@ -560,6 +567,16 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 		}
 	}
 	return res, nil
+}
+
+// sameEntry reports whether a and b hold the same entry, record included.
+func sameEntry(a, b SessionSetEntry) bool {
+	ra, rb := a.ProgramResume, b.ProgramResume
+	a.ProgramResume, b.ProgramResume = nil, nil
+	if a != b || (ra == nil) != (rb == nil) {
+		return false
+	}
+	return ra == nil || ra.Expires.Equal(rb.Expires) && ra.Cwd == rb.Cwd && slices.Equal(ra.Argv, rb.Argv)
 }
 
 // entryForPlan is e with its own copy of the record, or none when the set is

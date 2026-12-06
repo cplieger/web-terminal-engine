@@ -3,7 +3,6 @@
 package terminal
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,51 +11,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-// recordingHandler collects slog records so a test can assert on the containment
-// log contract (the reclaim WARN and its counts) without touching slog.Default,
-// which keeps these tests parallel-safe.
-type recordingHandler struct {
-	mu      sync.Mutex
-	records []slog.Record
-}
-
-func (*recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.records = append(h.records, r.Clone())
-	return nil
-}
-
-func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *recordingHandler) WithGroup(string) slog.Handler      { return h }
-
-// find returns the first record with the given message and its attributes.
-func (h *recordingHandler) find(msg string) (map[string]any, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, r := range h.records {
-		if r.Message != msg {
-			continue
-		}
-		attrs := map[string]any{}
-		r.Attrs(func(a slog.Attr) bool {
-			attrs[a.Key] = a.Value.Any()
-			return true
-		})
-		return attrs, true
-	}
-	return nil, false
-}
 
 // newTestContainment builds a Containment over a scratch cgroup nested inside
 // systemd's delegated user cgroup, so the tests need no capability and cannot

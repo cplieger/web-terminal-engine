@@ -165,20 +165,31 @@ type resumeRecords struct {
 	pub *ProgramResume
 	// wake is the saving manager's change signal, nil without one. It never
 	// blocks, so it is called under mu.
-	wake    func() uint64
-	expiry  *time.Timer
+	wake func() uint64
+	// saved reports the highest change gen a save committed.
+	saved  func() uint64
+	expiry *time.Timer
+	// settled closes once the session is closed and no read begun before the
+	// close is left to apply.
+	settled chan struct{}
 	token   string
 	session SessionID
 	// lastTime is the time of the last accepted report: the spec's per-pid
 	// ordering rule, kept session-wide because every pid names one record.
 	lastTime int64
 	// seq counts changes to rec and to its liveness.
-	seq     uint64
-	pubSeq  uint64
-	mu      sync.Mutex
-	durable bool
+	seq    uint64
+	pubSeq uint64
+	// removedGen is the gen of the session's removal from the manager, 0
+	// while it is listed.
+	removedGen uint64
+	mu         sync.Mutex
+	durable    bool
 	// void is set by endUnseen: no report applies from then on.
 	void bool
+	// reading is whether the reader is in a read begun before the close
+	// whose reports have not applied yet.
+	reading bool
 }
 
 // newResumeRecords returns the session's record set, or nil when cfg leaves
@@ -191,6 +202,7 @@ func newResumeRecords(cfg *handlerConfig) *resumeRecords {
 		log:     cfg.logger,
 		token:   rand.Text(),
 		session: cfg.containmentID,
+		settled: make(chan struct{}),
 	}
 	if rec := cfg.restoredProgram; rec != nil && vt.ValidProgramResumeCommand(rec.Argv, rec.Cwd) && !rec.expiredAt(time.Now()) {
 		r.rec = &ProgramResume{Argv: rec.Argv, Cwd: rec.Cwd}
@@ -250,15 +262,26 @@ func (r *resumeRecords) expired() {
 }
 
 // attachSaver makes r report its changes through wake and publish only what
-// a save committed: a record it starts with stays unpublished until then.
-// Called before the session starts.
-func (r *resumeRecords) attachSaver(wake func() uint64) {
+// a save committed, saved reporting the highest gen one covered: a record it
+// starts with stays unpublished until then. Called before the session starts.
+func (r *resumeRecords) attachSaver(wake, saved func() uint64) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.wake, r.durable = wake, true
+	r.wake, r.saved, r.durable = wake, saved, true
+}
+
+// removed records that the manager removed the session at change gen: once a
+// save covering gen commits, the stored set holds no record for it.
+func (r *resumeRecords) removed(gen uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.removedGen = gen
 }
 
 // publishStored makes rec, the record of the stored entry a restore replaces
@@ -304,6 +327,9 @@ func (r *resumeRecords) capturedLocked(now time.Time) *ProgramResume {
 // publish makes rec, captured at seq and owned by r from now on, the record
 // readers see, unless a later capture was already published.
 func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if seq < r.pubSeq {
@@ -313,14 +339,39 @@ func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
 }
 
 // open reports whether the session is not yet closed. The reader asks it
-// before each read and passes the answer to apply. A nil set is open.
+// before each read and passes the answer to apply; an open read counts as
+// unsettled until then. A nil set is open.
 func (r *resumeRecords) open() bool {
 	if r == nil {
 		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.frozenAt.IsZero()
+	r.reading = r.frozenAt.IsZero()
+	r.settleLocked()
+	return r.reading
+}
+
+// settleLocked closes settled once the session is closed and no read begun
+// before the close is left to apply.
+func (r *resumeRecords) settleLocked() {
+	if r.frozenAt.IsZero() || r.reading {
+		return
+	}
+	select {
+	case <-r.settled:
+	default:
+		close(r.settled)
+	}
+}
+
+// settledChan returns the channel that closes once every report of a read
+// begun before the close has applied; nil, never ready, for a nil set.
+func (r *resumeRecords) settledChan() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	return r.settled
 }
 
 // freeze records that the session was closed at now; the first call wins. A
@@ -337,6 +388,7 @@ func (r *resumeRecords) freeze(now time.Time) {
 		if r.rec != nil && !r.exitedAt.IsZero() {
 			r.changedLocked()
 		}
+		r.settleLocked()
 	}
 	if r.expiry != nil {
 		r.expiry.Stop()
@@ -374,32 +426,49 @@ func (r *resumeRecords) liveLocked(now time.Time) bool {
 }
 
 // apply applies the report bodies the reader just took from the screen and
-// reports whether the record changed. The reader calls it under the handler's
-// lock with open from before its read; reports of a read begun after the
-// close are ignored.
-func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool) {
-	if r == nil || len(bodies) == 0 {
-		return false
+// reports whether the record changed and why each refused report was not
+// accepted. The reader calls it under the handler's lock with open from before
+// its read; reports of a read begun after the close are ignored. The reasons
+// go to logRefused once that lock is released: a logger that blocks must not
+// hold the locks Close and every record reader need.
+func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool, refused []string) {
+	if r == nil || (!open && len(bodies) == 0) {
+		return false, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if open {
+		r.reading = false
+		defer r.settleLocked()
+	}
+	if len(bodies) == 0 {
+		return false, nil
+	}
 	if !open || r.void {
-		r.log.Debug("terminal: program resume report not accepted",
-			"session", LogID(r.session), "reason", "session closed", "reports", len(bodies))
-		return false
+		for range bodies {
+			refused = append(refused, "session closed")
+		}
+		return false, refused
 	}
 	for _, body := range bodies {
 		reason, did := r.applyLocked(body, now)
 		changed = changed || did
 		if reason != "" {
-			r.log.Debug("terminal: program resume report not accepted",
-				"session", LogID(r.session), "reason", reason)
+			refused = append(refused, reason)
 		}
 	}
 	if changed {
 		r.changedLocked()
 	}
-	return changed
+	return changed, refused
+}
+
+// logRefused logs the reasons apply returned. It holds no lock.
+func (r *resumeRecords) logRefused(refused []string) {
+	for _, reason := range refused {
+		r.log.Debug("terminal: program resume report not accepted",
+			"session", LogID(r.session), "reason", reason)
+	}
 }
 
 // applyLocked applies one report and returns why it was not accepted, or "",
@@ -441,7 +510,7 @@ func (r *resumeRecords) chosen(now time.Time) (ProgramResume, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.durable {
-		if r.pub == nil || r.pub.expiredAt(now) {
+		if r.pub == nil || r.pub.expiredAt(now) || r.removedGen != 0 && r.saved() >= r.removedGen {
 			return ProgramResume{}, false
 		}
 		return r.pub.clone(), true

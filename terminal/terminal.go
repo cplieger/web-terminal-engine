@@ -10,8 +10,8 @@
 // docs/wire-protocol.md has the full format.
 //
 // A manager's process credential is fixed for its life: the engine reads the
-// effective user id when it parses, restores or captures a session set, and
-// does not follow a change made while sessions run.
+// real and effective user ids when it parses, restores or captures a session
+// set, and does not follow a change made while sessions run.
 package terminal
 
 import (
@@ -186,20 +186,21 @@ const MinPagingCapacity = paginationMinRing
 
 // ClampScrollbackCapacity turns an operator-supplied retained-history depth into
 // the one to configure, plus a human-readable reason when it changed it; the
-// reason is empty otherwise. A negative depth becomes 0, which disables
+// reason is empty otherwise. The reason names ScrollbackEnvVar and never n, so
+// a consumer may log it as given. A negative depth becomes 0, which disables
 // scrollback. A depth between 1 and MinPagingCapacity is clamped up: too shallow
 // to declare paging, it would make the browser hold its whole legacy buffer, so
 // less server history would cost more client memory. There is no upper bound;
 // the ring allocates only what it fills.
 func ClampScrollbackCapacity(n int) (capacity int, reason string) {
 	if n < 0 {
-		return 0, fmt.Sprintf("%s=%d is negative; treating it as 0 (scrollback disabled)", ScrollbackEnvVar, n)
+		return 0, ScrollbackEnvVar + " is negative; treating it as 0 (scrollback disabled)"
 	}
 	if n > 0 && n < MinPagingCapacity {
 		return MinPagingCapacity, fmt.Sprintf(
-			"%s=%d is below the %d lines needed to offer demand-paged history, which would make the browser "+
+			"%s is below the %d lines needed to offer demand-paged history, which would make the browser "+
 				"hold its whole legacy buffer instead of paging: using %d",
-			ScrollbackEnvVar, n, MinPagingCapacity, MinPagingCapacity,
+			ScrollbackEnvVar, MinPagingCapacity, MinPagingCapacity,
 		)
 	}
 	return n, ""
@@ -525,8 +526,11 @@ type Handler struct {
 	// redrawSettleUntil means the hold is inactive.
 	redrawSettleUntil time.Time
 	redrawLastData    time.Time
-	pendingClipboard  []byte
-	command           []string
+	// closedAt is when the first Close began, stamped before its probe so a
+	// reap the probe found running cannot precede it. Guarded by h.mu.
+	closedAt         time.Time
+	pendingClipboard []byte
+	command          []string
 	// exitErr retains what cmd.Wait() reported when the process monitor reaped
 	// the child: nil for a clean exit, an *exec.ExitError for a non-zero or
 	// signalled one. Guarded by h.mu and written exactly once, BEFORE
@@ -682,15 +686,20 @@ func (h *Handler) Close() {
 	defer h.mu.Unlock()
 	// Stored before cancel() so the store is ordered ahead of the kill it
 	// triggers, and therefore ahead of the cmd.Wait() return the monitor
-	// classifies.
-	h.shutdownRequested.Store(true)
-	if h.started.Load() && h.exit.Load() == nil && h.headAtClose == headRunning {
+	// classifies. Only the first Close probes: a later one would find the
+	// kill the first dealt and take it for an exit before the close.
+	now := time.Now()
+	first := !h.shutdownRequested.Swap(true)
+	if first {
+		h.closedAt = now
+	}
+	if first && h.started.Load() && h.exit.Load() == nil {
 		h.headAtClose = h.head.state()
 		if h.headAtClose == headGone {
 			h.resume.endUnseen()
 		}
 	}
-	h.resume.freeze(time.Now())
+	h.resume.freeze(now)
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
@@ -731,24 +740,28 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 
 // wait blocks until every goroutine ensureStarted launched has returned, or ctx
 // expires. Returns nil for a handler that never started one.
-//
-// Unexported because the only caller that needs the halves apart is
-// SessionManager, which must signal all of its sessions before waiting on any of
-// them so their teardown windows overlap instead of summing. A consumer holding
-// one handler wants Shutdown.
 func (h *Handler) wait(ctx context.Context) error {
-	h.mu.Lock()
-	done := h.done
-	h.mu.Unlock()
+	done := h.teardownDone()
 	if done == nil {
 		return nil
 	}
 	return waitClosed(ctx, done)
 }
 
-// waitRead blocks until readLoop has returned, or ctx expires, which it
-// returns: after Close, every report of a read begun before it has then
-// applied. Returns nil at once for a handler that never started.
+// teardownDone returns the channel that closes once every goroutine the
+// handler started has returned, nil when none started; final after Close.
+// SessionManager closes every session before waiting on any, so their
+// teardown windows overlap instead of summing.
+func (h *Handler) teardownDone() chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.done
+}
+
+// waitRead blocks, after Close, until every report of a read begun before it
+// has applied, or ctx expires, which it returns. It does not wait for what
+// the reader does after applying, such as logging. Returns nil at once for a
+// handler that never started.
 func (h *Handler) waitRead(ctx context.Context) error {
 	h.mu.Lock()
 	done := h.readDone
@@ -756,7 +769,21 @@ func (h *Handler) waitRead(ctx context.Context) error {
 	if done == nil {
 		return nil
 	}
-	return waitClosed(ctx, done)
+	settled := h.resume.settledChan()
+	select {
+	case <-done:
+		return nil
+	case <-settled:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+	case <-settled:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // waitClosed blocks until done closes or ctx expires, preferring done when both
@@ -854,15 +881,17 @@ func (h *Handler) latchExit(werr error, reapedAt time.Time) {
 	close(h.exitLatched)
 	h.head.close()
 	h.head = nil
-	if closed && h.headAtClose == headUnknown && !killedByClose(werr) {
+	// A reap stamped before the first Close was no kill of Close's, whatever
+	// signal ended it.
+	if closed && h.headAtClose == headUnknown && (reapedAt.Before(h.closedAt) || !killedByClose(werr)) {
 		h.resume.endUnseen()
 	}
 	h.resume.headExited(reapedAt)
 }
 
 // killedByClose reports whether werr is the death Close deals, SIGKILL or
-// the PTY's SIGHUP: a process Close found unprobed and then killed was
-// running at the close. Any other end may have preceded it.
+// the PTY's SIGHUP: a process Close found unprobed and then killed, reaped
+// after the close, was running at it. Any other end may have preceded it.
 func killedByClose(werr error) bool {
 	ee, ok := errors.AsType[*exec.ExitError](werr)
 	if !ok {
@@ -1560,8 +1589,9 @@ func (h *Handler) handlePTYRead(data []byte, open bool) {
 	h.queueReplyLocked(resp)
 	// A 1004 enable edge re-reports the session's current focus state.
 	reply := len(resp) > 0 || h.screen.FocusEnableSeq != h.focusEnableSeen
-	h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
+	_, refused := h.resume.apply(h.screen.TakeProgramResumeReports(), time.Now(), open)
 	h.mu.Unlock()
+	h.resume.logRefused(refused)
 	// PTY output is the primary dirty source: wake the flush scheduler.
 	h.markDirty()
 	if reply {

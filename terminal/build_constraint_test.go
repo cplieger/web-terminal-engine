@@ -14,19 +14,22 @@ import (
 var windowsContexts = []string{"386", "amd64", "arm64"}
 
 // buildsOnWindows reports the Windows architectures the go command would
-// compile dir/name for.
+// compile dir/name for, with cgo enabled or disabled.
 func buildsOnWindows(t *testing.T, dir, name string) []string {
 	t.Helper()
 	var archs []string
 	for _, arch := range windowsContexts {
-		ctx := build.Default
-		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "windows", arch, true
-		ok, err := ctx.MatchFile(dir, name)
-		if err != nil {
-			t.Fatalf("MatchFile(%s): %v", name, err)
-		}
-		if ok {
-			archs = append(archs, arch)
+		for _, cgo := range []bool{true, false} {
+			ctx := build.Default
+			ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "windows", arch, cgo
+			ok, err := ctx.MatchFile(dir, name)
+			if err != nil {
+				t.Fatalf("MatchFile(%s): %v", name, err)
+			}
+			if ok {
+				archs = append(archs, arch)
+				break
+			}
 		}
 	}
 	return archs
@@ -56,6 +59,7 @@ func TestBuildsOnWindows_matchesTheGoCommand(t *testing.T) {
 		{"unix", "x_test.go", "//go:build unix\n", 0},
 		{"linux and amd64", "x_test.go", "//go:build linux && amd64\n", 0},
 		{"windows and amd64", "x_test.go", "//go:build windows && amd64\n", 1},
+		{"windows without cgo", "x_test.go", "//go:build windows && !cgo\n", 3},
 		{"not linux", "x_test.go", "//go:build !linux\n", 3},
 		{"no constraint", "x_test.go", "", 3},
 		{"windows file name", "x_windows_test.go", "", 3},

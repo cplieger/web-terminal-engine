@@ -221,18 +221,19 @@ func TestSessionSetSave_timedOutLastSaveReleasesItsCapture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h := handlerOf(t, m, info.ID)
-		h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), resumeArgv("b")+":"+resumeCwd("/srv")))
-		l.awaitHeld(t, "stuck on the second session", holdsTab("alias-held"))
-		p := weak.Make(h.resume)
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		err = m.Shutdown(ctx)
-		cancel()
-		if !errors.Is(err, ErrSaveUnfinished) {
-			t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
-		}
-		done := h.teardownDone()
-		h = nil
+		// The handler stays inside this closure, so nothing in the test keeps
+		// its resume state reachable once the closure returns.
+		p, done := func() (weak.Pointer[resumeRecords], chan struct{}) {
+			h := handlerOf(t, m, info.ID)
+			h.handlePTYData(resumeReport(h.resume.token, headPID(h), time.Now().Unix(), resumeArgv("b")+":"+resumeCwd("/srv")))
+			l.awaitHeld(t, "stuck on the second session", holdsTab("alias-held"))
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			if err := m.Shutdown(ctx); !errors.Is(err, ErrSaveUnfinished) {
+				t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
+			}
+			return weak.Make(h.resume), h.teardownDone()
+		}()
 		release()
 		for _, ch := range []chan struct{}{m.saver.done, done} {
 			select {

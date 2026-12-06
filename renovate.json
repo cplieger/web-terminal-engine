@@ -1,1 +1,10 @@
-{ "extends": ["github>cplieger/.github:two-branch"] }
+{
+  "extends": ["github>cplieger/.github:two-branch"],
+  "packageRules": [
+    {
+      "description": "envx/v2 v2.0.0 and httpserver/v2 v2.0.0 were cut without their dev lines' fixes; hold them until v2.1.0, then delete this rule.",
+      "matchPackageNames": ["github.com/cplieger/go/envx/v2", "github.com/cplieger/go/httpserver/v2"],
+      "allowedVersions": "!/^v?2\\.0\\.0$/"
+    }
+  ]
+}

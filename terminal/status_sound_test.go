@@ -452,6 +452,30 @@ func TestStatusSound_backpressure(t *testing.T) {
 			t.Errorf("take = %d events (open %v), want the %d ordinary ones and no sound", len(evs), open, subscriberBuffer)
 		}
 	})
+	t.Run("a full queue sheds its oldest sound first", func(t *testing.T) {
+		m, _ := soundServer(t)
+		q, _ := m.subscribe()
+		ev := statusEvent{ID: "s", Status: StatusIdle}
+		old := statusEvent{ID: "s", Status: StatusIdle, Sound: chimeNotes, SoundSeq: 1, soundOnly: true}
+		m.broadcast(&old)
+		for range subscriberBuffer - 2 {
+			m.broadcast(&ev)
+		}
+		recent := old
+		recent.SoundSeq = 2
+		m.broadcast(&recent)
+		m.broadcast(&ev)
+		evs, _ := q.take()
+		var kept []uint64
+		for _, e := range evs {
+			if e.soundOnly {
+				kept = append(kept, e.SoundSeq)
+			}
+		}
+		if len(evs) != subscriberBuffer || !slices.Equal(kept, []uint64{2}) {
+			t.Errorf("take = %d events keeping sounds %v, want %d keeping only soundSeq 2", len(evs), kept, subscriberBuffer)
+		}
+	})
 }
 
 func TestStatusSound_streamDeliversTheSound(t *testing.T) {

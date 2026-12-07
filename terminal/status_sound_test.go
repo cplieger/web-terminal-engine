@@ -53,7 +53,7 @@ func newGatedFlushWriter(t *testing.T) *gatedFlushWriter {
 
 func (w *gatedFlushWriter) Header() http.Header         { return w.header }
 func (w *gatedFlushWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
-func (w *gatedFlushWriter) WriteHeader(int)             {}
+func (*gatedFlushWriter) WriteHeader(int)               {}
 func (w *gatedFlushWriter) Flush() {
 	if w.free.Load() {
 		return
@@ -114,13 +114,12 @@ func soundServer(t *testing.T) (*SessionManager, *httptest.Server) {
 	return m, srv
 }
 
-// sweepAndBroadcast runs one sweep and fans its events out, returning them.
-func sweepAndBroadcast(m *SessionManager) []statusEvent {
+// sweepAndBroadcast runs one sweep and fans its events out.
+func sweepAndBroadcast(m *SessionManager) {
 	evs := m.diffStatuses()
 	for i := range evs {
 		m.broadcast(&evs[i])
 	}
-	return evs
 }
 
 func soundEventFor(evs []statusEvent, id SessionID) (statusEvent, bool) {

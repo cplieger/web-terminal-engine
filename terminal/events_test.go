@@ -628,10 +628,16 @@ func TestDiffStatusesEmitsClientTitleChange(t *testing.T) {
 	}
 }
 
+// pending is how many events q holds.
+func (q *subQueue) pending() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.events)
+}
+
 // TestBroadcastDropsSlowSubscriber pins the non-blocking fan-out: a subscriber
-// whose bounded buffer overflows is dropped (removed from m.subs and its channel
-// closed) instead of blocking the sweep. Without the select-default drop in
-// broadcast, the overflowing send would block this goroutine forever.
+// whose bounded buffer overflows with ordinary events is dropped (removed from
+// m.subs and its queue closed) instead of blocking the sweep.
 func TestBroadcastDropsSlowSubscriber(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })
@@ -654,7 +660,7 @@ func TestBroadcastDropsSlowSubscriber(t *testing.T) {
 		t.Fatal("subscriber dropped before overflow; want still present after exactly subscriberBuffer sends")
 	}
 
-	// One more send overflows: the select default branch drops and closes it.
+	// One more send overflows: broadcast drops and closes it.
 	m.broadcast(&ev)
 	m.subsMu.Lock()
 	_, present = m.subs[ch]
@@ -663,13 +669,11 @@ func TestBroadcastDropsSlowSubscriber(t *testing.T) {
 		t.Fatal("subscriber not dropped after buffer overflow; want removed from m.subs")
 	}
 
-	// The dropped channel is closed: drain the buffered events, then a receive
-	// reports closed (the signal the handler goroutine uses to unsubscribe).
-	for range subscriberBuffer {
-		<-ch
-	}
-	if _, ok := <-ch; ok {
-		t.Fatal("channel not closed after drop; want closed once buffered events drained")
+	// The dropped queue is closed and still holds the buffered events, which
+	// the handler goroutine writes before it unsubscribes.
+	evs, open := ch.take()
+	if len(evs) != subscriberBuffer || open {
+		t.Fatalf("take after drop = %d events, open %v; want %d events, closed", len(evs), open, subscriberBuffer)
 	}
 }
 

@@ -12,6 +12,7 @@ web-terminal-engine is built for Go servers that host terminals people come back
 
 - A reconnect resends only the lines the browser missed.
 - One server runs many sessions, with a REST API, a status stream and a shared tab order and pane layout.
+- The status stream carries a program's DECPS (Play Sound) notes, so a page can play a tone from a tab that is not on screen.
 - On Linux, a closed session's processes are stopped, even ones that called `setsid()`.
 - The DOM renderer holds your place in scrollback, and a helper turns toolbar buttons into keys.
 - You can upgrade the Go and TypeScript halves separately.
@@ -83,7 +84,7 @@ The engine routes screen frames to the renderer for you, and `engine.dispose()` 
 
 ## API
 
-- `vt` is the VT100/VT500 screen buffer: `New`, `Write`, `Resize`, row rendering to the wire format, and one-shot reads of replies, clipboard writes and refusals, the bell and palette changes. An OSC 52 copy holds up to 1 MiB of base64 (`MaxOSC52Len`, about 768 KiB of text); every other OSC holds up to 4 KiB.
+- `vt` is the VT100/VT500 screen buffer: `New`, `Write`, `Resize`, row rendering to the wire format, and one-shot reads of replies, clipboard writes and refusals, the bell, queued DECPS notes and palette changes. An OSC 52 copy holds up to 1 MiB of base64 (`MaxOSC52Len`, about 768 KiB of text); every other OSC holds up to 4 KiB.
 - `osc52copy` stands in for `xclip`, `xsel`, `wl-copy` and `wl-paste` inside a session. A binary that calls `osc52copy.Main` under each name in `osc52copy.Names()` turns a text copy from stdin into one OSC 52 write. With a nil `Streams.TTY`, `Main` opens the controlling terminal only for an accepted copy and ignores SIGWINCH from then on, so neither a full terminal nor a resize lets other output inside the sequence. A paste, another selection, an option that changes what is copied or a copy over the OSC 52 limit fails with a message on stderr.
 - `terminal` serves sessions: `NewHandler` and its options, `NewSessionManager`, `MountSessionRoutes`, `NewOriginPolicy`, `LogID`, and the wire compatibility constants with `WirePairIncompatibility`.
 - The TypeScript package exports `createTerminalEngine` and the five factories it composes, the `keyboard` and `toolbar` namespaces, `decodeWireBinary`, `connectStatusStream`, `LineStore` and the wire types.
@@ -117,6 +118,7 @@ The engine reads these sequences and does nothing with them:
 - National character sets other than UK.
 - Rare SGR attributes such as fonts 10 to 20.
 - X11 Xcms color specifications.
+- Bell volumes, kitty's OSC 99 notification sounds and mintty's OSC 440 sound files.
 - Combining zero-width-joiner emoji into one cell.
 
 [Unsupported VT features](docs/non-goals.md) gives the reasons and lists the device queries the engine answers.

@@ -232,14 +232,16 @@ var csiIntermediate = map[[2]byte]csiHandler{
 	// row count, so the requested value is tracked only (for the DECRQSS "*|"
 	// report), not applied as a resize.
 	{'*', '|'}: func(s *Screen) { s.linesPerScreen = s.paramVal(0, 0) },
+	// DECPS — play sound. DECPS has no private-marker form and one
+	// intermediate byte.
+	{',', '~'}: func(s *Screen) {
+		if s.privateMarker == 0 && s.numInterm == 1 {
+			s.playSound()
+		}
+	},
 }
 
 func (s *Screen) dispatchCSI(final byte) {
-	// Any cursor-affecting CSI clears pending wrap.
-	if csiClearsWrap[final] {
-		s.pendingWrap = false
-	}
-
 	// Intermediate-byte sequences dispatch separately. An unrecognized
 	// intermediate returns false and falls through to the main final-byte
 	// dispatch below, preserving the pre-table behavior.
@@ -247,6 +249,10 @@ func (s *Screen) dispatchCSI(final byte) {
 		return
 	}
 
+	// Any cursor-affecting CSI clears pending wrap.
+	if csiClearsWrap[final] {
+		s.pendingWrap = false
+	}
 	if h := csiMain[final]; h != nil {
 		h(s)
 		return
@@ -262,10 +268,14 @@ func (s *Screen) dispatchCSI(final byte) {
 // falls through to the main final-byte dispatch. A known prefix with an
 // unknown final is consumed (logged per prefix, except '!' which was
 // historically silent), never falling through — matching the pre-table
-// per-prefix default arms. Called only when s.numInterm > 0.
+// per-prefix default arms — and, being ignored, leaves pending wrap set.
+// Called only when s.numInterm > 0.
 func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 	intermediate := s.pIntermed[0]
 	if h, ok := csiIntermediate[[2]byte{intermediate, final}]; ok {
+		if csiClearsWrap[final] {
+			s.pendingWrap = false
+		}
 		h(s)
 		return true
 	}
@@ -286,6 +296,9 @@ func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 		return true
 	case '*':
 		slog.Info("vt: unhandled CSI *", "cmd", string(final))
+		return true
+	case ',':
+		slog.Info("vt: unhandled CSI ,", "cmd", string(final))
 		return true
 	}
 	return false

@@ -10,7 +10,8 @@ import (
 // FuzzParser feeds arbitrary byte sequences through the full VT parser. The
 // invariant: the parser never panics or accesses out of bounds, the cursor
 // always stays within [0,Width) x [0,Height), and the wide pairs on both
-// screens stay intact wherever writeFuzzed checks them.
+// screens stay intact wherever writeFuzzed checks them, and the DECPS queue
+// holds at most 16 notes, each in range.
 func FuzzParser(f *testing.F) {
 	seeds := [][]byte{
 		// Plain text and basic sequences.
@@ -54,6 +55,11 @@ func FuzzParser(f *testing.F) {
 		{0xE6, 0x18, 0xBC, 0xA2}, // CAN interrupting a wide-char UTF-8 sequence
 		// Many params, mixing colons and semicolons.
 		[]byte("\x1b[1:2:3;4:5:6;7:8:9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24;25;26;27;28;29;30;31;32;33;34;35m"),
+		// DECPS play sound: notes, clamps, rests, a full queue, a stray ',' prefix.
+		[]byte("\x1b[3;5;13,~\x1b[3;5;17,~\x1b[3;13;20,~"),
+		[]byte("\x1b[9;300;30;0,~\x1b[,~\x1b[3;5,~"),
+		[]byte("\x1b[7;255;1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24;25;26;27;28;29;30,~"),
+		[]byte("\x1b[3:2;5;13,~\x1b[3,A"),
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -114,6 +120,15 @@ func FuzzParser(f *testing.F) {
 		// One clipboard outcome per take: a delivered copy or a refusal.
 		if refused, clip := s.TakeClipboardRefused(), s.TakeClipboard(); refused && clip != nil {
 			t.Fatalf("both a %d-byte copy and a refusal are pending, want one", len(clip))
+		}
+		notes := s.TakeSound()
+		if len(notes) > maxQueuedNotes {
+			t.Fatalf("TakeSound() = %d notes, want <= %d", len(notes), maxQueuedNotes)
+		}
+		for i, n := range notes {
+			if n.Volume > 7 || n.Note > 25 {
+				t.Fatalf("note %d = %+v, want volume <= 7 and note <= 25", i, n)
+			}
 		}
 	})
 }

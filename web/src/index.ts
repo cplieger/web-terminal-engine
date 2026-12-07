@@ -59,6 +59,7 @@ export type {
   KnownStatus,
   SessionInfo,
   SessionStatus,
+  SessionSoundNote,
   StatusStream,
   StatusStreamCallbacks,
   EventSourceFactory,

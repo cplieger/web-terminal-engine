@@ -5,8 +5,7 @@ package terminal
 // Status-layer tests for OSC 9. Two structural claims drive them:
 //   - Form A (OSC 9;4) reports a STATE that persists until the program changes
 //     it; no timeout or output may clear it. States 1 and 3 are working, 2 an
-//     error and 4 a warning, read with iTerm2's semantics because the engine
-//     advertises TERM_PROGRAM=iTerm.app.
+//     error and 4 paused, which the engine reports as StatusWarning.
 //   - Form B (OSC 9;<message>) is a one-shot EVENT. A consumer with no
 //     classifier must still RECEIVE it: "no classifier" means "I map
 //     notifications myself", not "discard them".
@@ -180,12 +179,12 @@ func TestComputeStatusNewProgressStateSupersedesStaleLatch(t *testing.T) {
 	}
 }
 
-// TestComputeStatusPausedStateDoesNotStealLatch pins OSC 9;4 state 4 (iTerm2's
-// warning, Windows' paused) as no rival to a latched notification status: it
-// starts no work and reports no failure, so at any value and over any number of
-// sweeps it keeps a needs-input or done latch, while a later 1, 3 or 2 clears
-// it. The cases run several sweeps because the fresh-latch rule already covers
-// the first.
+// TestComputeStatusPausedStateDoesNotStealLatch pins OSC 9;4 state 4 (paused in
+// ConEmu and iTerm2, Windows Terminal's warning) as no rival to a latched
+// notification status: it starts no work and reports no failure, so at any value
+// and over any number of sweeps it keeps a needs-input or done latch, while a
+// later 1, 3 or 2 clears it. The cases run several sweeps because the
+// fresh-latch rule already covers the first.
 func TestComputeStatusPausedStateDoesNotStealLatch(t *testing.T) {
 	cases := []struct {
 		name     string

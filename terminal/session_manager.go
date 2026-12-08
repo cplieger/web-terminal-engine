@@ -122,8 +122,8 @@ const (
 	// omitted). It PERSISTS until the program changes it — it is a state, not
 	// an event, so no timeout and no output activity clears it.
 	StatusFailed = "failed"
-	// StatusWarning is OSC 9;4 state 4, iTerm2's warning (ConEmu reads it as
-	// paused), followed because the engine advertises TERM_PROGRAM=iTerm.app.
+	// StatusWarning is OSC 9;4 state 4: paused in ConEmu and iTerm2, the
+	// yellow warning bar in Windows Terminal.
 	// Persists like StatusFailed; after an OSC 7501 report, only RIS re-enables it.
 	StatusWarning = "warning"
 )

@@ -619,7 +619,7 @@ func progressStatus(progress int) (string, bool) {
 		return StatusWorking, true
 	case 2: // error state (with a percentage, or indeterminate without one)
 		return StatusFailed, true
-	case 4: // iTerm2's warning at pr percent (ConEmu calls the same state paused)
+	case 4: // paused (ConEmu, iTerm2), Windows Terminal's warning
 		return StatusWarning, true
 	}
 	return "", false
@@ -628,8 +628,8 @@ func progressStatus(progress int) (string, bool) {
 // progressSupersedesLatch reports whether an OSC 9;4 state contradicts a latched
 // notification status and so may clear it. Asked only of states progressStatus
 // accepts. States 1 and 3 say work is under way; 2 reports a failure, which must
-// not stay masked by a stale "done". State 4 (iTerm2's warning, Windows'
-// TBPF_PAUSED: "No error condition exists") starts no work and reports no
+// not stay masked by a stale "done". State 4 (paused; Windows' TBPF_PAUSED:
+// "No error condition exists") starts no work and reports no
 // failure, so it does not clear a latch; it persists, so as a rival it would take
 // the tab one sweep (250ms) after the notification. A latch state 4 cannot clear
 // ends when the program resumes (1 or 3), fails (2) or dies.

@@ -2,8 +2,9 @@ package vt
 
 // OSC 9 conformance tests, written against ConEmu's OSC table and iTerm2's
 // notification and progress docs: OSC 9;4;st[;pr] is a progress state and
-// OSC 9;<message> a notification event. State 4 follows iTerm2 (warning), as
-// StatusWarning does. Every case runs with both ST and BEL terminators.
+// OSC 9;<message> a notification event. State 4 is paused (ConEmu, iTerm2),
+// which Windows Terminal draws as a warning. Every case runs with both ST and
+// BEL terminators.
 
 import (
 	"strings"
@@ -39,7 +40,7 @@ func wantProgress(t *testing.T, s *Screen, state, value int) {
 
 // TestOSC9ProgressStateTable walks the progress states row by row: state 0
 // clears, 1 sets a determinate value, 2 is an error (with or without a
-// percentage), 3 is indeterminate, and 4 is a warning at a percentage. The
+// percentage), 3 is indeterminate, and 4 is paused at a percentage. The
 // percentage is RETAINED for the three states that carry one (1, 2, 4) and is
 // absent (-1) for the two that carry none (0, 3).
 func TestOSC9ProgressStateTable(t *testing.T) {
@@ -60,8 +61,8 @@ func TestOSC9ProgressStateTable(t *testing.T) {
 		{name: "2 indeterminate error", payload: "4;2", state: 2, value: -1},
 		// row st=3: indeterminate (animates); pr n/a.
 		{name: "3 indeterminate", payload: "4;3", state: 3, value: -1},
-		// row st=4: WARNING state with pr percent (iTerm2); pr REQUIRED.
-		{name: "4 warning with percentage", payload: "4;4;25", state: 4, value: 25},
+		// row st=4: paused with pr percent.
+		{name: "4 paused with percentage", payload: "4;4;25", state: 4, value: 25},
 		// OUR CONTRACT (0 and 3 carry no pr, so a percentage sent with one of
 		// them is not retained; the specs do not say what to do with it).
 		{name: "3 does not retain a stray percentage", payload: "4;3;50", state: 3, value: -1},
@@ -106,7 +107,52 @@ func TestOSC9ProgressAbbreviatedFormClears(t *testing.T) {
 	}
 }
 
-// TestOSC9ProgressITerm2WorkedExamples runs iTerm2's six documented examples,
+// TestOSC9ProgressPauseKeepsPercentage pins OSC 9;4 states without pr after a
+// prior report: a pause keeps the stored percentage (iTerm2) and reports none
+// when nothing is stored, while a bare error drops it.
+func TestOSC9ProgressPauseKeepsPercentage(t *testing.T) {
+	cases := []struct {
+		name, seed, payload string
+		state, value        int
+	}{
+		{name: "pause keeps a determinate percentage", seed: "4;1;42", payload: "4;4", state: 4, value: 42},
+		{name: "pause keeps an error percentage", seed: "4;2;75", payload: "4;4", state: 4, value: 75},
+		{name: "pause keeps a paused percentage", seed: "4;4;37", payload: "4;4", state: 4, value: 37},
+		{name: "pause of indeterminate carries none", seed: "4;3", payload: "4;4", state: 4, value: -1},
+		{name: "pause after a clear carries none", seed: "4;0", payload: "4;4", state: 4, value: -1},
+		{name: "pause with no prior report carries none", payload: "4;4", state: 4, value: -1},
+		{name: "bare error drops the percentage", seed: "4;1;42", payload: "4;2", state: 2, value: -1},
+	}
+	for _, tc := range cases {
+		for _, term := range oscTerminators {
+			t.Run(tc.name+"/"+term.name, func(t *testing.T) {
+				s := New(24, 80)
+				if tc.seed != "" {
+					s.Write(osc9(tc.seed, term.seq))
+				}
+				s.Write(osc9(tc.payload, term.seq))
+				wantProgress(t, s, tc.state, tc.value)
+			})
+		}
+	}
+}
+
+// TestOSC9ProgressRISStopsTheBar pins that a hard reset stops an OSC 9;4 bar, so
+// a later pause without pr has no pre-reset percentage to keep.
+func TestOSC9ProgressRISStopsTheBar(t *testing.T) {
+	for _, term := range oscTerminators {
+		t.Run(term.name, func(t *testing.T) {
+			s := New(24, 80)
+			s.Write(osc9("4;1;60", term.seq))
+			s.Write([]byte("\x1bc"))
+			wantProgress(t, s, -1, -1)
+			s.Write(osc9("4;4", term.seq))
+			wantProgress(t, s, 4, -1)
+		})
+	}
+}
+
+// TestOSC9ProgressITerm2WorkedExamples runs iTerm2's documented examples,
 // verbatim with BEL as the source writes them, and again with ST since both
 // terminators are defined.
 func TestOSC9ProgressITerm2WorkedExamples(t *testing.T) {
@@ -120,7 +166,7 @@ func TestOSC9ProgressITerm2WorkedExamples(t *testing.T) {
 		{name: "indeterminate", payload: "4;3", state: 3, value: -1},
 		{name: "error at 75", payload: "4;2;75", state: 2, value: 75},
 		{name: "indeterminate error", payload: "4;2", state: 2, value: -1},
-		{name: "warning at 25", payload: "4;4;25", state: 4, value: 25},
+		{name: "paused at 25", payload: "4;4;25", state: 4, value: 25},
 		{name: "clear", payload: "4;0", state: 0, value: -1},
 	}
 	for _, tc := range cases {
@@ -183,10 +229,9 @@ func TestOSC9ProgressMalformedLeavesStateUntouched(t *testing.T) {
 		{name: "non-numeric pr", seed: "4;1;42", payload: "4;2;abc", state: 1, value: 42},
 		{name: "pr with trailing junk", seed: "4;2;42", payload: "4;1;50percent", state: 2, value: 42},
 		{name: "empty pr field", seed: "4;2;42", payload: "4;1;", state: 2, value: 42},
-		// pr MISSING on a state that requires it (1 and 4): malformed, ignored
-		// (spec silent; do NOT invent a value).
+		// pr MISSING on state 1, which requires it: malformed, ignored (spec
+		// silent; do NOT invent a value).
 		{name: "state 1 without required pr", seed: "4;2;42", payload: "4;1", state: 2, value: 42},
-		{name: "state 4 without required pr", seed: "4;1;42", payload: "4;4", state: 1, value: 42},
 		// st out of range or non-numeric: ignore (spec silent).
 		{name: "st above the defined range", seed: "4;1;42", payload: "4;9", state: 1, value: 42},
 		{name: "st far out of range", seed: "4;1;42", payload: "4;40", state: 1, value: 42},

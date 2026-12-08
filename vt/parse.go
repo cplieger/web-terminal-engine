@@ -407,6 +407,9 @@ func (s *Screen) dispatchEsc(b byte) {
 		// xterm, so this lives in the RIS handler rather than softReset.
 		s.titleSetHex = false
 		s.titleQueryHex = false
+		// RIS stops an OSC 9;4 bar (iTerm2 stops it on reset), leaving the
+		// never-reported state of a fresh screen.
+		s.Progress, s.ProgressValue = progressAbsent, progressAbsent
 		s.program.apply(&programChange{event: programEventReset})
 	}
 }

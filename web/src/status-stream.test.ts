@@ -183,7 +183,7 @@ describe("connectStatusStream", () => {
   });
 
   // OSC 9 wire-floor cases. Two things are the client's problem. (1) Progress
-  // state 2 is an error and state 4 is a warning, so "failed" and "warning" are
+  // state 2 is an error and state 4 (paused) reports warning, so "failed" and "warning" are
   // statuses the server can send and the union has to admit; the percentage
   // rides along, with -1 meaning absent (which is NOT 0%). (2) A notification is
   // an EVENT, so it arrives as event data rather than as a status, and a consumer

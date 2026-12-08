@@ -234,12 +234,7 @@ func (s *Screen) setProgress(rest string, hasFields bool) {
 	if err != nil || st < progressStateClear || st > progressStatePaused {
 		return // unparseable or out-of-range state: ignore, leave Progress alone
 	}
-	value, ok := progressPercent(st, fields)
-	if st == progressStatePaused && len(fields) < 2 {
-		// iTerm2: a pause without pr keeps the current percentage, or pauses an
-		// indeterminate bar (whose stored value is already absent).
-		value, ok = s.ProgressValue, true
-	}
+	value, ok := progressPercent(st, fields, s.ProgressValue)
 	if !ok {
 		return // malformed pr for this state: ignore the whole sequence
 	}
@@ -248,17 +243,22 @@ func (s *Screen) setProgress(rest string, hasFields bool) {
 }
 
 // progressPercent resolves the percentage an OSC 9;4 payload reports for state
-// st, given the ';'-split fields after the subcommand (fields[0] is st). It
-// returns the value to store and whether the sequence is well-formed; !ok means
-// the caller must leave the previous state untouched.
-func progressPercent(st int, fields []string) (int, bool) {
+// st, given the ';'-split fields after the subcommand (fields[0] is st) and the
+// currently stored percentage. It returns the value to store and whether the
+// sequence is well-formed; !ok means the caller must leave the previous state
+// untouched.
+func progressPercent(st int, fields []string, current int) (int, bool) {
 	if st == progressStateClear || st == progressStateIndeterminate {
 		// pr is n/a for these states, so a stray one is not retained.
 		return progressAbsent, true
 	}
 	if len(fields) < 2 {
-		// pr omitted. Legal for the error state, whose indeterminate form carries
-		// no percentage; state 1 requires one (state 4's keep is setProgress's).
+		// pr omitted. A pause keeps the current percentage (iTerm2); with none
+		// stored it stays absent, where iTerm2 draws a 10% minimum. The error
+		// state's indeterminate form carries none; state 1 requires one.
+		if st == progressStatePaused {
+			return current, true
+		}
 		return progressAbsent, st == progressStateError
 	}
 	pr, err := strconv.Atoi(fields[1])

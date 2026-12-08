@@ -107,28 +107,48 @@ func TestOSC9ProgressAbbreviatedFormClears(t *testing.T) {
 	}
 }
 
-// TestOSC9ProgressPauseKeepsPercentage pins iTerm2's rule for state 4 without
-// pr: the bar keeps its current percentage, and pausing an indeterminate or
-// cleared bar carries none.
+// TestOSC9ProgressPauseKeepsPercentage pins OSC 9;4 states without pr after a
+// prior report: a pause keeps the stored percentage (iTerm2) and reports none
+// when nothing is stored, while a bare error drops it.
 func TestOSC9ProgressPauseKeepsPercentage(t *testing.T) {
 	cases := []struct {
-		name, seed string
-		value      int
+		name, seed, payload string
+		state, value        int
 	}{
-		{name: "determinate keeps its percentage", seed: "4;1;42", value: 42},
-		{name: "error keeps its percentage", seed: "4;2;75", value: 75},
-		{name: "indeterminate carries none", seed: "4;3", value: -1},
-		{name: "cleared carries none", seed: "4;0", value: -1},
+		{name: "pause keeps a determinate percentage", seed: "4;1;42", payload: "4;4", state: 4, value: 42},
+		{name: "pause keeps an error percentage", seed: "4;2;75", payload: "4;4", state: 4, value: 75},
+		{name: "pause keeps a paused percentage", seed: "4;4;37", payload: "4;4", state: 4, value: 37},
+		{name: "pause of indeterminate carries none", seed: "4;3", payload: "4;4", state: 4, value: -1},
+		{name: "pause after a clear carries none", seed: "4;0", payload: "4;4", state: 4, value: -1},
+		{name: "pause with no prior report carries none", payload: "4;4", state: 4, value: -1},
+		{name: "bare error drops the percentage", seed: "4;1;42", payload: "4;2", state: 2, value: -1},
 	}
 	for _, tc := range cases {
 		for _, term := range oscTerminators {
 			t.Run(tc.name+"/"+term.name, func(t *testing.T) {
 				s := New(24, 80)
-				s.Write(osc9(tc.seed, term.seq))
-				s.Write(osc9("4;4", term.seq))
-				wantProgress(t, s, 4, tc.value)
+				if tc.seed != "" {
+					s.Write(osc9(tc.seed, term.seq))
+				}
+				s.Write(osc9(tc.payload, term.seq))
+				wantProgress(t, s, tc.state, tc.value)
 			})
 		}
+	}
+}
+
+// TestOSC9ProgressRISStopsTheBar pins that a hard reset stops an OSC 9;4 bar, so
+// a later pause without pr has no pre-reset percentage to keep.
+func TestOSC9ProgressRISStopsTheBar(t *testing.T) {
+	for _, term := range oscTerminators {
+		t.Run(term.name, func(t *testing.T) {
+			s := New(24, 80)
+			s.Write(osc9("4;1;60", term.seq))
+			s.Write([]byte("\x1bc"))
+			wantProgress(t, s, -1, -1)
+			s.Write(osc9("4;4", term.seq))
+			wantProgress(t, s, 4, -1)
+		})
 	}
 }
 

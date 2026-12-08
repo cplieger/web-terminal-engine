@@ -1027,7 +1027,7 @@ type screenStatus struct {
 	notifSeq uint64           // rises per captured notification (a repeat is still new)
 	// programSeq rises per accepted OSC 7501 report, on notifSeq's counter.
 	programSeq uint64
-	progress   int // OSC 9;4 state: -1 none, 0 clear, 1 value, 2 error, 3 indeterminate, 4 warning
+	progress   int // OSC 9;4 state: -1 none, 0 clear, 1 value, 2 error, 3 indeterminate, 4 paused
 	// progressValue is the OSC 9;4 percentage: -1 absent/unknown, else 0-100.
 	progressValue int
 	soundSeq      uint64

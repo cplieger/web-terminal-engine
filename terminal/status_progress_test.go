@@ -179,12 +179,12 @@ func TestComputeStatusNewProgressStateSupersedesStaleLatch(t *testing.T) {
 	}
 }
 
-// TestComputeStatusPausedStateDoesNotStealLatch pins OSC 9;4 state 4 (iTerm2's
-// warning, Windows' paused) as no rival to a latched notification status: it
-// starts no work and reports no failure, so at any value and over any number of
-// sweeps it keeps a needs-input or done latch, while a later 1, 3 or 2 clears
-// it. The cases run several sweeps because the fresh-latch rule already covers
-// the first.
+// TestComputeStatusPausedStateDoesNotStealLatch pins OSC 9;4 state 4 (paused in
+// ConEmu and iTerm2, Windows Terminal's warning) as no rival to a latched
+// notification status: it starts no work and reports no failure, so at any value
+// and over any number of sweeps it keeps a needs-input or done latch, while a
+// later 1, 3 or 2 clears it. The cases run several sweeps because the
+// fresh-latch rule already covers the first.
 func TestComputeStatusPausedStateDoesNotStealLatch(t *testing.T) {
 	cases := []struct {
 		name     string

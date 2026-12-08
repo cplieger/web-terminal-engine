@@ -213,15 +213,15 @@ const (
 	progressStateClear         = 0  // stop / clear the progress bar; pr n/a
 	progressStateError         = 2  // error state; pr optional (omitted = indeterminate error)
 	progressStateIndeterminate = 3  // indeterminate, animates; pr n/a
-	progressStateWarning       = 4  // iTerm2: warning at pr percent (ConEmu calls it paused); pr required
+	progressStatePaused        = 4  // paused (ConEmu, iTerm2; Windows Terminal draws it as a warning); pr optional
 	progressPercentMax         = 100
 )
 
 // setProgress records a ConEmu/iTerm2 OSC 9;4 progress report from the payload
 // following "4" ("st", "st;pr", or nothing at all). hasFields tells the
-// abbreviated form (stops the bar) from a malformed "9;4;". State 4 follows
-// iTerm2. Neither spec defines malformed input: an unparseable field keeps the
-// previous state, pr is clamped to 0-100, and extra fields are ignored.
+// abbreviated form (stops the bar) from a malformed "9;4;". No spec defines
+// malformed input: an unparseable field keeps the previous state, pr is clamped
+// to 0-100, and extra fields are ignored.
 func (s *Screen) setProgress(rest string, hasFields bool) {
 	if !hasFields {
 		// Abbreviated form: no state field at all means stop the progress bar.
@@ -231,10 +231,15 @@ func (s *Screen) setProgress(rest string, hasFields bool) {
 	}
 	fields := strings.Split(rest, ";")
 	st, err := strconv.Atoi(fields[0])
-	if err != nil || st < progressStateClear || st > progressStateWarning {
+	if err != nil || st < progressStateClear || st > progressStatePaused {
 		return // unparseable or out-of-range state: ignore, leave Progress alone
 	}
 	value, ok := progressPercent(st, fields)
+	if st == progressStatePaused && len(fields) < 2 {
+		// iTerm2: a pause without pr keeps the current percentage, or pauses an
+		// indeterminate bar (whose stored value is already absent).
+		value, ok = s.ProgressValue, true
+	}
 	if !ok {
 		return // malformed pr for this state: ignore the whole sequence
 	}
@@ -252,9 +257,8 @@ func progressPercent(st int, fields []string) (int, bool) {
 		return progressAbsent, true
 	}
 	if len(fields) < 2 {
-		// pr omitted. Legal only for the error state, whose indeterminate form
-		// carries no percentage; states 1 and 4 require one, and inventing a
-		// value for them would report a percentage the program never sent.
+		// pr omitted. Legal for the error state, whose indeterminate form carries
+		// no percentage; state 1 requires one (state 4's keep is setProgress's).
 		return progressAbsent, st == progressStateError
 	}
 	pr, err := strconv.Atoi(fields[1])

@@ -5,8 +5,7 @@ package terminal
 // Status-layer tests for OSC 9. Two structural claims drive them:
 //   - Form A (OSC 9;4) reports a STATE that persists until the program changes
 //     it; no timeout or output may clear it. States 1 and 3 are working, 2 an
-//     error and 4 a warning, read with iTerm2's semantics because the engine
-//     advertises TERM_PROGRAM=iTerm.app.
+//     error and 4 paused, which the engine reports as StatusWarning.
 //   - Form B (OSC 9;<message>) is a one-shot EVENT. A consumer with no
 //     classifier must still RECEIVE it: "no classifier" means "I map
 //     notifications myself", not "discard them".

@@ -380,8 +380,10 @@ export interface ConnectionCallbacks {
   onPendingInput?(bytes: number, cancelable: boolean): void;
   /**
    * Fired instead of onClose for a definitive close, PROCESS_EXITED_CLOSE_CODE
-   * or SESSION_UNKNOWN_CLOSE_CODE, with the server's reason ("" when none; a
-   * 4001 has one only for a session that ended before its process started).
+   * or SESSION_UNKNOWN_CLOSE_CODE, with the server's close reason ("" when
+   * none). A 4001 has one only for a session that ended before its process
+   * started, and it is then a KnownEndReason code for the consumer to word;
+   * a 4004 has none.
    * When wired, no backoff reconnect follows and `reconnectNow()` is refused
    * until `connect()`, `setSession()` or `forgetSession()`; when absent, every
    * close keeps the transient treatment (onClose plus backoff reconnect).
@@ -1847,7 +1849,12 @@ export function createConnection(
           cb.onProcessExit
         ) {
           connState = { status: "ended" };
-          cb.onProcessExit({ code: ev.code, reason: ev.reason });
+          // Only a 4001's reason is a code; an older server closes 4004 with
+          // English, which never reaches the consumer.
+          cb.onProcessExit({
+            code: ev.code,
+            reason: ev.code === PROCESS_EXITED_CLOSE_CODE ? ev.reason : "",
+          });
           return;
         }
         connState = { status: "disconnected" };

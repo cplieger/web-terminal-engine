@@ -184,7 +184,7 @@ describe("wire v2 decoder", () => {
     expect(decodeWireBinary(buf)).toBeNull();
   });
 
-  it("decodes a clipboardRefused frame into a message the client can show", () => {
+  it("decodes a clipboardRefused frame into the fact alone, with no text", () => {
     const buf = new ArrayBuffer(1 + 8);
     const dv = new DataView(buf);
     dv.setUint8(0, 10); // type=clipboardRefused
@@ -193,7 +193,6 @@ describe("wire v2 decoder", () => {
     const msg = decodeWireBinary(buf) as ClipboardRefusedMessage;
     expect(msg).toEqual({
       type: "clipboardRefused",
-      message: "Copy too large to send to the browser",
       inputAck: 4,
     });
   });

@@ -72,8 +72,8 @@ type statusEvent struct {
 	// Alias is the session's public name (see SessionInfo.Alias). Omitted only
 	// on a Removed event.
 	Alias string `json:"alias,omitempty"`
-	// EndReason is the 4001 close reason of a StatusEnded session (see
-	// SessionInfo.EndReason).
+	// EndReason is the 4001 close reason of a StatusEnded session, an
+	// EndReason* code (see SessionInfo.EndReason).
 	EndReason string `json:"endReason,omitempty"`
 	// Activity is the session's SECONDARY activity state (see SessionActivity).
 	// Never omitempty: "" is not a legal state, so the empty string IS the absence

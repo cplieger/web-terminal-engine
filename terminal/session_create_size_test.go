@@ -416,7 +416,7 @@ func TestCreateREST_aFailedFallbackStartIsListedAsEnded(t *testing.T) {
 	for {
 		entry := listedWire(t, m.List(), id)
 		if entry != nil && entry["status"] == "ended" {
-			assertEndedEntry(t, "the List", entry, startFailedReason)
+			assertEndedEntry(t, "the List", entry, EndReasonStartFailed)
 			return
 		}
 		if time.Now().After(deadline) {
@@ -448,8 +448,8 @@ func TestCreateREST_inputPastTheQueueCapEndsTheSession(t *testing.T) {
 	writeNumberedLines(t, ws, queueCapLines)
 	assertUnspawnedAfter(t, h, ws)
 	writeBinary(t, ws, []byte("x"))
-	assertEndedWith(t, ws, inputOverflowReason)
-	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), inputOverflowReason)
+	assertEndedWith(t, ws, EndReasonInputOverflow)
+	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), EndReasonInputOverflow)
 	assertNeverSpawned(t, marker)
 }
 
@@ -577,13 +577,13 @@ func TestCreateREST_aSessionThatEndsBeforeItsStartStaysListedAsEnded(t *testing.
 		cmd    []string
 	}{
 		{
-			name: "start failure", cmd: missingCmd, reason: startFailedReason,
+			name: "start failure", cmd: missingCmd, reason: EndReasonStartFailed,
 			end: func(t *testing.T, ws *websocket.Conn) {
 				sendControl(t, ws, map[string]any{"type": "resize", "cols": 50, "rows": 20})
 			},
 		},
 		{
-			name: "input overflow", cmd: markerCmd(filepath.Join(t.TempDir(), "spawned")), reason: inputOverflowReason,
+			name: "input overflow", cmd: markerCmd(filepath.Join(t.TempDir(), "spawned")), reason: EndReasonInputOverflow,
 			end: func(t *testing.T, ws *websocket.Conn) {
 				writeNumberedLines(t, ws, queueCapLines)
 				writeBinary(t, ws, []byte("x"))
@@ -656,8 +656,8 @@ func TestCreateREST_anEndedSessionIsReapedWithTheRest(t *testing.T) {
 	id := restCreate(t, srv)
 	ws := dialSession(t, srv, id)
 	sendControl(t, ws, map[string]any{"type": "resize", "cols": 50, "rows": 20})
-	assertEndedWith(t, ws, startFailedReason)
-	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), startFailedReason)
+	assertEndedWith(t, ws, EndReasonStartFailed)
+	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), EndReasonStartFailed)
 	_ = ws.CloseNow()
 	awaitUnlisted(t, m, id)
 }
@@ -695,7 +695,7 @@ func TestHandler_aFailedStartEndsTheHandler(t *testing.T) {
 
 	ws := dialWS(t, wsURL)
 	sendControl(t, ws, map[string]any{"type": "resize", "cols": 50, "rows": 20})
-	assertEndedWith(t, ws, startFailedReason)
+	assertEndedWith(t, ws, EndReasonStartFailed)
 	select {
 	case err := <-exited:
 		if err == nil {
@@ -710,7 +710,7 @@ func TestHandler_aFailedStartEndsTheHandler(t *testing.T) {
 
 	again := dialWS(t, wsURL)
 	writeBinary(t, again, bytes.Repeat([]byte("a"), 60*1024))
-	assertEndedWith(t, again, startFailedReason)
+	assertEndedWith(t, again, EndReasonStartFailed)
 	h.mu.Lock()
 	queued := h.pendingInput.Len()
 	h.mu.Unlock()
@@ -747,10 +747,10 @@ func TestCreateREST_aStartDuringTheOverflowIsRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { inputOverflowHook = func() {} })
 	writeBinary(t, ws, []byte("x"))
-	assertEndedWith(t, ws, inputOverflowReason)
+	assertEndedWith(t, ws, EndReasonInputOverflow)
 	if err := <-startErr; !errors.Is(err, errHandlerClosed) {
 		t.Errorf("the start during the overflow returned %v, want errHandlerClosed", err)
 	}
-	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), inputOverflowReason)
+	assertEndedEntry(t, "the List", listedWire(t, m.List(), id), EndReasonInputOverflow)
 	assertNeverSpawned(t, marker)
 }

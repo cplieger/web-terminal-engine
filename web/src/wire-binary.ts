@@ -30,8 +30,6 @@ const MSG_GRID = 8;
 const MSG_CLIPBOARD_LONG = 9;
 const MSG_CLIPBOARD_REFUSED = 10;
 
-const CLIPBOARD_REFUSED_MESSAGE = "Copy too large to send to the browser";
-
 const MODE_FLAG_BRACKETED_PASTE = 1;
 const MODE_FLAG_APP_CURSOR_KEYS = 2;
 const MODE_FLAG_MOUSE_SGR = 4;
@@ -297,7 +295,6 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
   if (msgType === MSG_CLIPBOARD_REFUSED) {
     const msg: ClipboardRefusedMessage = {
       type: "clipboardRefused",
-      message: CLIPBOARD_REFUSED_MESSAGE,
       inputAck,
     };
     return msg;

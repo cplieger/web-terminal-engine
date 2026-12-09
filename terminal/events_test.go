@@ -56,7 +56,7 @@ func handlerOf(t *testing.T, m *SessionManager, id SessionID) *Handler {
 func TestComputeStatusEndedOutranksTheOpenExitChannel(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })
-	in := &statusRaw{endReason: "the process failed to start"}
+	in := &statusRaw{endReason: EndReasonStartFailed}
 	if st, _ := m.computeStatus(in, &statusTracker{}); st != StatusEnded {
 		t.Fatalf("status with the reason stored and the exit channel open = %q, want %q", st, StatusEnded)
 	}

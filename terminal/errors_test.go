@@ -13,15 +13,27 @@ import (
 	"github.com/cplieger/go/httpserver/v2/httpservertest"
 )
 
-// The package writes exactly codeSpecs plus three httpserver codes: the origin
-// refusal and the REST router's 404 and 405.
-func TestCodeSpecs_matchSource(t *testing.T) {
+// writtenCodeSpecs is every code the package writes: codeSpecs plus three
+// httpserver codes, the origin refusal and the REST router's 404 and 405.
+// TestCodeSpecs_matchSource holds it to the source and TestErrorCodesGolden
+// holds web/error-codes.json to it, so the two cannot drift apart.
+func writtenCodeSpecs(t *testing.T) map[httpserver.ErrorCode]httpserver.CodeSpec {
+	t.Helper()
 	written := CodeSpecs()
 	lib := httpserver.CodeSpecs()
 	for _, code := range []httpserver.ErrorCode{codeCrossOriginRefused, codeMethodNotAllowed, codeNotFound} {
-		written[code] = lib[code]
+		spec, ok := lib[code]
+		if !ok {
+			t.Fatalf("httpserver.CodeSpecs() has no %q", code)
+		}
+		written[code] = spec
 	}
-	httpservertest.CheckCodeSpecs(t, ".", written)
+	return written
+}
+
+// The package writes exactly writtenCodeSpecs.
+func TestCodeSpecs_matchSource(t *testing.T) {
+	httpservertest.CheckCodeSpecs(t, ".", writtenCodeSpecs(t))
 }
 
 // CodeSpecs hands out a copy, so a caller's edit never reaches the default

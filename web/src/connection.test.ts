@@ -1203,11 +1203,11 @@ describe("connection: a process-exited close (4001) is definitive, not transient
     expect(allMockWebSockets.length).toBe(1);
   });
 
-  it("passes the close code and the server's reason to onProcessExit, empty when it sent none", () => {
+  it("passes a 4001's reason to onProcessExit and drops a 4004's server text", () => {
     initWith({ withProcessExit: true });
     conn.setSession("procexit-R");
     allMockWebSockets[0]!.fireOpen();
-    allMockWebSockets[0]!.fireClose(4001, "the process failed to start");
+    allMockWebSockets[0]!.fireClose(4001, "start_failed");
     conn.connect();
     allMockWebSockets[1]!.fireOpen();
     allMockWebSockets[1]!.fireClose(4004, "unknown session");
@@ -1216,8 +1216,8 @@ describe("connection: a process-exited close (4001) is definitive, not transient
     allMockWebSockets[2]!.fireClose(4001);
 
     expect(onProcessExit.mock.calls).toEqual([
-      [{ code: 4001, reason: "the process failed to start" }],
-      [{ code: 4004, reason: "unknown session" }],
+      [{ code: 4001, reason: "start_failed" }],
+      [{ code: 4004, reason: "" }],
       [{ code: 4001, reason: "" }],
     ]);
   });

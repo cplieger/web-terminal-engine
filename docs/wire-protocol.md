@@ -122,7 +122,7 @@ Text a program copied with OSC 52, for the client to write to the system clipboa
 
 ### clipboardRefused (10)
 
-The header only. A program's OSC 52 copy was over `vt.MaxOSC52Len`, so the server dropped it whole and the system clipboard keeps its old text. The client decodes it to a `clipboardRefused` message whose `message` is "Copy too large to send to the browser", for the page to show. Within one frame a later copy or refusal replaces the one still waiting; an empty or non-base64 payload (a clear) changes neither.
+The header only. A program's OSC 52 copy was over `vt.MaxOSC52Len`, so the server dropped it whole and the system clipboard keeps its old text. The client decodes it to a `clipboardRefused` message that carries no text, for the page to tell the user in its own words. Within one frame a later copy or refusal replaces the one still waiting; an empty or non-base64 payload (a clear) changes neither.
 
 ### Row payload
 

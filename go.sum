@@ -1,7 +1,9 @@
 github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
 github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
-github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16 h1:cY0c40shHSwzcNFfA/WSATVvnwyLWjCJGRD2ro6qiCs=
-github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16/go.mod h1:9hLy9zR2SLEC/2SNIjcJNbqDFlS54THthyUQ5gIB3rk=
+github.com/cplieger/go/errcode v1.0.0-dev.2 h1:hF01h02boBFOCpbxlibmA6ihaozk52NIbtFhQIegn/8=
+github.com/cplieger/go/errcode v1.0.0-dev.2/go.mod h1:Nlix0YJ9gZH2HaZS/1XLrxyBIGNiGyF5wSBRXL87zSw=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.6 h1:HtsWPOS14NuJqZx8Grz1jk3Dw9jWSQQSnqPLn5aLEvU=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.6/go.mod h1:JXjWdkFdXmGcv+ibfXABVSYbIctoEBmMfxAGlNFRuRM=
 github.com/cplieger/go/ssrf v1.1.0 h1:gyP7pYm1415RkHmIdod1YCvuX+I1xD1dXiRa8tvz8Bg=
 github.com/cplieger/go/ssrf v1.1.0/go.mod h1:95hUJ04+tP4FHFyd9Vp+egJpNDuf8d+jtgvcxzf7Mkw=
 github.com/cplieger/go/textsafe v1.2.0-dev.1 h1:HgwI8adSjlg5SDZdmSEXoFm1CvsWC/GsUdbaADNCFP8=

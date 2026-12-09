@@ -4,7 +4,7 @@ import (
 	"maps"
 	"net/http"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 )
 
 // The codes the session routes refuse with. Each but httpserver's own is

@@ -32,7 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 	"github.com/creack/pty"

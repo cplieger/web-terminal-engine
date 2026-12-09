@@ -1,6 +1,6 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796166888671,
-  "repoUrl": "https://github.com/cplieger/web-terminal-engine",
+  "lastUpdate": 1796783624838,
+  "repoUrl": "https://github.com/cplieger/ci",
   "entries": {
     "Benchmark": [
       {
@@ -1022,6 +1022,70 @@ window.BENCHMARK_DATA = {
             "name": "BenchmarkScreenWrite",
             "value": 33591.5,
             "range": "± 296",
+            "unit": "ns/op",
+            "extra": "10 samples, median"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Christopher Plieger",
+            "username": "cplieger",
+            "email": "917744+cplieger@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bd3760bc0ff2d0c5bb96c002e731980dc6912969",
+          "message": "fix(release): give a breaking marker to the lane its scope names (#1340)\n\nfix(release): give a breaking marker to the lane its scope names\n\n## Problem\n\nIn a repository with nested Go module lanes, path significance hands a commit to every lane whose shipped files it changes. `compute.sh` then applied the commit's breaking marker to every one of those lanes, even though the conventional scope says which module broke. When one module generates another module's files, a commit scoped to the generator raised the generated module's major too, and the lane module-path check in `release.yaml` then refused that lane, so every push failed its release job.\n\n## The scope rule\n\n- A breaking marker (`!` or a `BREAKING CHANGE:` footer) goes to the lane its scope names, when the scope exactly matches a `go-lanes` entry and that lane's own release counts the commit as a change (the commits `go-modules.sh` gives the lane, less the doc-only ones `go-embeds.py` skips, plus the ones it re-hands for an embedded doc the lane ships).\n- Every other lane the commit touches still counts the commit, at the level its type carries (`feat` is minor, `fix` is patch). Only the break is withheld, never the commit. The withheld commit is passed to git-cliff as its subject without the marker, so git-cliff applies the repository's own bump rules.\n- The release notes follow the version: a lane that does not take the break does not show it as breaking, including when the commit reaches the lane through an embedded doc.\n- A commit with no scope, a scope that is no lane's directory, or a scope naming a lane that counts nothing from the commit keeps today's attribution by path. The last case also prints a notice naming the commit and the scope.\n- The lane job in `release.yaml`'s go-nested call now passes `go-lanes`, which it did not before, and the input is checked.\n\nKnown limit: a commit that really breaks two lanes while naming only one of them raises only the one it names.\n\n## Example: cplieger/go 09018a6\n\n`feat(wiregen)!: generate the API document and client from an httpwire table` changes wiregen's sources and regenerates files under `chartdata/` (`chartdata/contract/frame.ts`, `chartdata/internal/gen/`). Before this change, the commit raised both lanes to a new major. With it, wiregen takes the break (major) and chartdata counts the commit as a `feat` (minor).\n\n## Fleet dry run\n\nThe version computation was run with the base (`51a63cc`) and with this branch on every repository that calls `release.yaml`: 39 repositories, 68 version units (38 roots plus the 30 nested lanes of cplieger/go). No computed version changes anywhere, and every run exited 0.\n\nThe branch withholds a break only in cplieger/go, and none of the three withheld breaks moves a number, because each lane involved still has a break scoped to itself in its range:\n\n| Lane | Withheld commit (scope) | Break the lane keeps | Version, base and branch |\n| --- | --- | --- | --- |\n| chartdata | 09018a6 feat(wiregen)!, 7d0ff55 feat(wiregen)! | 23fd95c refactor(chartdata)! | chartdata/v2.0.0 |\n| wiregen | daae50b feat(httpwire)! | 7d0ff55 and 09018a6 feat(wiregen)! | wiregen/v3.0.0 |\n\nhttpwire takes daae50b's break on both trees and is numbered `httpwire/v1.0.0` on both, since it has no stable tag yet. No run printed the notice for a scope naming a lane that does not count the commit.",
+          "timestamp": "2026-12-09T02:29:44Z",
+          "url": "https://github.com/cplieger/ci/commit/bd3760bc0ff2d0c5bb96c002e731980dc6912969"
+        },
+        "date": 1796783624527,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "BenchmarkRenderRowWire - B/op",
+            "value": 592,
+            "range": "± 0",
+            "unit": "B/op",
+            "extra": "10 samples, median"
+          },
+          {
+            "name": "BenchmarkRenderRowWire - allocs/op",
+            "value": 11,
+            "range": "± 0",
+            "unit": "allocs/op",
+            "extra": "10 samples, median"
+          },
+          {
+            "name": "BenchmarkRenderRowWire",
+            "value": 1493,
+            "range": "± 10",
+            "unit": "ns/op",
+            "extra": "10 samples, median"
+          },
+          {
+            "name": "BenchmarkScreenWrite - B/op",
+            "value": 5339,
+            "range": "± 1.5",
+            "unit": "B/op",
+            "extra": "10 samples, median"
+          },
+          {
+            "name": "BenchmarkScreenWrite - allocs/op",
+            "value": 9,
+            "range": "± 0",
+            "unit": "allocs/op",
+            "extra": "10 samples, median"
+          },
+          {
+            "name": "BenchmarkScreenWrite",
+            "value": 33086,
+            "range": "± 298",
             "unit": "ns/op",
             "extra": "10 samples, median"
           }

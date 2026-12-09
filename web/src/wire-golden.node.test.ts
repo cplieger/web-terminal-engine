@@ -165,11 +165,7 @@ describe("wire golden frames (Go encoder ↔ TS decoder contract)", () => {
 
   it("decodes the clipboardRefused frame", () => {
     const m = decodeWireBinary(load("clipboard-refused"));
-    expect(m?.type).toBe("clipboardRefused");
-    if (m?.type !== "clipboardRefused") {
-      return;
-    }
-    expect(m.message).toBe("Copy too large to send to the browser");
+    expect(m).toEqual({ type: "clipboardRefused", inputAck: 0 });
   });
 
   it("decodes the modes frame", () => {

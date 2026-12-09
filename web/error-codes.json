@@ -1,0 +1,19 @@
+{
+  "refusals": [
+    { "code": "session_unknown", "status": 404 },
+    { "code": "session_body_invalid", "status": 400 },
+    { "code": "session_title_empty", "status": 400 },
+    { "code": "session_order_stale", "status": 409 },
+    { "code": "session_layout_stale", "status": 409 },
+    { "code": "session_layout_invalid", "status": 400 },
+    { "code": "session_restoring", "status": 503 },
+    { "code": "session_shutting_down", "status": 503 },
+    { "code": "session_close_unsaved", "status": 503 },
+    { "code": "session_events_full", "status": 503 },
+    { "code": "session_events_unsupported", "status": 500 },
+    { "code": "not_found", "status": 404 },
+    { "code": "method_not_allowed", "status": 405 },
+    { "code": "cross_origin_refused", "status": 403 }
+  ],
+  "endReasons": ["start_failed", "input_overflow"]
+}

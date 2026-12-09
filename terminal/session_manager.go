@@ -66,8 +66,8 @@ type SessionInfo struct {
 	// exposed raw so a UI can tell that a pin exists.
 	PinnedTitle string `json:"pinnedTitle"`
 	Status      string `json:"status"` // a Status* value, or any status WithStatusClassifier returned
-	// EndReason is the 4001 close reason of a StatusEnded session, empty for
-	// every other status.
+	// EndReason is the 4001 close reason of a StatusEnded session, an
+	// EndReason* code, empty for every other status.
 	EndReason string `json:"endReason,omitempty"`
 	// Activity is the session's SECONDARY activity state ("" when none), carried
 	// beside Status and never merged into it. See SessionActivity.
@@ -126,6 +126,17 @@ const (
 	// yellow warning bar in Windows Terminal.
 	// Persists like StatusFailed; after an OSC 7501 report, only RIS re-enables it.
 	StatusWarning = "warning"
+)
+
+// The EndReason of a StatusEnded session, and the 4001 close reason its
+// sockets get. Each is a code, never text to show: a client words the end in
+// its own language. web/error-codes.json lists them for the npm package.
+const (
+	// EndReasonStartFailed is a process that failed to start.
+	EndReasonStartFailed = "start_failed"
+	// EndReasonInputOverflow is input queued before the process started that
+	// passed 64 KiB, one client message.
+	EndReasonInputOverflow = "input_overflow"
 )
 
 // Secondary activity states: a host-reported background activity that OUTLIVES
@@ -1257,7 +1268,7 @@ func (m *SessionManager) WebSocketHandler() http.Handler {
 			if err != nil {
 				return // acceptWS or Accept already wrote the response (403/426)
 			}
-			_ = ws.Close(statusUnknownSession, "unknown session")
+			_ = ws.Close(statusUnknownSession, "")
 			return
 		}
 		defer m.clientDisconnected()

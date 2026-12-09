@@ -537,7 +537,7 @@ func TestStatusTableRowsAreExclusive(t *testing.T) {
 		exited, crashed bool
 	}
 	m := &SessionManager{classifier: inputClassifier}
-	for _, lv := range []live{{"", false, false}, {"", true, false}, {"", true, true}, {startFailedReason, true, false}} {
+	for _, lv := range []live{{"", false, false}, {"", true, false}, {"", true, true}, {EndReasonStartFailed, true, false}} {
 		for _, state := range []string{"", "working", "blocked", "done", "error", "idle"} {
 			for _, progress := range []int{-1, 0, 1, 2, 3, 4} {
 				for _, lc := range latches {

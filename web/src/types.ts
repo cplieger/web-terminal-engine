@@ -237,15 +237,14 @@ export interface ClipboardMessage {
 }
 
 /**
- * An app's OSC 52 copy was over the server's clipboard limit, so the system
- * clipboard was not written. The client shows `message` to the user, who
- * would otherwise paste the previous clipboard contents.
+ * An app's OSC 52 copy was over the server's clipboard limit (`vt.MaxOSC52Len`,
+ * 1 MiB of base64), so the system clipboard was not written. The message is the
+ * fact alone: the client words it for the user, who would otherwise paste the
+ * previous clipboard contents.
  */
 export interface ClipboardRefusedMessage {
   /** Discriminator — always `"clipboardRefused"`. */
   type: "clipboardRefused";
-  /** User-facing reason: "Copy too large to send to the browser". */
-  message: string;
   /** Server-confirmed bytesReceived for the input ACK protocol. */
   inputAck?: number;
 }

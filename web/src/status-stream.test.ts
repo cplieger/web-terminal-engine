@@ -384,14 +384,14 @@ describe("connectStatusStream", () => {
       const info: SessionInfo = {
         ...sample,
         status: ended,
-        endReason: "the process failed to start",
+        endReason: "start_failed",
       };
 
       fake.emit("message", JSON.stringify(info));
 
       const got = onStatus.mock.calls[0]![0] as SessionStatus;
       expect(got.status).toBe("ended");
-      expect(got.endReason).toBe("the process failed to start");
+      expect(got.endReason).toBe("start_failed");
       expect(got.removed).not.toBe(true);
     });
   });

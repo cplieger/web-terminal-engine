@@ -12,6 +12,12 @@ import { nextBackoffDelay } from "./reconnect.js";
 export type KnownStatus =
   "working" | "idle" | "input" | "done" | "exited" | "crashed" | "ended" | "failed" | "warning";
 
+/** KnownEndReason is an "ended" session's end, one per Go terminal.EndReason*
+ *  constant: "start_failed" when its process failed to start, "input_overflow"
+ *  when the input queued before it started passed 64 KiB. It is a code for the
+ *  client to word, never text to show; error-codes.json lists the same set. */
+export type KnownEndReason = "start_failed" | "input_overflow";
+
 /** SessionInfo is one session's wire shape: the JSON object the session REST
  *  API (GET/POST /api/sessions) returns per session, kept in lockstep with the Go
  *  terminal.SessionInfo by hand.
@@ -31,12 +37,13 @@ export interface SessionInfo {
    *  unchanged. The engine's docs/sessions.md gives every mapping. */
   readonly status: KnownStatus | (string & {});
   readonly title: string;
-  /** on an "ended" session, the reason it ended before its process started:
-   *  the same reason its sockets' 4001 close carries, so the list alone tells
-   *  the consumer. Absent for every other status. A server before 6.6 lists
-   *  no such session: it starts the process at create, so a failed start
-   *  fails the create. */
-  readonly endReason?: string;
+  /** on an "ended" session, why it ended before its process started: a
+   *  KnownEndReason, the same code its sockets' 4001 close carries as the
+   *  reason, so the list alone tells the consumer. A newer server may add
+   *  codes, so a consumer handles any other string as an unknown end. Absent
+   *  for every other status. A server before 6.6 lists no such session: it
+   *  starts the process at create, so a failed start fails the create. */
+  readonly endReason?: KnownEndReason | (string & {});
   /** the session's short public name, safe to put in a URL: 1 to 64 characters
    *  of `[A-Za-z0-9_-]`, unique among live sessions, and NOT a capability
    *  (nothing attaches with it; only `id` does). The server mints a random one

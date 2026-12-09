@@ -44,7 +44,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./wire-compatibility.json": "./wire-compatibility.json",
-    "./layout-shapes.json": "./layout-shapes.json"
+    "./layout-shapes.json": "./layout-shapes.json",
+    "./error-codes.json": "./error-codes.json"
   },
   "types": "./src/index.ts",
   "publishConfig": {
@@ -82,6 +83,7 @@
     "LICENSE",
     "wire-compatibility.json",
     "layout-shapes.json",
+    "error-codes.json",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md"
   ]

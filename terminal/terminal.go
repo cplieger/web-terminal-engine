@@ -59,10 +59,6 @@ const (
 	// before its first resize, so only one that breaks it passes the cap, and
 	// that ends the session (endBeforeStart).
 	maxPendingInput = wsReadLimit
-	// The 4001 close reasons of a session that ends before its process starts;
-	// docs/sessions.md quotes them.
-	startFailedReason   = "the process failed to start"
-	inputOverflowReason = "input before the process started passed 64 KiB"
 
 	// After a size change, armRedrawSettle holds flushes until the child's
 	// redraw has been quiet for redrawSettleQuiet, which must exceed a DEC 2026
@@ -1094,7 +1090,7 @@ func (h *Handler) startDeferred(cols, rows int) (failed bool) {
 	}
 	h.logStartFailure(err)
 	if !errors.Is(err, errHandlerClosed) {
-		h.endBeforeStart(err, startFailedReason)
+		h.endBeforeStart(err, EndReasonStartFailed)
 	}
 	return true
 }
@@ -1216,7 +1212,7 @@ func (h *Handler) queueInputLocked(state *clientState, msg []byte) (applied bool
 	// Latched before the unlock: a start waiting on h.mu would otherwise spawn
 	// in the gap with the over-cap input queued.
 	if !started && h.pendingInput.Len() > maxPendingInput &&
-		h.latchEndBeforeStartLocked(errInputOverflow, inputOverflowReason) {
+		h.latchEndBeforeStartLocked(errInputOverflow, EndReasonInputOverflow) {
 		h.mu.Unlock()
 		inputOverflowHook()
 		h.cfg.logger.Warn("terminal: input before the process started passed its cap; session ended",

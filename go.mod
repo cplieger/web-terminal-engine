@@ -7,7 +7,7 @@ require (
 	github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16
 	github.com/cplieger/go/textsafe v1.2.0-dev.1
 	github.com/creack/pty v1.1.24
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (

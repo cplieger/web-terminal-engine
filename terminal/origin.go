@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/textsafe"
 )
 

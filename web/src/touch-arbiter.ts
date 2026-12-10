@@ -483,7 +483,10 @@ function sweep(doc: Document, due = -Infinity): void {
   for (const [id, node] of a.paths) {
     if (!a.retired.some((s) => s.contacts.has(id))) {
       a.paths.delete(id);
-      listenPath(node, false);
+      // Fingers can share a start node, and its one listener serves them all.
+      if (![...a.paths.values()].includes(node)) {
+        listenPath(node, false);
+      }
     }
   }
   if (p.timer !== null) {

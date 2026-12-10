@@ -4430,6 +4430,20 @@ describe("a disposed terminal's finger after its row left the page", () => {
     expect([click?.defaultPrevented, b.opened()]).toEqual([false, 1]);
   });
 
+  it("cancels each cancelable end of two fingers that started on the one removed row", () => {
+    track(1000);
+    const { a } = two();
+    const p1 = mkTouch(1, a.row, 56, 100);
+    const p2 = mkTouch(2, a.row, 96, 100);
+    fire("touchstart", a.row, [p1], [p1], 1000);
+    fire("touchstart", a.row, [p1, p2], [p2], 1004);
+    a.row.remove();
+    a.mouse.dispose();
+    const first = fire("touchend", a.row, [p2], [p1], 1040);
+    const second = fire("touchend", a.row, [], [p2], 1044);
+    expect([first.defaultPrevented, second.defaultPrevented]).toEqual([true, true]);
+  });
+
   it("is closed by a later lift whose list no longer holds it", () => {
     track(1000);
     const { a, b } = two();

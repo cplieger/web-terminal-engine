@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController } from "./mouse.js";
-import { COMPAT_MOUSE_MS } from "./touch-gesture.js";
+import { COMPAT_MOUSE_MS, COMPAT_MOUSE_PX } from "./touch-gesture.js";
 
 const CELL_H = 16;
 
@@ -400,9 +400,9 @@ afterEach(() => {
   hidden = false;
 });
 
-// Twice the 16 px radius at which the controller matches a mouse event to a
-// touch, so a point it could give to another touch is left out.
-const CROWD_PX = 32;
+// Twice the radius at which the controller matches a mouse event to a touch,
+// so a point it could give to another touch is left out.
+const CROWD_PX = 2 * COMPAT_MOUSE_PX;
 // A flick's fling, launched at the speed cap, runs well past this (FLING_TAU_MS 325 from 8 to 0.05 px/ms).
 const FLING_KNOWN_MS = 1000;
 const owner = (c: Lift["cause"]): c is Cause => c === "stop" || c === "disarm" || c === "reset";
@@ -713,7 +713,7 @@ function replay(
     // The controller may give such an event any guard at its point, a finger's included (touch-gesture.ts select).
     if (late || l.displaced === true) {
       const near = (p: { readonly x: number; readonly y: number }) =>
-        Math.hypot(p.x - l.x, p.y - l.y) <= CROWD_PX;
+        Math.hypot(p.x - l.x, p.y - l.y) <= COMPAT_MOUSE_PX;
       for (const o of owed) {
         if (o.next !== "done" && o.path.some(near)) {
           o.displaced = true;

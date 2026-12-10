@@ -23,7 +23,7 @@ const LONG_PRESS_MS = 400;
 // A tap's mouse events follow its touchend (https://w3c.github.io/touch-events/#mouse-events),
 // after a double-tap wait of about 300 ms where zoom is allowed; 1000 ms covers it with margin.
 export const COMPAT_MOUSE_MS = 1000;
-const COMPAT_MOUSE_PX = 2 * TOUCH_SLOP_PX;
+export const COMPAT_MOUSE_PX = 2 * TOUCH_SLOP_PX;
 // A spread change past twice the touch slop is a pinch: Android's
 // ScaleGestureDetector span slop, getScaledTouchSlop() * 2,
 // https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/view/ScaleGestureDetector.java

@@ -212,8 +212,8 @@ const crowdedMixed: Sequence = {
 };
 
 // Taps at one point, the first one's events arriving a millisecond past its
-// window after a disarm: the controller takes them for the next tap's, so no
-// later event there can be told to be its own tap's.
+// window after a disarm: they take the next tap's guard, that tap's events the
+// third's, and the third's click finds none.
 const lateAtSharedPoint: Sequence = {
   history: false,
   caps: false,
@@ -231,7 +231,7 @@ const lateAtSharedPoint: Sequence = {
 };
 
 // A tap's events arriving past its window where a finger held through a disarm
-// rests: the controller takes the press for that finger's, which lifted unheard.
+// rests: no closed guard fits, so the press takes the finger's and ends it.
 const lateOnHeldFinger: Sequence = {
   history: false,
   caps: false,
@@ -244,6 +244,49 @@ const lateOnHeldFinger: Sequence = {
     { c: "disarm" },
     { c: "compat", pick: 0, heard: true },
     { c: "up", id: 1, cancelable: true, seen: true },
+  ],
+};
+
+// As above with the finger moved while tracking was off: its guard stays at
+// its start, where the late press lands.
+const lateOnUnheardMove: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "mode", mode: "off" },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 500 },
+    { c: "wait", ms: 500 },
+    { c: "down", id: 1, row: 1, y: 216 },
+    { c: "move", id: 1, dx: 0, dy: 30, cancelable: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "mode", mode: "cells" },
+    { c: "up", id: 1, cancelable: true, seen: true },
+  ],
+};
+
+// As above with the finger lifted unheard before the late events: its lift's
+// own events then find its guard spent.
+const lateOnUnheardLift: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "mode", mode: "off" },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 500 },
+    { c: "wait", ms: 500 },
+    { c: "down", id: 1, row: 1, y: 216 },
+    { c: "move", id: 1, dx: 0, dy: 30, cancelable: true },
+    { c: "up", id: 1, cancelable: true, seen: false },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "mode", mode: "cells" },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
   ],
 };
 
@@ -282,6 +325,8 @@ interface Finger {
   retired?: boolean;
   // Down where a displacing event landed: the controller may have taken it as this finger's, ending it.
   displaced?: boolean;
+  // Every point it has held: its guard stays at the last one the controller heard.
+  readonly path: { readonly x: number; readonly y: number }[];
   cause: Cause | "unknown" | null;
 }
 
@@ -317,10 +362,11 @@ interface Lift {
   shared?: ReadonlySet<number>;
   // Its press reached the program, and nothing since told the program the button is up.
   pressed?: boolean;
-  // An event past its own lift's window, or of a lift displaced so, landed at its point
-  // while it was owed: the controller gives such an event the oldest claim there, so
-  // its own events may find theirs spent.
+  // An event past its own lift's window, or of a lift displaced so, landed at its
+  // guard while it was owed: it may have spent this lift's claim.
   displaced?: boolean;
+  // Where its guard may sit: its finger's path.
+  readonly path: readonly { readonly x: number; readonly y: number }[];
 }
 
 interface Sent {
@@ -590,7 +636,7 @@ function replay(
     let cancelled = false;
     if (seen) {
       cancelled = touch("touchend", f.target, [k], cancelable).defaultPrevented;
-      if (cancelled && suppressed === false) {
+      if (cancelled && f.suppressed === false) {
         wrongCancels++;
       }
       if (suppressed === true && cancelable) {
@@ -642,6 +688,7 @@ function replay(
         next: "down",
         overlapped: false,
         displaced: f.displaced === true,
+        path: f.path,
       });
     }
   };
@@ -663,15 +710,17 @@ function replay(
       (c) => c.key !== l.key && t <= c.until && Math.hypot(c.x - l.x, c.y - l.y) <= CROWD_PX,
     );
     const late = t - l.t > COMPAT_MOUSE_MS;
-    // To the controller such an event is the oldest claim's at its point, a finger's included.
+    // The controller may give such an event any guard at its point, a finger's included (touch-gesture.ts select).
     if (late || l.displaced === true) {
+      const near = (p: { readonly x: number; readonly y: number }) =>
+        Math.hypot(p.x - l.x, p.y - l.y) <= CROWD_PX;
       for (const o of owed) {
-        if (o.next !== "done" && Math.hypot(o.x - l.x, o.y - l.y) <= CROWD_PX) {
+        if (o.next !== "done" && o.path.some(near)) {
           o.displaced = true;
         }
       }
       for (const f of fingers.values()) {
-        if (Math.hypot(f.x - l.x, f.y - l.y) <= CROWD_PX) {
+        if (f.path.some(near)) {
           f.displaced = true;
         }
       }
@@ -805,6 +854,7 @@ function replay(
           key,
           suppressed: stops,
           tainted: false,
+          path: [{ x, y: cmd.y }],
           cause: stops === true ? "stop" : stops === null ? "unknown" : null,
         });
         contacts.push({ key, x, y: cmd.y, until: Infinity, lift: null });
@@ -818,6 +868,7 @@ function replay(
         }
         f.x += cmd.dx;
         f.y += cmd.dy;
+        f.path.push({ x: f.x, y: f.y });
         groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
         f.swiped ||= tracking() && (cmd.dx !== 0 || cmd.dy !== 0);
         const c = contactOf(f);
@@ -1051,6 +1102,8 @@ describe("the mouse controller over generated touch input", () => {
           [disposedOnReplacedRow],
           [lateAtSharedPoint],
           [lateOnHeldFinger],
+          [lateOnUnheardMove],
+          [lateOnUnheardLift],
         ],
       },
     );

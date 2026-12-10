@@ -68,7 +68,7 @@ Every refusal the engine writes on the session routes is the JSON error envelope
 | `503` | `session_events_full` | The status stream is at its subscriber cap. |
 | `500` | `session_events_unsupported` | A middleware in front of the status stream cannot flush. |
 
-`terminal.CodeSpecs()` returns these codes with their status and remediation, for an application's error catalog. The npm package's `error-codes.json` lists every code in this section with its status, for a client to test that its own words cover them. `WithErrors(responder)` makes the manager write every refusal through your `httpserver.ErrorResponder`, such as a catalog's, for the session handlers it builds too. Without it, the manager writes the envelope itself with the remediations above. `terminal.ErrorCodeRestoring` is the restore refusal's code, for a host that holds its routes before the restore starts.
+`terminal.CodeSpecs()` returns these codes with their status and remediation as a `map[errcode.Code]errcode.Spec`, for an application's error catalog (lift it into an httpwire catalog with `httpwire.PlainSpecs`). The npm package's `error-codes.json` lists every code in this section with its status, for a client to test that its own words cover them. `WithErrors(responder)` makes the manager write every refusal through your `terminal.ErrorResponder`, which a catalog's responder converts to, for the session handlers it builds too. Without it, the manager writes the envelope itself with the remediations above. `terminal.ErrorCodeRestoring` is the restore refusal's code, for a host that holds its routes before the restore starts.
 
 ### Display order
 

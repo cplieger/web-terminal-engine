@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
 )
 
 // TestErrorCodesGolden pins web/error-codes.json, the table the npm package
@@ -30,8 +30,8 @@ func TestErrorCodesGolden(t *testing.T) {
 	}
 	var table struct {
 		Refusals []struct {
-			Code   httpserver.ErrorCode `json:"code"`
-			Status int                  `json:"status"`
+			Code   errcode.Code `json:"code"`
+			Status int          `json:"status"`
 		} `json:"refusals"`
 		EndReasons []string `json:"endReasons"`
 	}
@@ -41,11 +41,11 @@ func TestErrorCodesGolden(t *testing.T) {
 		t.Fatalf("parse error-codes.json: %v", err)
 	}
 
-	want := map[httpserver.ErrorCode]int{}
+	want := map[errcode.Code]int{}
 	for code, spec := range writtenCodeSpecs(t) {
 		want[code] = spec.Status
 	}
-	seen := map[httpserver.ErrorCode]bool{}
+	seen := map[errcode.Code]bool{}
 	for _, r := range table.Refusals {
 		if seen[r.Code] {
 			t.Errorf("error-codes.json lists refusal %q twice", r.Code)

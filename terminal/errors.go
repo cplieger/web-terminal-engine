@@ -4,38 +4,39 @@ import (
 	"maps"
 	"net/http"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 )
 
 // The codes the session routes refuse with. Each but httpserver's own is
 // prefixed session_, so an application catalog that also owns another
 // library's codes holds no two specs under one code.
 const (
-	codeSessionUnknown           httpserver.ErrorCode = "session_unknown"
-	codeSessionShuttingDown      httpserver.ErrorCode = "session_shutting_down"
-	codeSessionCloseUnsaved      httpserver.ErrorCode = "session_close_unsaved"
-	codeSessionBodyInvalid       httpserver.ErrorCode = "session_body_invalid"
-	codeSessionTitleEmpty        httpserver.ErrorCode = "session_title_empty"
-	codeSessionOrderStale        httpserver.ErrorCode = "session_order_stale"
-	codeSessionLayoutStale       httpserver.ErrorCode = "session_layout_stale"
-	codeSessionLayoutInvalid     httpserver.ErrorCode = "session_layout_invalid"
-	codeSessionEventsUnsupported httpserver.ErrorCode = "session_events_unsupported"
-	codeSessionEventsFull        httpserver.ErrorCode = "session_events_full"
-	codeCrossOriginRefused       httpserver.ErrorCode = "cross_origin_refused"
-	codeMethodNotAllowed         httpserver.ErrorCode = "method_not_allowed"
-	codeNotFound                 httpserver.ErrorCode = "not_found"
+	codeSessionUnknown           errcode.Code = "session_unknown"
+	codeSessionShuttingDown      errcode.Code = "session_shutting_down"
+	codeSessionCloseUnsaved      errcode.Code = "session_close_unsaved"
+	codeSessionBodyInvalid       errcode.Code = "session_body_invalid"
+	codeSessionTitleEmpty        errcode.Code = "session_title_empty"
+	codeSessionOrderStale        errcode.Code = "session_order_stale"
+	codeSessionLayoutStale       errcode.Code = "session_layout_stale"
+	codeSessionLayoutInvalid     errcode.Code = "session_layout_invalid"
+	codeSessionEventsUnsupported errcode.Code = "session_events_unsupported"
+	codeSessionEventsFull        errcode.Code = "session_events_full"
+	codeCrossOriginRefused       errcode.Code = "cross_origin_refused"
+	codeMethodNotAllowed         errcode.Code = "method_not_allowed"
+	codeNotFound                 errcode.Code = "not_found"
 )
 
 // ErrorCodeRestoring is the code of the 503 the session routes answer, with
 // RestoringMessage and Retry-After, while RestoreSessionSet runs. A host gate
 // that holds creates before its restore starts answers the same code.
-const ErrorCodeRestoring httpserver.ErrorCode = "session_restoring"
+const ErrorCodeRestoring errcode.Code = "session_restoring"
 
 // codeSpecs holds exactly the codes this package answers that httpserver's own
 // CodeSpecs does not list; httpservertest.CheckCodeSpecs holds it to the
 // source. Only session_close_unsaved follows a change, the close; every other
 // refusal changes nothing and is safe to resend once fixed.
-var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
+var codeSpecs = map[errcode.Code]errcode.Spec{
 	codeSessionUnknown:           {Status: http.StatusNotFound, Remediation: "List the sessions again: this one was closed or never existed.", NoEffect: true},
 	codeSessionShuttingDown:      {Status: http.StatusServiceUnavailable, Remediation: "Retry once the server has restarted.", NoEffect: true},
 	codeSessionCloseUnsaved:      {Status: http.StatusServiceUnavailable, Remediation: "The session is closed, but no save of the set without it could be confirmed; the server retries it until it shuts down. Check the server's storage, or the session may return at the next start."},
@@ -52,9 +53,13 @@ var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 // CodeSpecs returns every code the session routes answer that httpserver's own
 // CodeSpecs does not list, with its status and default remediation, for an
 // application's error catalog. The map is the caller's own copy.
-func CodeSpecs() map[httpserver.ErrorCode]httpserver.CodeSpec {
+func CodeSpecs() map[errcode.Code]errcode.Spec {
 	return maps.Clone(codeSpecs)
 }
+
+// ErrorResponder writes one refusal of the manager's routes: the status, the
+// code and the message, as httpserver's WriteError does.
+type ErrorResponder func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string)
 
 // WithErrors sets the ErrorResponder that writes every refusal the manager's
 // routes answer: the session REST API's, its router's 404 and 405, the status
@@ -63,14 +68,14 @@ func CodeSpecs() map[httpserver.ErrorCode]httpserver.CodeSpec {
 // route that is no upgrade gets the WebSocket library's plain-text 426. Pass an
 // application catalog's responder to give each refusal the application's
 // remediation. Nil means writeError, the last WithErrors wins.
-func WithErrors(r httpserver.ErrorResponder) ManagerOption {
+func WithErrors(r ErrorResponder) ManagerOption {
 	return func(c *managerConfig) { c.errs = r }
 }
 
 // writeError is the default ErrorResponder: httpserver's envelope, which
 // carries httpserver's remediation for its own codes, with this package's
 // remediation for a code it owns.
-func writeError(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+func writeError(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 	body := httpserver.NewErrorResponse(r, code, msg)
 	if spec, ok := codeSpecs[code]; ok {
 		body.Remediation = spec.Remediation

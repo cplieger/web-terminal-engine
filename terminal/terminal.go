@@ -32,7 +32,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 	"github.com/creack/pty"
@@ -212,7 +211,7 @@ type handlerConfig struct {
 	onProcessExit func(error)
 	// errs writes the origin refusal; a manager that builds the handler
 	// replaces the default with its own.
-	errs  httpserver.ErrorResponder
+	errs  ErrorResponder
 	theme *vt.Theme
 	// A nil containment, the default, disables process containment.
 	containment *Containment

@@ -9,19 +9,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
-	"github.com/cplieger/go/httpserver/v2/httpservertest"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpserver/v3/httpservertest"
 )
 
 // writtenCodeSpecs is every code the package writes: codeSpecs plus three
 // httpserver codes, the origin refusal and the REST router's 404 and 405.
 // TestCodeSpecs_matchSource holds it to the source and TestErrorCodesGolden
 // holds web/error-codes.json to it, so the two cannot drift apart.
-func writtenCodeSpecs(t *testing.T) map[httpserver.ErrorCode]httpserver.CodeSpec {
+func writtenCodeSpecs(t *testing.T) map[errcode.Code]errcode.Spec {
 	t.Helper()
 	written := CodeSpecs()
 	lib := httpserver.CodeSpecs()
-	for _, code := range []httpserver.ErrorCode{codeCrossOriginRefused, codeMethodNotAllowed, codeNotFound} {
+	for _, code := range []errcode.Code{codeCrossOriginRefused, codeMethodNotAllowed, codeNotFound} {
 		spec, ok := lib[code]
 		if !ok {
 			t.Fatalf("httpserver.CodeSpecs() has no %q", code)
@@ -72,12 +73,12 @@ func TestDefaultRefusalIsTheEnvelope(t *testing.T) {
 
 // refusal is one call a recording ErrorResponder saw.
 type refusal struct {
-	code   httpserver.ErrorCode
+	code   errcode.Code
 	status int
 }
 
-func recordingResponder(seen *[]refusal) httpserver.ErrorResponder {
-	return func(w http.ResponseWriter, _ *http.Request, status int, code httpserver.ErrorCode, _ string) {
+func recordingResponder(seen *[]refusal) ErrorResponder {
+	return func(w http.ResponseWriter, _ *http.Request, status int, code errcode.Code, _ string) {
 		*seen = append(*seen, refusal{code: code, status: status})
 		w.WriteHeader(status)
 	}

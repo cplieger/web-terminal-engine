@@ -24,7 +24,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -162,7 +161,7 @@ type ManagerOption func(*managerConfig)
 type managerConfig struct {
 	logger       *slog.Logger
 	originPolicy *OriginPolicy
-	errs         httpserver.ErrorResponder
+	errs         ErrorResponder
 	classifier   func(string) (string, bool)
 	activity     func(SessionID) SessionActivity
 	save         func(context.Context, SessionSet) error
@@ -273,7 +272,7 @@ type SessionManager struct {
 	factory      func(id SessionID) *Handler
 	logger       *slog.Logger
 	originPolicy *OriginPolicy
-	errs         httpserver.ErrorResponder
+	errs         ErrorResponder
 	sessions     map[SessionID]*session
 	trackers     map[SessionID]*statusTracker
 	subs         map[*subQueue]struct{}

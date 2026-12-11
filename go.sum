@@ -2,8 +2,8 @@ github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufw
 github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/cplieger/go/errcode v1.0.0-dev.6 h1:YK5stXyInNNgEnwFKswcOSZVjgh+aPznsSq0kqmwqYs=
 github.com/cplieger/go/errcode v1.0.0-dev.6/go.mod h1:kyOTv+X5E9WRY3yS184oHZSnwU0g2m83IScx8a1mqMw=
-github.com/cplieger/go/httpserver/v3 v3.0.0-dev.17 h1:4U5zBaZ1oJyC2TppxBE+8yFEN1N+zo26UKpGPJQjJ7A=
-github.com/cplieger/go/httpserver/v3 v3.0.0-dev.17/go.mod h1:ONbkzavnWusVVDkr6/GbLc030ihj8K+DWhJwzsyCT2M=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.18 h1:s3LoC8BdFzPRPtdqVJ1zhUhmAegkRiJoRbxvNVhQhqQ=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.18/go.mod h1:v53eM8jczvTdNrC162IReswcTU4V+fygZRqWiB0f8KA=
 github.com/cplieger/go/jsonx v1.2.0-dev.4 h1:Wb52VrM7YCPZ371YgKlLBojDrs6xA6fx0at0CyDQYVU=
 github.com/cplieger/go/jsonx v1.2.0-dev.4/go.mod h1:5+WTZAvX44GBtyJNydDCw28Jh7D8DzBBlVMgIeuYty4=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.8 h1:ZYHxOheByokOwbihaUhSOICLHTKCW3u+o3duo+C9MS8=

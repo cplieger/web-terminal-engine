@@ -13,7 +13,7 @@ require (
 
 require (
 	github.com/cplieger/go/jsonx v1.2.0-dev.3 // indirect
-	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.7 // indirect
+	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.8 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.2 // indirect
 	golang.org/x/net v0.65.0 // indirect
 )

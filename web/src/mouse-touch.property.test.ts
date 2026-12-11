@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createModeState, POWER_ON_MODES } from "./modes.js";
 import { createMouseController } from "./mouse.js";
-import { COMPAT_MOUSE_MS } from "./touch-gesture.js";
+import { COMPAT_MOUSE_MS, COMPAT_MOUSE_PX } from "./touch-gesture.js";
 
 const CELL_H = 16;
 
@@ -211,6 +211,85 @@ const crowdedMixed: Sequence = {
   ],
 };
 
+// Taps at one point, the first one's events arriving a millisecond past its
+// window after a disarm: they take the next tap's guard, that tap's events the
+// third's, and the third's click finds none.
+const lateAtSharedPoint: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 480 },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 465 },
+    { c: "disarm" },
+    { c: "known", known: false },
+    { c: "trackpad" },
+  ],
+};
+
+// A tap's events arriving past its window where a finger held through a disarm
+// rests: no closed guard fits, so the press takes the finger's and ends it.
+const lateOnHeldFinger: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 500 },
+    { c: "wait", ms: 500 },
+    { c: "down", id: 1, row: 1, y: 200 },
+    { c: "disarm" },
+    { c: "compat", pick: 0, heard: true },
+    { c: "up", id: 1, cancelable: true, seen: true },
+  ],
+};
+
+// As above with the finger moved while tracking was off: its guard stays at
+// its start, where the late press lands.
+const lateOnUnheardMove: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "mode", mode: "off" },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 500 },
+    { c: "wait", ms: 500 },
+    { c: "down", id: 1, row: 1, y: 216 },
+    { c: "move", id: 1, dx: 0, dy: 30, cancelable: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "mode", mode: "cells" },
+    { c: "up", id: 1, cancelable: true, seen: true },
+  ],
+};
+
+// As above with the finger lifted unheard before the late events: its lift's
+// own events then find its guard spent.
+const lateOnUnheardLift: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "mode", mode: "off" },
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "wait", ms: 500 },
+    { c: "wait", ms: 500 },
+    { c: "down", id: 1, row: 1, y: 216 },
+    { c: "move", id: 1, dx: 0, dy: 30, cancelable: true },
+    { c: "up", id: 1, cancelable: true, seen: false },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "mode", mode: "cells" },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+    { c: "compat", pick: 0, heard: true },
+  ],
+};
+
 const sequences = fc.record({
   history: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
@@ -244,6 +323,10 @@ interface Finger {
   swiped?: boolean;
   // Down when its controller was disposed: the new one never saw it start.
   retired?: boolean;
+  // Down where a displacing event landed: the controller may have taken it as this finger's, ending it.
+  displaced?: boolean;
+  // Every point it has held: its guard stays at the last one the controller heard.
+  readonly path: { readonly x: number; readonly y: number }[];
   cause: Cause | "unknown" | null;
 }
 
@@ -279,6 +362,11 @@ interface Lift {
   shared?: ReadonlySet<number>;
   // Its press reached the program, and nothing since told the program the button is up.
   pressed?: boolean;
+  // An event past its own lift's window, or of a lift displaced so, landed at its
+  // guard while it was owed: it may have spent this lift's claim.
+  displaced?: boolean;
+  // Where its guard may sit: its finger's path.
+  readonly path: readonly { readonly x: number; readonly y: number }[];
 }
 
 interface Sent {
@@ -312,9 +400,9 @@ afterEach(() => {
   hidden = false;
 });
 
-// Twice the 16 px radius at which the controller matches a mouse event to a
-// touch, so a point it could give to another touch is left out.
-const CROWD_PX = 32;
+// Twice the radius at which the controller matches a mouse event to a touch,
+// so a point it could give to another touch is left out.
+const CROWD_PX = 2 * COMPAT_MOUSE_PX;
 // A flick's fling, launched at the speed cap, runs well past this (FLING_TAU_MS 325 from 8 to 0.05 px/ms).
 const FLING_KNOWN_MS = 1000;
 const owner = (c: Lift["cause"]): c is Cause => c === "stop" || c === "disarm" || c === "reset";
@@ -543,13 +631,15 @@ function replay(
     const alone = fingers.size === 1;
     // A finger down when its controller was disposed is no part of the new one's gesture.
     const last = [...fingers.values()].every((g) => g === f || g.retired === true);
+    // A displaced finger may already be over for the controller, whose end then cancels nothing.
+    const suppressed = f.displaced === true ? null : f.suppressed;
     let cancelled = false;
     if (seen) {
       cancelled = touch("touchend", f.target, [k], cancelable).defaultPrevented;
       if (cancelled && f.suppressed === false) {
         wrongCancels++;
       }
-      if (f.suppressed === true && cancelable) {
+      if (suppressed === true && cancelable) {
         suppressedEnds.push(cancelled);
       }
     } else if (f.retired !== true) {
@@ -558,14 +648,14 @@ function replay(
     fingers.delete(k);
     // The terminal cancels only a cancelable end of a touch that is its own; a
     // disposed one's end reaches it on the row the touch started on, even once removed.
-    const prevented = seen && cancelable && f.suppressed === true;
+    const prevented = seen && cancelable && suppressed === true;
     const c = contactOf(f);
     if (c !== undefined) {
       c.until = prevented ? t : t + COMPAT_MOUSE_MS;
       c.lift = { seen, cause: f.swiped === true ? "unknown" : f.cause };
     }
     if (seen && last) {
-      if (flick && f.flick && f.suppressed === false && !f.tainted && tracking()) {
+      if (flick && f.flick && suppressed === false && !f.tainted && tracking()) {
         fling = "running";
         flingAt = t;
       } else if (groupMoved) {
@@ -574,7 +664,7 @@ function replay(
     }
     // Whether the end fires the trio follows from the history; only a touch the
     // history cannot place leaves it to what the terminal did.
-    const fires = f.suppressed === null && seen && cancelable ? !cancelled : !prevented;
+    const fires = suppressed === null && seen && cancelable ? !cancelled : !prevented;
     // No browser takes a touch that travelled this far for a tap.
     if (fires && alone && Math.hypot(f.x - f.x0, f.y - f.y0) <= CROWD_PX) {
       // A plain tap: down and up in the slop, quickly, under tracking, with no
@@ -597,6 +687,8 @@ function replay(
         cause: f.swiped === true ? "unknown" : f.cause,
         next: "down",
         overlapped: false,
+        displaced: f.displaced === true,
+        path: f.path,
       });
     }
   };
@@ -618,6 +710,21 @@ function replay(
       (c) => c.key !== l.key && t <= c.until && Math.hypot(c.x - l.x, c.y - l.y) <= CROWD_PX,
     );
     const late = t - l.t > COMPAT_MOUSE_MS;
+    // The controller may give such an event any guard at its point, a finger's included (touch-gesture.ts select).
+    if (late || l.displaced === true) {
+      const near = (p: { readonly x: number; readonly y: number }) =>
+        Math.hypot(p.x - l.x, p.y - l.y) <= COMPAT_MOUSE_PX;
+      for (const o of owed) {
+        if (o.next !== "done" && o.path.some(near)) {
+          o.displaced = true;
+        }
+      }
+      for (const f of fingers.values()) {
+        if (f.path.some(near)) {
+          f.displaced = true;
+        }
+      }
+    }
     const allOwned = owner(l.cause) && crowd.every((c) => owner(causeOf(c)));
     // Firm lifts at this one point that disagree on whose they are, before any
     // event there could have moved one of them on: each is the terminal's.
@@ -659,7 +766,7 @@ function replay(
         ? "release"
         : pressed
           ? "either"
-          : late
+          : late || l.displaced === true
             ? "either"
             : crowd.length > 0
               ? allOwned || sharedOnly
@@ -747,6 +854,7 @@ function replay(
           key,
           suppressed: stops,
           tainted: false,
+          path: [{ x, y: cmd.y }],
           cause: stops === true ? "stop" : stops === null ? "unknown" : null,
         });
         contacts.push({ key, x, y: cmd.y, until: Infinity, lift: null });
@@ -760,6 +868,7 @@ function replay(
         }
         f.x += cmd.dx;
         f.y += cmd.dy;
+        f.path.push({ x: f.x, y: f.y });
         groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
         f.swiped ||= tracking() && (cmd.dx !== 0 || cmd.dy !== 0);
         const c = contactOf(f);
@@ -952,7 +1061,14 @@ describe("the mouse controller over generated touch input", () => {
         seen += ends.length;
         expect(ends.every(Boolean)).toBe(true);
       }),
-      { examples: [[flingBesideRetired], [flingBesideHeldRetired], [flingCaughtUncancelable]] },
+      {
+        examples: [
+          [flingBesideRetired],
+          [flingBesideHeldRetired],
+          [flingCaughtUncancelable],
+          [lateOnHeldFinger],
+        ],
+      },
     );
     expect(seen).toBeGreaterThan(0);
   });
@@ -979,7 +1095,17 @@ describe("the mouse controller over generated touch input", () => {
           }
         }
       }),
-      { examples: [[crowdedDisarm], [crowdedMixed], [disposedOnReplacedRow]] },
+      {
+        examples: [
+          [crowdedDisarm],
+          [crowdedMixed],
+          [disposedOnReplacedRow],
+          [lateAtSharedPoint],
+          [lateOnHeldFinger],
+          [lateOnUnheardMove],
+          [lateOnUnheardLift],
+        ],
+      },
     );
     const reached = ["stop", "disarm", "reset", "crowd", "click", "free", "release"].map(
       (k) => (seen.get(k) ?? 0) > 0,

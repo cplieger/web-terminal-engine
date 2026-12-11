@@ -39,7 +39,7 @@ export const WIRE_MANIFEST_SCHEMA_VERSION = 1;
 export const WIRE_MANIFEST_PATH = "wire-compatibility.json";
 
 /** Shape of the generated wire-compatibility manifest. */
-export interface WireManifest {
+interface WireManifest {
   /** Schema revision of this file's layout (see WIRE_MANIFEST_SCHEMA_VERSION). */
   readonly schemaVersion: number;
   /** Informational provenance note; not part of the parsed contract. */

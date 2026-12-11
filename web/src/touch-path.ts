@@ -19,7 +19,7 @@ export function isNode(t: EventTarget | null): t is Node {
  * rebuilds rows in place; a detached node's events never reach its old
  * ancestors (https://dom.spec.whatwg.org/#concept-event-dispatch).
  */
-export interface ContactPaths {
+interface ContactPaths {
   /** Listens on every node from `target` up to, not including, `stop`. */
   listen(id: number, target: EventTarget | null, stop: Node): void;
   /** Removes the listeners `id` added, except on nodes another contact still listens on. */

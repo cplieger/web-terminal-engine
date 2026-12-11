@@ -9,7 +9,7 @@ import { registerForDispose, unregisterForDispose } from "./dispose-registry.js"
 export { registerForDispose } from "./dispose-registry.js";
 
 /** Everything `createTerminalEngine` takes except the elements the fixture builds. */
-export interface EngineFixtureOptions extends Omit<
+interface EngineFixtureOptions extends Omit<
   TerminalEngineOptions,
   "output" | "termWrap" | "callbacks"
 > {

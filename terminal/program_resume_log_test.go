@@ -36,7 +36,7 @@ func newParkingHandler(match string) parkingHandler {
 	}
 }
 
-func (p parkingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (parkingHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (p parkingHandler) Handle(_ context.Context, r slog.Record) error {
 	if strings.Contains(r.Message, p.match) {

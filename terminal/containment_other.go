@@ -24,7 +24,7 @@ func NewContainment(_ CgroupRoot, _ string, log *slog.Logger) (*Containment, err
 
 // create never succeeds, so a handler on this platform never holds a
 // sessionCgroup and every method below is unreachable in practice.
-func (c *Containment) create(SessionID) (*sessionCgroup, error) {
+func (*Containment) create(SessionID) (*sessionCgroup, error) {
 	return nil, errContainmentUnsupported
 }
 
@@ -32,8 +32,8 @@ func (c *Containment) create(SessionID) (*sessionCgroup, error) {
 // unchanged across platforms.
 type sessionCgroup struct{}
 
-func (s *sessionCgroup) applyTo(*exec.Cmd)                            {}
-func (s *sessionCgroup) releaseFD()                                   {}
-func (s *sessionCgroup) teardown()                                    {}
-func (s *sessionCgroup) peaks() (memBytes uint64, tasks int)          { return 0, 0 }
-func (s *sessionCgroup) current() (memBytes uint64, tasks, procs int) { return 0, 0, 0 }
+func (*sessionCgroup) applyTo(*exec.Cmd)                            {}
+func (*sessionCgroup) releaseFD()                                   {}
+func (*sessionCgroup) teardown()                                    {}
+func (*sessionCgroup) peaks() (memBytes uint64, tasks int)          { return 0, 0 }
+func (*sessionCgroup) current() (memBytes uint64, tasks, procs int) { return 0, 0, 0 }

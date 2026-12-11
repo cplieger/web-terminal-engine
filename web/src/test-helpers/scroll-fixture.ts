@@ -8,7 +8,7 @@
 // leaves the offset past the end after a shrink until something writes it.
 
 /** A standalone clamping scroll container whose content height is settable. */
-export interface ClampingScrollEl {
+interface ClampingScrollEl {
   el: HTMLElement;
   /** Set the content height; re-clamps the current offset exactly as a browser
    *  does when content is removed. */
@@ -56,7 +56,7 @@ export function makeClampingScrollEl(scrollHeight: number, clientHeight: number)
 }
 
 /** A container that does NOT reconcile its offset when the content shrinks. */
-export interface DeferredClampScrollEl {
+interface DeferredClampScrollEl {
   el: HTMLElement;
   /** Shrink or grow the content, leaving the stored offset exactly where it is
    *  even when that is now past the end, and firing no event. */

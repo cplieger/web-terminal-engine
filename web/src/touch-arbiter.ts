@@ -14,7 +14,7 @@ import {
 import { isNode } from "./touch-path.js";
 
 /** A live terminal on the document, as its mouse controller registers it. */
-export interface ArbiterMember {
+interface ArbiterMember {
   /** The gesture now, after the controller caught up with its context. */
   state(): GestureState;
   /** Adopts `r`, its transition from `from` for `e`, unless its gesture moved on since; true when it claimed `e`. */

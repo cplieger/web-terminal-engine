@@ -180,6 +180,15 @@ func (r *scrollbackRing) Relayout(first uint64, rows []vt.HistoryRow) {
 	}
 }
 
+// retained returns the retained rows, oldest first, sharing the ring's array
+// when it has not wrapped.
+func (r *scrollbackRing) retained() []vt.HistoryRow {
+	if r.start == 0 {
+		return r.buf[:r.count]
+	}
+	return slices.Concat(r.buf[r.start:], r.buf[:r.start])
+}
+
 // Len returns the number of lines currently retained.
 func (r *scrollbackRing) Len() int {
 	return r.count

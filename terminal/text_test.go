@@ -221,3 +221,43 @@ func TestText_ConcurrentWithPTYOutput(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestText_readsTheSameLinesAfterAWidthChange: re-wrapping history on a width
+// change keeps the logical lines, so Text reads relayoutText's lines at every
+// width, wrapped lines joined and the full row before a newline apart.
+func TestText_readsTheSameLinesAfterAWidthChange(t *testing.T) {
+	h := newTextHandler(4, 20)
+	h.handlePTYData([]byte(relayoutText))
+	commitHistory(t, h)
+	want := strings.Join(relayoutLines, "\n")
+	for _, cols := range []int{10, 40, 20} {
+		h.mu.Lock()
+		h.resizeScreenLocked(4, cols)
+		h.mu.Unlock()
+		commitHistory(t, h)
+		if got := readText(t, h, 0).Text; got != want {
+			t.Errorf("Text after a resize to %d columns = %q, want %q", cols, got, want)
+		}
+	}
+}
+
+// TestText_widthChangeOnAFullRingKeepsTheRetainedOrder: a ring of 3 that took
+// relayoutText's four history rows has evicted the first, a20, so it holds
+// a10 (continuing an evicted row), b20 and c5 and has wrapped its array. The
+// width change reads them oldest first: a10 stays a line of its own.
+func TestText_widthChangeOnAFullRingKeepsTheRetainedOrder(t *testing.T) {
+	h := NewHandler([]string{"true"}, WithLogger(nil), WithScrollbackCapacity(3))
+	h.started.Store(true)
+	h.sizeEstablished = true
+	h.screen.Resize(4, 20)
+	h.handlePTYData([]byte(relayoutText))
+	commitHistory(t, h)
+	h.mu.Lock()
+	h.resizeScreenLocked(4, 40)
+	h.mu.Unlock()
+	commitHistory(t, h)
+	want := strings.Join(append([]string{strings.Repeat("a", 10)}, relayoutLines[1:]...), "\n")
+	if got := readText(t, h, 0).Text; got != want {
+		t.Errorf("Text after widening = %q, want %q", got, want)
+	}
+}

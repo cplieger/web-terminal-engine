@@ -28,6 +28,7 @@ A socket's first control is the resume, which binds the socket to a session's in
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
 | `protocolVersion` | integer, optional | The client's wire revision; absent is version-silent ([Revisions and floors](#revisions-and-floors)). |
 | `gridFrames` | boolean, optional | The client decodes grid frames ([grid (8)](#grid-8)). |
+| `supersedeFrames` | boolean, optional | The client decodes supersede frames ([supersede (11)](#supersede-11)). |
 
 The replay starts at the largest of `haveThrough + 1`, the oldest retained line, and `committed` minus the clamped `replayMax`. The client predicts that start to tell a clamped replay from missing history. `wire-golden/replay-start.json` holds worked cases that both halves test against.
 
@@ -40,7 +41,7 @@ Every server-to-client frame starts with the same header. Integers are fixed-wid
 ### Common header
 
 ```text
-[1B] msg_type   0=screen, 1=scroll, 2=resumeAck, 3=modes, 4=title, 5=pong, 6=clipboard, 7=ackOnly, 8=grid, 9=clipboardLong, 10=clipboardRefused
+[1B] msg_type   0=screen, 1=scroll, 2=resumeAck, 3=modes, 4=title, 5=pong, 6=clipboard, 7=ackOnly, 8=grid, 9=clipboardLong, 10=clipboardRefused, 11=supersede
 [8B] inputAck   uint64  server-confirmed received count on the socket's input ledger
 ```
 
@@ -124,6 +125,20 @@ Text a program copied with OSC 52, for the client to write to the system clipboa
 
 The header only. A program's OSC 52 copy was over `vt.MaxOSC52Len`, so the server dropped it whole and the system clipboard keeps its old text. The client decodes it to a `clipboardRefused` message that carries no text, for the page to tell the user in its own words. Within one frame a later copy or refusal replaces the one still waiting; an empty or non-base64 payload (a clear) changes neither.
 
+### supersede (11)
+
+```text
+[8B] below       uint64  every line below this index is superseded
+[2B] num_points  uint16  at most 2048
+For each point:
+  [8B] old       uint64  an index in the superseded space
+  [8B] new       uint64  the index of the row that now starts with that row's first cell
+```
+
+A width change re-commits the re-wrapped history at fresh indices, starting at `below`, above every index the server has sent ([Scrollback and reconnect](scrollback.md#when-the-width-changes)). The client drops every line below `below` and raises its paging floor to it, as it does for a screen frame's `scrollbackCleared`. The points translate a line the reader holds to the row that now holds it. Points are in ascending order of both fields. To translate an old index `x`, take the last point `(o0, n0)` with `o0 <= x`. When a next point `(o1, n1)` exists, the answer is `n0 + floor((x - o0) * (n1 - n0) / (o1 - o0))`. Past the last point it is `n0 + (x - o0)`. Below the first point `(o0, n0)` it is `n0 - (o0 - x)`, and never less than `below`. With no points, every index translates to `below`. `wire-golden/supersede-translate.json` holds worked cases that both halves test against.
+
+The server sends the frame ahead of the screen frame of the first pass after a width change that moved any history line, and in a resume after the grid, modes and title, before the screen and the replay, when the client's `haveThrough` is below the newest supersede or ED3 floor (with no points). It is sent only to a socket whose resume carried `supersedeFrames: true`, so the frame needs no revision bump. A socket that does not declare it gets the width change's screen frame with `scrollbackCleared` set instead, and its resume after a missed change or ED3 carries no notice, so it keeps the lines it held below the floor.
+
 ### Row payload
 
 ```text
@@ -143,7 +158,7 @@ The modes (3), title (4) and pong (5) bodies are defined by their encoders in `t
 
 ## Line indices
 
-Every line gets an absolute index that only grows. Applying the same line twice changes nothing, a resume lines up by index, and a gap left by dropped history is visible. A server epoch tells the client when the server process restarted between two connections. [Scrollback and reconnect](scrollback.md) describes the resume.
+Every line gets an absolute index that only grows. Applying the same line twice changes nothing, a resume lines up by index, and a gap left by dropped history is visible. A width change never renumbers a line: it commits the re-wrapped history at fresh indices and supersedes the old ones ([supersede (11)](#supersede-11)). A server epoch tells the client when the server process restarted between two connections. [Scrollback and reconnect](scrollback.md) describes the resume.
 
 ## Revisions and floors
 

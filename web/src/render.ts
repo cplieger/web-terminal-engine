@@ -17,7 +17,8 @@ import type {
 import { COMPATIBILITY_TAIL_CAP, LineStore, PAGE_SIZE, PREFETCH_THRESHOLD } from "./store.js";
 import type { ScrollController } from "./scroll.js";
 import type { ModeState } from "./modes.js";
-import { interiorGaps } from "./intervals.js";
+import { interiorGaps, type Interval } from "./intervals.js";
+import { translateSuperseded } from "./supersede.js";
 
 // --- Width cache (two-tier, xterm.js style) ---
 const WIDTH_FLAT_SIZE = 256;
@@ -184,7 +185,11 @@ export interface Renderer {
   handleScroll(msg: ScrollMessage): void;
   /** Record a `GridMessage` as this attachment's server grid, read by `gridSize()`. */
   handleGrid(msg: GridMessage): void;
-  /** Apply a `SupersedeMessage` to the store and schedule a flush. */
+  /**
+   * Apply a `SupersedeMessage` to the store and schedule a flush. A reader
+   * holding a superseded line is moved to the row its translation names, at
+   * the same screen offset; with no points the reader is not held, as on ED3.
+   */
   handleSupersede(msg: SupersedeMessage): void;
   /** Forget the server grid: a new attachment starts, and its grid frame follows. */
   clearGrid(): void;
@@ -428,6 +433,12 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // discards a REGION rather than trimming the cap.
   let discardedBelowPending = -1;
   let discardedBelowThisPass = -1;
+  // The supersede translations since the last flush, composed in arrival
+  // order. A discard without points (ED3, a resume's floor supersede) voids
+  // them for the pass: no map then reaches the new index space.
+  let translatePending: ((abs: number) => number) | null = null;
+  let translationVoidedPending = false;
+  let translateThisPass: ((abs: number) => number) | null = null;
   // Whether THIS pass removed rows. Announcing a shrink for a pass that did not
   // is unsound on Safari, which moves scrollTop PAST the maximum during an
   // overscroll bounce: the settle back is a downward move with no content
@@ -637,11 +648,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // would evict the rows an armed restore is about to bring back; the restore
     // names the position the user is REGAINING, so it wins, and it also
     // overrides the live follow flag.
-    const pending = pendingRestoreAbs();
-    const pendingRestoreArmed = pending !== null;
+    const pendingRestoreArmed = pendingRestoreAbs() !== null;
     const foreign = store.applyResumeAck({
       ...ack,
-      viewportAbs: pending ?? viewportAbs(),
+      viewportAbs: viewportAbs(),
       following: !pendingRestoreArmed && !scroll.isUserScrolledUp(),
     });
     storeChanged();
@@ -884,6 +894,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       // trim; the two need opposite recoveries.
       // Max, because several frames can land between flushes.
       discardedBelowPending = Math.max(discardedBelowPending, msg.base);
+      translationVoidedPending = true;
     }
     store.applyScreen(msg);
     storeChanged();
@@ -904,7 +915,15 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     lastInboundMs = Date.now();
     discardedBelowPending = Math.max(discardedBelowPending, msg.below);
-    store.applySupersede(msg.below);
+    const { below, points } = msg;
+    if (points.length === 0) {
+      translationVoidedPending = true;
+    } else {
+      const prev = translatePending;
+      const step = (abs: number): number => translateSuperseded(below, points, abs);
+      translatePending = prev === null ? step : (abs) => step(prev(abs));
+    }
+    store.applySupersede(below);
     storeChanged();
   }
 
@@ -1084,22 +1103,25 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         // UNRELATED content; the fresh session's own follow state owns the viewport.
         return;
       }
-      // Batched cap eviction frees up to a whole batch in one pass, so a reader
-      // parked near the buffer top loses the anchored ELEMENT while unread rows
-      // survive below it; hold the nearest survivor at the anchor's screen position.
-      el = firstRowAtOrAfter(anchor.abs);
-      if (el === null) {
-        return; // nothing survives (reset/clear): nothing to hold
-      }
       // A region DISCARD (ED3), not a cap trim: nothing surviving is guaranteed
       // ADJACENT to what the reader saw. An inline TUI that reprints on resize
       // brings the same text back at new indices, and holding the survivor at
       // the old screen position is the "random jump on resize" symptom. The test
       // is the ANCHOR's index only: requiring the SURVIVOR above the base too
       // never held, since the reprint re-delivers lines below the base in the
-      // same frame.
+      // same frame. A supersede's translation names the reader's own line.
       if (discardedBelowThisPass >= 0 && anchor.abs < discardedBelowThisPass) {
+        if (translateThisPass !== null) {
+          holdTranslated(translateThisPass(anchor.abs), anchor.screenTop);
+        }
         return;
+      }
+      // Batched cap eviction frees up to a whole batch in one pass, so a reader
+      // parked near the buffer top loses the anchored ELEMENT while unread rows
+      // survive below it; hold the nearest survivor at the anchor's screen position.
+      el = firstRowAtOrAfter(anchor.abs);
+      if (el === null) {
+        return; // nothing survives (reset/clear): nothing to hold
       }
     }
     // Correct by how far the row DRIFTED ON SCREEN, not by the content delta:
@@ -1108,6 +1130,26 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // delta there would double-compensate. On Safari the drift is the whole delta.
     const drift = el.offsetTop - scroll.currentScrollTop() - anchor.screenTop;
     scroll.adjustForContentShift(drift);
+  }
+
+  // The exact row, never the nearest survivor: a translated index names the
+  // reader's line, and a row past it is other content. An armed restore owns
+  // the position, so it is not replaced.
+  function holdTranslated(abs: number, screenTop: number): void {
+    const el = rowEls.get(abs);
+    if (el !== undefined) {
+      scroll.adjustForContentShift(el.offsetTop - scroll.currentScrollTop() - screenTop);
+      return;
+    }
+    if (pendingRestore !== null) {
+      return;
+    }
+    pendingRestore = {
+      view: { abs, screenTop, following: false },
+      gen: bindGen,
+      lastWrote: scroll.currentScrollTop(),
+      deadline: Date.now() + RESTORE_MAX_MS,
+    };
   }
 
   function flushRender(): void {
@@ -1214,6 +1256,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     fullResetThisPass = ch.fullReset;
     discardedBelowThisPass = discardedBelowPending;
     discardedBelowPending = -1;
+    translateThisPass = translationVoidedPending ? null : translatePending;
+    translatePending = null;
+    translationVoidedPending = false;
     removedRowsThisPass = false;
 
     if (ch.fullReset) {
@@ -1408,6 +1453,13 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       clearPendingRestore();
       return false;
     }
+    if (discardedBelowThisPass >= 0 && p.view.abs < discardedBelowThisPass) {
+      if (translateThisPass === null) {
+        clearPendingRestore();
+        return false;
+      }
+      p.view = { ...p.view, abs: translateThisPass(p.view.abs) };
+    }
     const now = scroll.currentScrollTop();
     if (Math.abs(now - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX) {
       clearPendingRestore(); // the user moved: never fight a gesture
@@ -1416,9 +1468,12 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     const el = rowEls.get(p.view.abs);
     if (el === undefined) {
       // Not built yet, or gone for good. Give up only once the surface has
-      // genuinely settled (queue drained AND transport quiet) or the bound
-      // lapses; until then stay armed and try again next frame.
-      const quiet = renderQueue.size === 0 && Date.now() - lastInboundMs > RESTORE_SETTLE_MS;
+      // genuinely settled (queue drained AND transport quiet, and the row not
+      // in a gap paging can still fill) or the bound lapses; until then stay
+      // armed and try again next frame.
+      const fetchable = requestHistoryFn !== null && gapHolding(p.view.abs) !== undefined;
+      const quiet =
+        !fetchable && renderQueue.size === 0 && Date.now() - lastInboundMs > RESTORE_SETTLE_MS;
       if (quiet || Date.now() > p.deadline) {
         clearPendingRestore();
       }
@@ -1433,12 +1488,16 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     return true;
   }
 
-  // The viewport's absolute index for the paging layer's questions about NOW;
-  // `pendingRestoreAbs` answers the resume transition, which asks which rows
-  // must SURVIVE a switch.
+  // The viewport's absolute index for the paging layer: an armed restore's
+  // index while one is armed, because that is where the reader is about to be
+  // and the row it names is often not held yet.
   function viewportAbs(): number {
     if (!store) {
       return 0;
+    }
+    const pending = pendingRestoreAbs();
+    if (pending !== null) {
+      return pending;
     }
     if (!scroll.isUserScrolledUp()) {
       return store.getWindow().base;
@@ -1480,25 +1539,37 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     const abs = viewportAbs();
-    const edges = store.absentEdgesNear(abs, PREFETCH_THRESHOLD);
-    const gap = edges[0];
+    const gap = gapHolding(abs) ?? store.absentEdgesNear(abs, PREFETCH_THRESHOLD)[0];
     if (gap === undefined) {
       return;
     }
     // APPROACH-ANCHORED: always fetch the end NEAREST the reader, so a wide gap
     // heals from the side being read. Fetching a fixed end would land pages up to
     // (gapWidth - budget) lines away from the viewport, leaving the rows under the
-    // reader blank while the far end filled in.
+    // reader blank while the far end filled in. A reader INSIDE the gap (an armed
+    // restore naming an absent row) gets the page centred on them.
     const floor = store.pagingFloorIndex();
-    const fromAbs =
-      abs >= gap.hi
-        ? Math.max(gap.lo, gap.hi - budget, floor) // approaching from BELOW the gap's top
-        : Math.max(gap.lo, floor); // approaching from above: start at the gap's low edge
+    let fromAbs: number;
+    if (abs >= gap.hi) {
+      fromAbs = Math.max(gap.lo, gap.hi - budget, floor); // approaching from BELOW the gap's top
+    } else if (abs >= gap.lo) {
+      fromAbs = Math.max(gap.lo, floor, abs - Math.floor(budget / 2));
+    } else {
+      fromAbs = Math.max(gap.lo, floor); // approaching from above: start at the gap's low edge
+    }
     // At least 1, so no caller has to re-check it: every gap the store returns
     // satisfies `hi > lo` and `hi > pagingFloor`, and `budget` is at least 1,
-    // which puts `fromAbs` strictly below `gap.hi` on both approaches.
+    // which puts `fromAbs` strictly below `gap.hi` on every approach.
     const maxLines = Math.min(budget, gap.hi - fromAbs);
     requestHistoryFn(fromAbs, maxLines);
+  }
+
+  function gapHolding(abs: number): Interval | undefined {
+    if (!store) {
+      return undefined;
+    }
+    const gap = store.absentEdgesNear(abs, 0).find((g) => abs >= g.lo && abs < g.hi);
+    return gap !== undefined && abs >= store.pagingFloorIndex() ? gap : undefined;
   }
 
   // Re-derive the gap markers from the store's geometry, through intervals.ts,

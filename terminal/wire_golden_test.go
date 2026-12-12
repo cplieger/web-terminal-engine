@@ -66,6 +66,9 @@ func goldenFrames() map[string][]byte {
 		"pong":           encodePongMsg(),
 		// grid: 132 columns, 43 rows.
 		"grid": encodeGridMsg(132, 43),
+		// supersede (opcode 11): ack=3, every line below 1000 superseded, a
+		// 4-row line at 100 re-joined into 2 rows at 1000.
+		"supersede": encodeSupersedeMsg(3, supersedeMap{below: 1000, points: []supersedePoint{{100, 1000}, {104, 1002}}}),
 	}
 }
 

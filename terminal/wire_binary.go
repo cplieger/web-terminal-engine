@@ -38,6 +38,10 @@ const (
 	// wireMsgClipboardRefused tells the client an OSC 52 copy was over
 	// vt.MaxOSC52Len and did not reach the clipboard.
 	wireMsgClipboardRefused byte = 10
+	// wireMsgSupersede tells the client which history indices a width change
+	// superseded and where their lines now sit, sent only to a socket whose
+	// resume declared supersedeFrames, so it needs no version bump.
+	wireMsgSupersede byte = 11
 
 	// WireProtocolVersion is the current binary-protocol revision, mirroring
 	// WIRE_PROTOCOL_VERSION in web/src/wire-compatibility.ts. Bump it on any
@@ -358,6 +362,23 @@ func encodeGridMsg(cols, rows int) []byte {
 	buf = binary.LittleEndian.AppendUint16(buf, uint16(cols))
 	// #nosec G115 -- as above.
 	buf = binary.LittleEndian.AppendUint16(buf, uint16(rows))
+	return buf
+}
+
+// encodeSupersedeMsg builds a supersede frame: after the header, [8B] below,
+// [2B] the point count, then each point as [8B] old and [8B] new index. At
+// most maxSupersedePoints points are written (capSupersedePoints).
+func encodeSupersedeMsg(ack uint64, m supersedeMap) []byte {
+	points := capSupersedePoints(m.points)
+	buf := make([]byte, 0, 19+16*len(points))
+	buf = append(buf, wireMsgSupersede)
+	buf = binary.LittleEndian.AppendUint64(buf, ack)
+	buf = binary.LittleEndian.AppendUint64(buf, m.below)
+	buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(points)))
+	for _, p := range points {
+		buf = binary.LittleEndian.AppendUint64(buf, p.oldIdx)
+		buf = binary.LittleEndian.AppendUint64(buf, p.newIdx)
+	}
 	return buf
 }
 

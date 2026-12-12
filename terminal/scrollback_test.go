@@ -392,3 +392,48 @@ func TestScrollbackRing_AccessorsCopyLines(t *testing.T) {
 		}
 	})
 }
+
+// ringState reads a ring's bounds and texts for the Relayout tests.
+func ringState(r *scrollbackRing) (oldest, committed uint64, texts []string) {
+	return r.OldestIndex(), r.Committed(), lineTexts(r.Lines())
+}
+
+func TestScrollbackRing_Relayout(t *testing.T) {
+	r := newScrollbackRing(3)
+	r.Append(historyOf(makeLine("a"), makeLine("b"), makeLine("c"), makeLine("d"), makeLine("e")))
+	r.Relayout(9, historyOf(makeLine("x"), makeLine("y")))
+	oldest, committed, texts := ringState(r)
+	if oldest != 9 || committed != 11 || !slices.Equal(texts, []string{"x", "y"}) {
+		t.Errorf("after relayout: oldest %d, committed %d, lines %v; want 9, 11, [x y]", oldest, committed, texts)
+	}
+	if first, lines := r.LinesFrom(2); first != 9 || !slices.Equal(lineTexts(lines), []string{"x", "y"}) {
+		t.Errorf("LinesFrom(2) = %d, %v; want 9, [x y] (the indices below 9 are gone)", first, lineTexts(lines))
+	}
+	r.Append(historyOf(makeLine("z"), makeLine("w")))
+	oldest, committed, texts = ringState(r)
+	if oldest != 10 || committed != 13 || !slices.Equal(texts, []string{"y", "z", "w"}) {
+		t.Errorf("after appending two: oldest %d, committed %d, lines %v; want 10, 13, [y z w]", oldest, committed, texts)
+	}
+}
+
+func TestScrollbackRing_RelayoutTrimsToCapacity(t *testing.T) {
+	r := newScrollbackRing(3)
+	r.Relayout(20, historyOf(makeLine("a"), makeLine("b"), makeLine("c"), makeLine("d"), makeLine("e")))
+	oldest, committed, texts := ringState(r)
+	if oldest != 22 || committed != 25 || !slices.Equal(texts, []string{"c", "d", "e"}) {
+		t.Errorf("after relayout: oldest %d, committed %d, lines %v; want 22, 25, [c d e]", oldest, committed, texts)
+	}
+	r.Append(historyOf(makeLine("f")))
+	oldest, committed, texts = ringState(r)
+	if oldest != 23 || committed != 26 || !slices.Equal(texts, []string{"d", "e", "f"}) {
+		t.Errorf("after appending one: oldest %d, committed %d, lines %v; want 23, 26, [d e f]", oldest, committed, texts)
+	}
+}
+
+func TestScrollbackRing_RelayoutAtZeroCapacityAdvancesCommitted(t *testing.T) {
+	r := newScrollbackRing(0)
+	r.Relayout(4, historyOf(makeLine("a"), makeLine("b")))
+	if r.Committed() != 6 || r.Len() != 0 {
+		t.Errorf("committed %d, retained %d; want 6, 0", r.Committed(), r.Len())
+	}
+}

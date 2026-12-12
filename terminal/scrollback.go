@@ -1,6 +1,10 @@
 package terminal
 
-import "github.com/cplieger/web-terminal-engine/v6/vt"
+import (
+	"slices"
+
+	"github.com/cplieger/web-terminal-engine/v6/vt"
+)
 
 // scrollbackRing is a capacity-bounded ring buffer of scrollback lines,
 // addressed by absolute line index.
@@ -155,6 +159,25 @@ func (r *scrollbackRing) Clear() {
 	r.buf = nil
 	r.start = 0
 	r.count = 0
+}
+
+// Relayout replaces the retained lines with rows at absolute indices from
+// first, keeping the newest capacity of them, and takes ownership of rows.
+// first must be at or above Committed, so no index is reused.
+func (r *scrollbackRing) Relayout(first uint64, rows []vt.HistoryRow) {
+	r.committed = first + uint64(len(rows))
+	keep := min(len(rows), r.capacity)
+	r.start = 0
+	r.count = keep
+	switch {
+	case keep == 0:
+		r.buf = nil
+	case keep < len(rows):
+		// A clone, so the ring does not hold the dropped rows' runs alive.
+		r.buf = slices.Clone(rows[len(rows)-keep:])
+	default:
+		r.buf = rows
+	}
 }
 
 // Len returns the number of lines currently retained.

@@ -88,3 +88,36 @@ func TestDrainedRowCarriesItsTextLength(t *testing.T) {
 		})
 	}
 }
+
+// TestDrainedRowOnAOneRowScreenKeepsItsWrap pins the soft wrap of a row an
+// autowrap scrolls off a one-row screen, where the row it wraps from is the
+// row that drains: its trailing written blanks are mid-line content, as on
+// any row the next row continues (xterm.js #1286), and a URL the wrap splits
+// links on the continuation too.
+func TestDrainedRowOnAOneRowScreenKeepsItsWrap(t *testing.T) {
+	t.Run("trailing blanks", func(t *testing.T) {
+		s := New(1, 3)
+		writeString(t, s, "ab c\r\n")
+		if len(s.Drained) != 2 {
+			t.Fatalf("drained %d rows, want 2", len(s.Drained))
+		}
+		if got := wireRowText(s.Drained[0].Runs); got != "ab " {
+			t.Errorf("first row text = %q, want %q", got, "ab ")
+		}
+		if !s.Drained[1].Wrapped {
+			t.Error("second row Wrapped = false, want true")
+		}
+	})
+	t.Run("a split URL", func(t *testing.T) {
+		const url = "http://example.com/x"
+		s := New(1, 10)
+		writeString(t, s, url+"\r\n")
+		if len(s.Drained) != 2 {
+			t.Fatalf("drained %d rows, want 2", len(s.Drained))
+		}
+		runs := s.Drained[1].Runs
+		if len(runs) == 0 || runs[0].U != url || runs[0].A&AttrAutolink == 0 {
+			t.Errorf("continuation runs = %+v, want the autolink %q", runs, url)
+		}
+	})
+}

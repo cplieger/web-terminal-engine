@@ -131,6 +131,7 @@ type Screen struct {
 	lastPrintedStyle Style
 	charsetState
 	OriginMode      bool
+	wrapScroll      bool
 	noClearOnColumn bool
 	titleSetHex     bool
 	titleQueryHex   bool
@@ -426,14 +427,14 @@ func (s *Screen) CursorPos() (row, col int) {
 	return s.curY, s.curX
 }
 
-// Resize adjusts the screen dimensions, keeping its content. A width change
-// re-wraps the main screen's soft-wrapped lines, beneath the alternate screen
-// too, carrying the cursor and the main DECSC slot with their text. A main
-// screen taller than the new height gives up blank rows below the cursor, then
-// sends rows from the top to scrollback (Drained), the cursor's too when it
-// and the rows below it do not fit. The saved main screen keeps every row
-// until the alternate screen exits, which applies the same rule. The alternate
-// screen is neither reflowed nor drained. Each dimension is clamped to 1..1000.
+// Resize adjusts the screen dimensions, keeping its content and leaving
+// history as it is (ResizeHistory re-wraps both). A width change re-wraps the
+// main screen's soft-wrapped lines, beneath the alternate screen too, with the
+// cursor and the main DECSC slot. A main screen taller than the new height
+// gives up blank rows below the cursor, then sends top rows to Drained, the
+// cursor's too when it and the rows below do not fit; the saved main screen
+// keeps every row until the alternate screen, never reflowed nor drained,
+// exits. Each dimension is clamped to 1..1000.
 func (s *Screen) Resize(rows, cols int) {
 	cols = capDimension(max(cols, 1))
 	rows = capDimension(max(rows, 1))
@@ -447,6 +448,13 @@ func (s *Screen) Resize(rows, cols int) {
 		g.relayout(cols)
 		s.reflowMain(&g, rows, cols)
 	}
+	s.settleResize(widthChanged, cols)
+	s.resizeSavedMain(rows, cols)
+}
+
+// settleResize fits the tab stops, the cursor, the scroll region and the
+// margins to a screen just resized to s.Height by s.Width.
+func (s *Screen) settleResize(widthChanged bool, cols int) {
 	if widthChanged {
 		s.resizeTabStops(cols)
 	}
@@ -467,7 +475,6 @@ func (s *Screen) Resize(rows, cols int) {
 	// application's SIGWINCH redraw overwrites cells in place, while clearing
 	// causes a visible "blank screen + cursor at top-left" flash on every
 	// keyboard transition.
-	s.resizeSavedMain(rows, cols)
 }
 
 // resizeHeight adjusts the alternate screen to the new row count. Growth adds
@@ -620,6 +627,12 @@ func (s *Screen) resizeSavedMain(rows, cols int) {
 	}
 	g := s.savedMainGrid()
 	g.relayout(cols)
+	s.installSavedMain(&g, rows, cols)
+}
+
+// installSavedMain makes g the main screen saved beneath the alternate screen,
+// padded to rows by cols and keeping every row past them.
+func (s *Screen) installSavedMain(g *reflowGrid, rows, cols int) {
 	for len(g.cells) < rows {
 		g.cells = append(g.cells, makeRow(cols, Color{}))
 		g.wrapped = append(g.wrapped, false)
@@ -627,7 +640,7 @@ func (s *Screen) resizeSavedMain(rows, cols int) {
 	s.savedMainCells, s.savedMainWrapped = g.cells, g.wrapped
 	s.savedMainCurY, s.savedMainCurX = min(g.cursor.y, len(g.cells)-1), g.cursor.x
 	s.savedMainPendingWrap = g.cursor.pendingWrap
-	s.takeMainSaved(&g)
+	s.takeMainSaved(g)
 }
 
 // RenderViewport returns the entire screen as ANSI-colored text. Used by
@@ -758,20 +771,14 @@ func (s *Screen) put(r rune) {
 	// inside the box). xterm.js behavior.
 	if s.pendingWrap {
 		s.pendingWrap = false
-		s.curX = s.wrapColumn()
-		s.curY++
-		s.scrollIfNeeded()
-		s.markWrapContinuation()
+		s.autowrap()
 	}
 
 	// Width-2: if only 1 cell remains before the wrap edge, wrap first.
 	if w == 2 && s.curX >= s.wrapEdge() && s.AutoWrap {
 		s.splitWideSpan(s.curY, s.curX, s.curX)
 		s.Cells[s.curY][s.curX] = Cell{Ch: ' ', Style: s.style, widePad: s.wrapsWholeRow()}
-		s.curX = s.wrapColumn()
-		s.curY++
-		s.scrollIfNeeded()
-		s.markWrapContinuation()
+		s.autowrap()
 	}
 
 	// IRM (ANSI insert mode, CSI 4 h): shift the row right by the glyph width
@@ -836,6 +843,24 @@ func (s *Screen) wrapsWholeRow() bool {
 	return s.leftBound() == 0 && s.rightBound() == s.Width-1
 }
 
+// autowrap moves the cursor to the start of the next row, scrolling when it
+// is the last, and marks that row a continuation.
+func (s *Screen) autowrap() {
+	s.curX = s.wrapColumn()
+	s.curY++
+	s.wrapScroll = true
+	s.scrollIfNeeded()
+	s.wrapScroll = false
+	s.markWrapContinuation()
+}
+
+// continuedBy reports whether an autowrap from row continues it: a row with
+// no text in its last column continues nothing.
+func (s *Screen) continuedBy(row []Cell) bool {
+	last := row[s.Width-1]
+	return s.wrapsWholeRow() && (last.widePad || contentLen([]Cell{last}) > 0)
+}
+
 // markWrapContinuation records that the row the cursor just wrapped ONTO is a
 // soft continuation of the row above it. Called at the two autowrap sites in
 // put(), after any scroll has settled the cursor row. A row above with no
@@ -848,11 +873,8 @@ func (s *Screen) markWrapContinuation() {
 	if s.curY < 0 || s.curY >= len(s.wrapped) {
 		return
 	}
-	if s.curY > 0 {
-		last := s.Cells[s.curY-1][s.Width-1]
-		if !last.widePad && contentLen([]Cell{last}) == 0 {
-			return
-		}
+	if s.curY > 0 && !s.continuedBy(s.Cells[s.curY-1]) {
+		return
 	}
 	s.wrapped[s.curY] = true
 }
@@ -870,8 +892,11 @@ func (s *Screen) drainTopRow() bool {
 	}
 	// Row 0's trailing blanks are content, not padding, when row 1 soft-wraps
 	// from it — the same flag that decides whether the drain tail is retained
-	// for chain joining, read once for both.
-	continuesBelow := len(s.wrapped) > 1 && s.wrapped[1]
+	// for chain joining, read once for both. With a one-row scroll region the
+	// row an autowrap scrolls off is the one it wraps from, drained before the
+	// row below is marked (wrapScroll).
+	continuesBelow := len(s.wrapped) > 1 && s.wrapped[1] ||
+		s.wrapScroll && s.scrollBottom == 0 && s.continuedBy(s.Cells[0])
 	runs := s.stampAutolinks(0, s.cellsToRuns(s.Cells[0], continuesBelow))
 	s.Drained = append(s.Drained, HistoryRow{
 		Runs:    runs,

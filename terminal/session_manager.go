@@ -1539,7 +1539,7 @@ func bodyRefusal(err error) string {
 	case errors.Is(err, jsonx.ErrDuplicateKey):
 		return "body repeats a member"
 	case errors.Is(err, jsonx.ErrInvalidUTF8):
-		return "body holds invalid UTF-8, a lone surrogate or a noncharacter"
+		return "body holds invalid UTF-8 or a lone surrogate"
 	default:
 		return "invalid body"
 	}

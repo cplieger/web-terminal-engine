@@ -1525,6 +1525,7 @@ export function createConnection(
             replayMax: sentReplayMax,
             protocolVersion: WIRE_PROTOCOL_VERSION,
             gridFrames: true,
+            supersedeFrames: true,
           }),
         );
         // Every socket starts in v3 mode; the resumeAck decides the upgrade.
@@ -1789,7 +1790,8 @@ export function createConnection(
       // a stale residency cap. Field-aware: the inputAck was applied above, ED3
       // is a consumed one-shot the resume batch hard-codes false and is forwarded
       // as a rows-less clear, `bell` announces a screen the batch is about to
-      // repaint and is dropped. The replay re-delivers the rows.
+      // repaint and is dropped. The replay re-delivers the rows. A supersede is
+      // not suppressed: the batch repeats its floor but not its translation.
       if (!history.acked && (msg.type === "screen" || msg.type === "scroll")) {
         if (msg.type === "screen" && msg.scrollbackCleared) {
           cb.onMessage({ ...msg, changed: [], rows: [], bell: false });

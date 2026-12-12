@@ -177,6 +177,21 @@ function screenFrame(base: number, opts: { scrollbackCleared?: boolean } = {}): 
   return buf;
 }
 
+/** A supersede frame: type 11, inputAck, below, the point count, then each point's old and new index. */
+function supersedeFrame(below: number, points: [number, number][]): ArrayBuffer {
+  const buf = new ArrayBuffer(19 + 16 * points.length);
+  const v = new DataView(buf);
+  v.setUint8(0, 11);
+  v.setBigUint64(1, 0n, true);
+  v.setBigUint64(9, BigInt(below), true);
+  v.setUint16(17, points.length, true);
+  points.forEach(([o, n], i) => {
+    v.setBigUint64(19 + 16 * i, BigInt(o), true);
+    v.setBigUint64(27 + 16 * i, BigInt(n), true);
+  });
+  return buf;
+}
+
 interface Harness {
   messages: ServerMessage[];
   replies: { msg: ScrollMessage; raiseFloorTo: number | null }[];
@@ -741,6 +756,29 @@ describe("connection: history paging", () => {
       const msg = screens[0] as Extract<ServerMessage, { type: "screen" }>;
       expect(msg.scrollbackCleared).toBe(true);
       expect(msg.changed.length).toBe(0); // rows withheld
+    });
+
+    it("forwards a pre-ack supersede with its translation", () => {
+      // The resume batch repeats only the floor of a relayout, never its
+      // translation, so a supersede dropped here would lose the reader's place.
+      const sock = openSocket({ ack: false });
+      sock.fireMessage(
+        supersedeFrame(900, [
+          [100, 900],
+          [104, 902],
+        ]),
+      );
+      expect(h.messages.filter((m) => m.type === "supersede")).toEqual([
+        {
+          type: "supersede",
+          below: 900,
+          points: [
+            [100, 900],
+            [104, 902],
+          ],
+          inputAck: 0,
+        },
+      ]);
     });
 
     it("drops a pre-ack screen frame that carries no clear", () => {

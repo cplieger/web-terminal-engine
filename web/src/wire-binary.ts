@@ -13,6 +13,7 @@ import type {
   ClipboardMessage,
   ClipboardRefusedMessage,
   GridMessage,
+  SupersedeMessage,
   ServerMessage,
 } from "./types.js";
 
@@ -29,6 +30,7 @@ const MSG_ACK_ONLY = 7;
 const MSG_GRID = 8;
 const MSG_CLIPBOARD_LONG = 9;
 const MSG_CLIPBOARD_REFUSED = 10;
+const MSG_SUPERSEDE = 11;
 
 const MODE_FLAG_BRACKETED_PASTE = 1;
 const MODE_FLAG_APP_CURSOR_KEYS = 2;
@@ -303,6 +305,18 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     const cols = c.u16();
     const rows = c.u16();
     const msg: GridMessage = { type: "grid", cols, rows, inputAck };
+    return msg;
+  }
+  if (msgType === MSG_SUPERSEDE) {
+    const below = c.u64();
+    const numPoints = c.u16();
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- pre-allocated array filled below
+    const points: [number, number][] = new Array(numPoints);
+    for (let i = 0; i < numPoints; i++) {
+      const oldIdx = c.u64();
+      points[i] = [oldIdx, c.u64()];
+    }
+    const msg: SupersedeMessage = { type: "supersede", below, points, inputAck };
     return msg;
   }
   if (msgType === MSG_PONG) {

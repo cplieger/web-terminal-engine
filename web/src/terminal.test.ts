@@ -644,6 +644,24 @@ describe("what the engine wires between its parts", () => {
     expect(rowTexts(fx.output)).toEqual(["h", "h"]);
   });
 
+  it("a supersede frame from the socket removes the rows below it", async () => {
+    const fx = createEngineFixture();
+    const sock = openSession(fx, "s");
+    sock.fireMessage(scrollFrame(0, 3));
+    await nextFrames();
+
+    const supersede = new ArrayBuffer(19);
+    const v = new DataView(supersede);
+    v.setUint8(0, 11); // MSG_SUPERSEDE, no points
+    v.setBigUint64(9, 2n, true); // below
+    sock.fireMessage(supersede);
+    await nextFrames();
+
+    expect(
+      [...fx.output.querySelectorAll<HTMLElement>(".term-row")].map((el) => el.dataset["abs"]),
+    ).toEqual(["2"]);
+  });
+
   it("wsPath names the socket endpoint", () => {
     const fx = createEngineFixture({ wsPath: "/pane/ws" });
 

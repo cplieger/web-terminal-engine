@@ -432,6 +432,15 @@ export class LineStore {
     this.enforceCap();
   }
 
+  /**
+   * Apply a supersede frame's `below`: drop every line under it and stop paging
+   * there, as an ED3 clear does. The re-wrapped history the server committed
+   * above `below` arrives as ordinary scroll frames or pages.
+   */
+  applySupersede(below: number): void {
+    this.applyScrollbackCleared(below);
+  }
+
   /** Apply a decoded scroll/history frame: each line at firstIndex + i. */
   applyScroll(msg: ScrollMessage): void {
     if (this.alt) {

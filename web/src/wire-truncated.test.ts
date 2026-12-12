@@ -58,6 +58,23 @@ describe("wire-binary: truncated and oversized frames", () => {
     expect(decodeWireBinary(buf)).toBeNull();
   });
 
+  it("returns null for a supersede message with no below field", () => {
+    const buf = new ArrayBuffer(9);
+    new DataView(buf).setUint8(0, 11); // MSG_SUPERSEDE
+    expect(decodeWireBinary(buf)).toBeNull();
+  });
+
+  it("returns null for a supersede message cut inside its last point", () => {
+    // type(1) + ack(8) + below(8) + numPoints(2) claiming two 16-byte points,
+    // with the second point's new index missing.
+    const buf = new ArrayBuffer(19 + 16 + 8);
+    const view = new DataView(buf);
+    view.setUint8(0, 11); // MSG_SUPERSEDE
+    view.setBigUint64(9, 1000n, true); // below
+    view.setUint16(17, 2, true); // numPoints = 2
+    expect(decodeWireBinary(buf)).toBeNull();
+  });
+
   it("decodes resumeAck with exactly 9 bytes (no epoch)", () => {
     const buf = new ArrayBuffer(9);
     const view = new DataView(buf);

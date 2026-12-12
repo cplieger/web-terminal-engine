@@ -57,6 +57,11 @@ describe("wire-binary fuzz: random ArrayBuffers", () => {
           expect(Number.isFinite(msg.mouseMode)).toBe(true);
         } else if (msg.type === "title") {
           expect(typeof msg.title).toBe("string");
+        } else if (msg.type === "supersede") {
+          expect(Number.isFinite(msg.below)).toBe(true);
+          for (const [o, n] of msg.points) {
+            expect(Number.isFinite(o) && Number.isFinite(n)).toBe(true);
+          }
         }
       }),
     );
@@ -137,6 +142,41 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
           expect(msg.cursor).toEqual([r.cursorRow, r.cursorCol]);
           expect(msg.changed).toEqual([changedIdx]);
           expect(msg.rows[changedIdx]?.[0]?.t).toBe(r.text);
+        },
+      ),
+    );
+  });
+
+  it("decodes structurally-valid supersede frames built from fuzzed fields", () => {
+    fc.assert(
+      fc.property(
+        fc.record({
+          ack: fc.nat(1_000_000),
+          below: fc.nat(Number.MAX_SAFE_INTEGER),
+          points: fc.array(
+            fc.tuple(fc.nat(Number.MAX_SAFE_INTEGER), fc.nat(Number.MAX_SAFE_INTEGER)),
+            {
+              maxLength: 40,
+            },
+          ),
+        }),
+        (r) => {
+          const buf = new ArrayBuffer(19 + 16 * r.points.length);
+          const dv = new DataView(buf);
+          dv.setUint8(0, 11); // MSG_SUPERSEDE
+          dv.setBigUint64(1, BigInt(r.ack), true);
+          dv.setBigUint64(9, BigInt(r.below), true);
+          dv.setUint16(17, r.points.length, true);
+          r.points.forEach(([o, n], i) => {
+            dv.setBigUint64(19 + 16 * i, BigInt(o), true);
+            dv.setBigUint64(27 + 16 * i, BigInt(n), true);
+          });
+          expect(decodeWireBinary(buf)).toEqual({
+            type: "supersede",
+            below: r.below,
+            points: r.points,
+            inputAck: r.ack,
+          });
         },
       ),
     );

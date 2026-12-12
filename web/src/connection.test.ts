@@ -124,6 +124,7 @@ interface DecodedControlFrame {
   cols?: number;
   rows?: number;
   gridFrames?: boolean;
+  supersedeFrames?: boolean;
 }
 
 function decodeControlFrame(arg: unknown): DecodedControlFrame | null {
@@ -318,6 +319,18 @@ describe("connection: wake reconnect resumes from the held index (bug 2)", () =>
 
     expect(
       controlFramesSent(allMockWebSockets[0]!).find((m) => m.type === "resume")?.gridFrames,
+    ).toBe(true);
+  });
+
+  it("declares on every resume that it decodes supersede frames", () => {
+    conn = registerForDispose(
+      createConnection({ ...connectionDeps(), callbacks: baseCallbacks() }),
+    );
+    conn.connect();
+    allMockWebSockets[0]!.fireOpen();
+
+    expect(
+      controlFramesSent(allMockWebSockets[0]!).find((m) => m.type === "resume")?.supersedeFrames,
     ).toBe(true);
   });
 

@@ -210,6 +210,18 @@ describe("wire golden frames (Go encoder ↔ TS decoder contract)", () => {
     });
   });
 
+  it("decodes the supersede frame", () => {
+    expect(decodeWireBinary(load("supersede"))).toEqual({
+      type: "supersede",
+      below: 1000,
+      points: [
+        [100, 1000],
+        [104, 1002],
+      ],
+      inputAck: 3,
+    });
+  });
+
   it("treats the pong frame as a no-op (decodes to null)", () => {
     expect(decodeWireBinary(load("pong"))).toBeNull();
   });

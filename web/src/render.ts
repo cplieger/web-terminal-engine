@@ -7,7 +7,13 @@
 // window block always has `height` rows, so scrollHeight grows only when real
 // history commits.
 
-import type { GridMessage, ScreenMessage, ScrollMessage, WireRun } from "./types.js";
+import type {
+  GridMessage,
+  ScreenMessage,
+  ScrollMessage,
+  SupersedeMessage,
+  WireRun,
+} from "./types.js";
 import { COMPATIBILITY_TAIL_CAP, LineStore, PAGE_SIZE, PREFETCH_THRESHOLD } from "./store.js";
 import type { ScrollController } from "./scroll.js";
 import type { ModeState } from "./modes.js";
@@ -178,6 +184,8 @@ export interface Renderer {
   handleScroll(msg: ScrollMessage): void;
   /** Record a `GridMessage` as this attachment's server grid, read by `gridSize()`. */
   handleGrid(msg: GridMessage): void;
+  /** Apply a `SupersedeMessage` to the store and schedule a flush. */
+  handleSupersede(msg: SupersedeMessage): void;
   /** Forget the server grid: a new attachment starts, and its grid frame follows. */
   clearGrid(): void;
   /**
@@ -887,6 +895,16 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     lastInboundMs = Date.now();
     store.applyScroll(msg);
+    storeChanged();
+  }
+
+  function handleSupersede(msg: SupersedeMessage): void {
+    if (!store) {
+      return;
+    }
+    lastInboundMs = Date.now();
+    discardedBelowPending = Math.max(discardedBelowPending, msg.below);
+    store.applySupersede(msg.below);
     storeChanged();
   }
 
@@ -2094,6 +2112,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     handleScreen,
     handleScroll,
     handleGrid,
+    handleSupersede,
     clearGrid,
     handleScrollPosition,
     captureViewMemory,

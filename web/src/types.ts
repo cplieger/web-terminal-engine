@@ -176,6 +176,24 @@ export interface GridMessage {
 }
 
 /**
+ * A width change re-wrapped the server's history and committed it at fresh
+ * indices: every line below `below` is superseded, and the client drops it as
+ * an ED3 clear drops history. Sent only to a socket whose resume declared
+ * `supersedeFrames`. `points` translate an old index to the row that now holds
+ * its first cell (`translateSuperseded`); a resume that only drops sends none.
+ */
+export interface SupersedeMessage {
+  /** Discriminator — always `"supersede"`. */
+  type: "supersede";
+  /** Every line below this absolute index is superseded. */
+  below: number;
+  /** `[old, new]` index pairs, ascending in both. */
+  points: [number, number][];
+  /** Server-confirmed bytesReceived for the input ACK protocol. */
+  inputAck?: number;
+}
+
+/**
  * Snapshot of the server's terminal mode flags. The client updates its input
  * encoding behavior (keyboard, mouse, paste) based on these.
  */
@@ -259,6 +277,7 @@ export type ServerMessage =
   | ClipboardMessage
   | ClipboardRefusedMessage
   | GridMessage
+  | SupersedeMessage
   | AckOnlyMessage;
 
 /**
@@ -275,6 +294,8 @@ export type ControlMessage =
       protocolVersion: number;
       /** This client decodes grid frames (type 8); a server sends none otherwise. */
       gridFrames?: boolean;
+      /** This client decodes supersede frames (type 11); a server sends none otherwise. */
+      supersedeFrames?: boolean;
       /**
        * Ask for a replay smaller than the server's own bound. Clamped by BOTH
        * sides to the same constant (MAX_REPLAY_LINES) so the value sent

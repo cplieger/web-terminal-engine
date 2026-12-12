@@ -24,6 +24,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -1509,42 +1511,68 @@ func (m *SessionManager) markSessionSeen(id SessionID, seq uint64) bool {
 // maxSeenBodyBytes bounds the seen body, which carries one integer.
 const maxSeenBodyBytes = 256
 
-// decodeSeenBody reads the seq out of a PUT /api/sessions/{id}/seen body,
-// answering 400 itself when it cannot. seq must be present and an unsigned
-// integer (encoding/json refuses a sign, a fraction, an exponent and a string
-// for uint64), and trailing data is refused as in decodeOrderBody.
+// decodeSessionBody decodes one session-route body into v with
+// httpserver.DecodeJSONInto, answering 400 session_body_invalid itself when it
+// cannot. The message names the refusal's class in fixed text, never a byte of
+// the body.
+func (m *SessionManager) decodeSessionBody(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) bool {
+	err := httpserver.DecodeJSONInto(w, r, v, maxBytes)
+	if err == nil {
+		return true
+	}
+	m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, bodyRefusal(err))
+	return false
+}
+
+// bodyRefusal is the fixed message for a DecodeJSONInto error.
+func bodyRefusal(err error) string {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return "body too large"
+	case errors.Is(err, io.EOF):
+		return "empty body"
+	case errors.Is(err, httpserver.ErrTrailingData):
+		return "unexpected data after the body"
+	case errors.Is(err, httpserver.ErrUnknownField):
+		return "body has an unknown member"
+	case errors.Is(err, jsonx.ErrDuplicateKey):
+		return "body repeats a member"
+	case errors.Is(err, jsonx.ErrInvalidUTF8):
+		return "body holds invalid UTF-8, a lone surrogate or a noncharacter"
+	default:
+		return "invalid body"
+	}
+}
+
+// decodeSeenBody reads the seq out of a PUT /api/sessions/{id}/seen body. seq
+// must be present and an unsigned integer: a sign, a fraction, an exponent or a
+// string does not decode into uint64.
 func (m *SessionManager) decodeSeenBody(w http.ResponseWriter, r *http.Request) (uint64, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxSeenBodyBytes)
 	var body struct {
 		Seq *uint64 `json:"seq"`
 	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&body); err != nil {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "invalid body")
+	if !m.decodeSessionBody(w, r, &body, maxSeenBodyBytes) {
 		return 0, false
 	}
 	if body.Seq == nil {
 		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "body must carry a seq")
 		return 0, false
 	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "unexpected data after the body")
-		return 0, false
-	}
 	return *body.Seq, true
 }
 
-// decodeTitleBody reads the {"title": "..."} body both title routes share,
-// writing the 400 itself on an oversized or undecodable body. It tolerates
-// trailing data, unlike decodeOrderBody. The returned string is raw: each
-// caller applies its own sanitize bound.
+// maxTitleBodyBytes bounds the title body; each title route applies its own
+// rune bound after decoding.
+const maxTitleBodyBytes = 4096
+
+// decodeTitleBody reads the {"title": "..."} body both title routes share. The
+// returned string is raw: each caller applies its own sanitize bound.
 func (m *SessionManager) decodeTitleBody(w http.ResponseWriter, r *http.Request) (string, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var body struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "invalid body")
+	if !m.decodeSessionBody(w, r, &body, maxTitleBodyBytes) {
 		return "", false
 	}
 	return body.Title, true
@@ -1557,28 +1585,18 @@ func (m *SessionManager) decodeTitleBody(w http.ResponseWriter, r *http.Request)
 // 64 KiB leaves room for far more sessions than a machine will fork.
 const maxOrderBodyBytes = 64 * 1024
 
-// decodeOrderBody reads the id list out of a PUT /api/sessions/order body,
-// answering 400 itself when it cannot.
-//
-// A missing or null "order" is malformed, not an empty reorder, which would
-// otherwise match an empty live set. Trailing data after the first JSON value
-// is refused, so half a request is never silently ignored.
+// decodeOrderBody reads the id list out of a PUT /api/sessions/order body. A
+// missing or null "order" is malformed, not an empty reorder, which would
+// otherwise match an empty live set.
 func (m *SessionManager) decodeOrderBody(w http.ResponseWriter, r *http.Request) ([]string, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxOrderBodyBytes)
 	var body struct {
 		Order *[]string `json:"order"`
 	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&body); err != nil {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "invalid body")
+	if !m.decodeSessionBody(w, r, &body, maxOrderBodyBytes) {
 		return nil, false
 	}
 	if body.Order == nil {
 		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "body must carry an order array")
-		return nil, false
-	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "unexpected data after the body")
 		return nil, false
 	}
 	return *body.Order, true
@@ -1587,7 +1605,6 @@ func (m *SessionManager) decodeOrderBody(w http.ResponseWriter, r *http.Request)
 const maxLayoutBodyBytes = 1024
 
 func (m *SessionManager) decodeLayoutBody(w http.ResponseWriter, r *http.Request) (PaneLayout, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxLayoutBodyBytes)
 	var body struct {
 		Left     *string  `json:"left"`
 		Right    *string  `json:"right"`
@@ -1595,17 +1612,11 @@ func (m *SessionManager) decodeLayoutBody(w http.ResponseWriter, r *http.Request
 		Handle   *float64 `json:"handle"`
 		Open     *bool    `json:"open"`
 	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&body); err != nil {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "invalid body")
+	if !m.decodeSessionBody(w, r, &body, maxLayoutBodyBytes) {
 		return PaneLayout{}, false
 	}
 	if body.Open == nil || body.Handle == nil || body.Selected == nil {
 		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "body must carry open, handle and selected")
-		return PaneLayout{}, false
-	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		m.errs(w, r, http.StatusBadRequest, codeSessionBodyInvalid, "unexpected data after the body")
 		return PaneLayout{}, false
 	}
 	return PaneLayout{

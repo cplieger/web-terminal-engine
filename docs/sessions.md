@@ -57,7 +57,7 @@ Every refusal the engine writes on the session routes is the JSON error envelope
 | Status | `code` | When |
 | --- | --- | --- |
 | `404` | `session_unknown` | The session id names no live session. |
-| `400` | `session_body_invalid` | The body is too large or is not one JSON object with the route's fields, or, on the order, layout and seen routes, data follows it. |
+| `400` | `session_body_invalid` | The body is empty or `null`, too large, or not one JSON object with the route's fields. Invalid UTF-8, an unpaired surrogate escape, a Unicode noncharacter, a repeated or unknown member, and data after the object are refused. |
 | `400` | `session_title_empty` | A pinned title has no visible text; `DELETE` clears it. |
 | `409` | `session_order_stale` | The order does not name every live session exactly once. |
 | `409` | `session_layout_stale` | A side of the layout names a session that is not live. |

@@ -1621,8 +1621,7 @@ type flushFrame struct {
 	writers          map[*websocket.Conn]*clientState
 	gens             map[*websocket.Conn]uint64
 	rows             [][]vt.WireRun
-	scrollLines      [][]vt.WireRun
-	scrollWrapped    []bool // per scrollLines entry, see scrollbackRing.Append
+	scrollLines      []vt.HistoryRow
 	changed          []int
 	clipboardPayload []byte
 	announce         announcement
@@ -1654,15 +1653,9 @@ func (h *Handler) retainSuspendedScrollback() {
 // commitDrained appends the screen's pending drain to the retained ring. The
 // caller holds h.mu.
 func (h *Handler) commitDrained() {
-	if drained, wrapped := drainScrollback(h.screen); len(drained) > 0 {
-		h.scrollback.Append(drained, wrapped)
+	if drained := h.screen.DrainScrollback(); len(drained) > 0 {
+		h.scrollback.Append(drained)
 	}
-}
-
-// drainScrollback drains the screen's scrolled-off lines with their wrap flags.
-func drainScrollback(screen *vt.Screen) (lines [][]vt.WireRun, wrapped []bool) {
-	wrapped = screen.DrainedWrapped()
-	return screen.DrainScrollback(), wrapped
 }
 
 // buildFrame computes the next outbound frame under h.mu. Returns a nil frame
@@ -1714,7 +1707,7 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 		frame = h.builder.Build(h.screen, h.sizeEstablished, clients, writers, committedBefore)
 	}
 	if frame != nil && len(frame.scrollLines) > 0 {
-		h.scrollback.Append(frame.scrollLines, frame.scrollWrapped)
+		h.scrollback.Append(frame.scrollLines)
 	}
 	if frame != nil && h.scrollbackClearedPending {
 		frame.scrollbackCleared = true
@@ -1895,7 +1888,7 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 	for i := 0; i < len(frame.scrollLines); i += maxScrollLinesPerFrame {
 		end := min(i+maxScrollLinesPerFrame, len(frame.scrollLines))
 		scrollPayloads = append(scrollPayloads,
-			encodeScrollMsg(0, frame.scrollFirstIdx+uint64(i), frame.scrollLines[i:end]))
+			encodeScrollMsg(0, frame.scrollFirstIdx+uint64(i), historyRuns(frame.scrollLines[i:end])))
 	}
 
 	// Assemble the shared write sequence once (clipboard, screen, scroll

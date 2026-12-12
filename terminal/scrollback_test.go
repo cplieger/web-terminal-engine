@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
@@ -14,13 +15,26 @@ func makeLine(text string) []vt.WireRun {
 	return []vt.WireRun{{T: text, F: -1, B: -1, Uc: -1}}
 }
 
+// historyOf makes each line a history row that starts its own logical line.
+func historyOf(lines ...[]vt.WireRun) []vt.HistoryRow {
+	out := make([]vt.HistoryRow, len(lines))
+	for i, runs := range lines {
+		n := 0
+		for _, r := range runs {
+			n += utf8.RuneCountInString(r.T)
+		}
+		out[i] = vt.HistoryRow{Runs: runs, Text: uint16(n)}
+	}
+	return out
+}
+
 func TestScrollbackRing_Basic(t *testing.T) {
 	r := newScrollbackRing(5)
 	if r.Len() != 0 {
 		t.Fatalf("expected empty ring, got %d", r.Len())
 	}
 
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}...))
 	if r.Len() != 3 {
 		t.Fatalf("expected 3, got %d", r.Len())
 	}
@@ -36,8 +50,8 @@ func TestScrollbackRing_Basic(t *testing.T) {
 
 func TestScrollbackRing_Eviction(t *testing.T) {
 	r := newScrollbackRing(3)
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}, nil)
-	r.Append([][]vt.WireRun{makeLine("d"), makeLine("e")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}...))
+	r.Append(historyOf([][]vt.WireRun{makeLine("d"), makeLine("e")}...))
 
 	if r.Len() != 3 {
 		t.Fatalf("expected 3 (capped), got %d", r.Len())
@@ -50,7 +64,7 @@ func TestScrollbackRing_Eviction(t *testing.T) {
 
 func TestScrollbackRing_Clear(t *testing.T) {
 	r := newScrollbackRing(5)
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b")}...))
 	r.Clear()
 	if r.Len() != 0 {
 		t.Fatalf("expected 0 after clear, got %d", r.Len())
@@ -63,9 +77,9 @@ func TestScrollbackRing_Clear(t *testing.T) {
 func TestScrollbackRing_WrapAround(t *testing.T) {
 	r := newScrollbackRing(4)
 	// Fill completely
-	r.Append([][]vt.WireRun{makeLine("1"), makeLine("2"), makeLine("3"), makeLine("4")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("1"), makeLine("2"), makeLine("3"), makeLine("4")}...))
 	// Overwrite oldest two
-	r.Append([][]vt.WireRun{makeLine("5"), makeLine("6")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("5"), makeLine("6")}...))
 
 	lines := r.Lines()
 	if len(lines) != 4 {
@@ -98,7 +112,7 @@ func TestScrollbackRing_AbsoluteIndices(t *testing.T) {
 			for _, name := range names[i:min(i+3, n)] {
 				batch = append(batch, makeLine(name))
 			}
-			r.Append(batch, nil)
+			r.Append(historyOf(batch...))
 		}
 		return r
 	}
@@ -134,7 +148,7 @@ func TestScrollbackRing_AbsoluteIndices(t *testing.T) {
 // index so the caller can detect an eviction gap.
 func TestScrollbackRing_LinesFrom(t *testing.T) {
 	r := newScrollbackRing(5)
-	r.Append([][]vt.WireRun{makeLine("0"), makeLine("1"), makeLine("2"), makeLine("3"), makeLine("4")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("0"), makeLine("1"), makeLine("2"), makeLine("3"), makeLine("4")}...))
 
 	t.Run("exact alignment", func(t *testing.T) {
 		// Ask from index 2, get [2,3,4] starting at 2.
@@ -150,7 +164,7 @@ func TestScrollbackRing_LinesFrom(t *testing.T) {
 	})
 	t.Run("an evicted index clamps up and signals the gap", func(t *testing.T) {
 		// Force eviction: indices 0..1 drop out (cap 5, now 8 committed).
-		r.Append([][]vt.WireRun{makeLine("5"), makeLine("6"), makeLine("7")}, nil)
+		r.Append(historyOf([][]vt.WireRun{makeLine("5"), makeLine("6"), makeLine("7")}...))
 		if r.OldestIndex() != 3 {
 			t.Fatalf("oldest=%d, want 3", r.OldestIndex())
 		}
@@ -171,12 +185,12 @@ func TestScrollbackRing_LinesFrom(t *testing.T) {
 // within a session even after a clear.
 func TestScrollbackRing_ClearPreservesCommitted(t *testing.T) {
 	r := newScrollbackRing(5)
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b")}...))
 	r.Clear()
 	if r.Committed() != 2 {
 		t.Fatalf("after clear: committed=%d, want 2 (preserved)", r.Committed())
 	}
-	r.Append([][]vt.WireRun{makeLine("c")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("c")}...))
 	if r.Committed() != 3 {
 		t.Fatalf("append after clear: committed=%d, want 3 (index 2 not reused)", r.Committed())
 	}
@@ -187,7 +201,7 @@ func TestScrollbackRing_ClearPreservesCommitted(t *testing.T) {
 // correct; nothing is retained for replay.
 func TestScrollbackRing_ZeroCapacityAdvancesCommitted(t *testing.T) {
 	r := newScrollbackRing(0)
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}...))
 	if r.Committed() != 3 {
 		t.Fatalf("zero-cap committed=%d, want 3", r.Committed())
 	}
@@ -221,7 +235,7 @@ func TestScrollbackRing_GrowsOnDemand(t *testing.T) {
 		t.Errorf("fresh ring allocated %d slots; want 0", got)
 	}
 
-	r.Append([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b"), makeLine("c")}...))
 	if got := r.Len(); got != 3 {
 		t.Fatalf("retained %d lines, want 3", got)
 	}
@@ -250,7 +264,7 @@ func TestScrollbackRing_GrowsThenWraps(t *testing.T) {
 	const capacity = 4
 	r := newScrollbackRing(capacity)
 	for i := range 10 {
-		r.Append([][]vt.WireRun{makeLine(fmt.Sprintf("L%d", i))}, nil)
+		r.Append(historyOf([][]vt.WireRun{makeLine(fmt.Sprintf("L%d", i))}...))
 
 		wantLen := min(i+1, capacity)
 		if got := r.Len(); got != wantLen {
@@ -281,7 +295,7 @@ func TestScrollbackRing_GrowsThenWraps(t *testing.T) {
 // nil, not buf[:0], frees the retained rows.
 func TestScrollbackRing_ClearReleasesAndRegrows(t *testing.T) {
 	r := newScrollbackRing(10)
-	r.Append([][]vt.WireRun{makeLine("old1"), makeLine("old2"), makeLine("old3")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("old1"), makeLine("old2"), makeLine("old3")}...))
 	r.Clear()
 	if got := len(r.buf); got != 0 {
 		t.Errorf("buffer length %d after Clear; want 0, or the next append reads back a stale row", got)
@@ -290,7 +304,7 @@ func TestScrollbackRing_ClearReleasesAndRegrows(t *testing.T) {
 		t.Errorf("buffer still holds a %d-slot array after Clear; want it released so the rows can be freed", got)
 	}
 
-	r.Append([][]vt.WireRun{makeLine("new1")}, nil)
+	r.Append(historyOf([][]vt.WireRun{makeLine("new1")}...))
 	if got := lineTexts(r.Lines()); !slices.Equal(got, []string{"new1"}) {
 		t.Errorf("Lines() = %v after clear+append, want [new1] (a stale row means the buffer outlived its contents)", got)
 	}
@@ -334,7 +348,7 @@ func TestScrollbackRing_AccessorsCopyLines(t *testing.T) {
 
 	newRing := func() *scrollbackRing {
 		r := newScrollbackRing(5)
-		r.Append([][]vt.WireRun{makeLine(original), makeLine("b"), makeLine("c")}, nil)
+		r.Append(historyOf([][]vt.WireRun{makeLine(original), makeLine("b"), makeLine("c")}...))
 		return r
 	}
 
@@ -372,7 +386,7 @@ func TestScrollbackRing_AccessorsCopyLines(t *testing.T) {
 		// arrive as a nil slice; copying must not turn that into a non-nil
 		// empty slice, which encodes as [] rather than null on the wire.
 		r := newScrollbackRing(2)
-		r.Append([][]vt.WireRun{nil}, nil)
+		r.Append(historyOf([][]vt.WireRun{nil}...))
 		if lines := r.Lines(); len(lines) != 1 || lines[0] != nil {
 			t.Errorf("Lines() = %#v, want exactly one nil line", lines)
 		}

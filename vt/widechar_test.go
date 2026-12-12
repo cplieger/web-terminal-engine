@@ -215,9 +215,9 @@ func TestScrollbackDrainWideChars(t *testing.T) {
 		s.Write([]byte("漢字\n"))
 	}
 	d := s.DrainScrollback()
-	for i, runs := range d {
+	for i, row := range d {
 		totalCols := 0
-		for _, run := range runs {
+		for _, run := range row.Runs {
 			totalCols += len([]rune(run.T))
 		}
 		if totalCols != 4 {
@@ -240,9 +240,9 @@ func TestScrollbackDrainWideCharsWidth1(t *testing.T) {
 		s.Write([]byte("漢"))
 	}
 	d := s.DrainScrollback()
-	for i, runs := range d {
+	for i, row := range d {
 		totalCols := 0
-		for _, run := range runs {
+		for _, run := range row.Runs {
 			totalCols += len([]rune(run.T))
 		}
 		if totalCols != 1 {

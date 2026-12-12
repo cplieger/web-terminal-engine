@@ -173,7 +173,8 @@ func TestFlushScheduler_isolatedEchoBeatsTickAlignment(t *testing.T) {
 // TestFlushScheduler_sustainedOutputRetainsBatching pins the other half of
 // completion criterion (2): once a burst is active, another dirty poke waits
 // for the remainder of flushInterval instead of producing an unbounded frame
-// rate. The tolerance covers delivery time between dispatch and this reader.
+// rate. The clock starts before the first poke, because the window opens when
+// the first pass ends, which this reader cannot observe.
 func TestFlushScheduler_sustainedOutputRetainsBatching(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	t.Cleanup(h.Close)
@@ -196,15 +197,14 @@ func TestFlushScheduler_sustainedOutputRetainsBatching(t *testing.T) {
 	results := startWSReader(t, ws)
 	readUntilQuiet(t, results, 200*time.Millisecond)
 
+	firstDirtyAt := time.Now()
 	h.handlePTYData([]byte("first"))
 	readFrameWithin(t, results, 5*time.Second)
-	secondDirtyAt := time.Now()
 	h.handlePTYData([]byte("second"))
 	readFrameWithin(t, results, 5*time.Second)
 
-	const deliverySlack = 10 * time.Millisecond
-	if elapsed := time.Since(secondDirtyAt); elapsed < flushInterval-deliverySlack {
-		t.Fatalf("second sustained frame arrived after %v, want >= %v (flushInterval minus delivery slack)", elapsed, flushInterval-deliverySlack)
+	if elapsed := time.Since(firstDirtyAt); elapsed < flushInterval {
+		t.Fatalf("second sustained frame arrived %v after the first poke, want >= flushInterval (%v)", elapsed, flushInterval)
 	}
 }
 

@@ -189,7 +189,7 @@ func TestBuild_AbsoluteIndexIntegrity(t *testing.T) {
 		}
 		// Client applies committed history at firstIdx+i ...
 		for i, line := range frame.scrollLines {
-			client[frame.scrollFirstIdx+uint64(i)] = line
+			client[frame.scrollFirstIdx+uint64(i)] = line.Runs
 		}
 		// ... and changed window rows at base+y. Idempotent by abs index.
 		for _, y := range frame.changed {
@@ -198,7 +198,7 @@ func TestBuild_AbsoluteIndexIntegrity(t *testing.T) {
 			}
 		}
 		if len(frame.scrollLines) > 0 {
-			ring.Append(frame.scrollLines, nil)
+			ring.Append(frame.scrollLines)
 		}
 	}
 

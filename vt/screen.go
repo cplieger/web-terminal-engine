@@ -47,11 +47,8 @@ type Screen struct {
 	// Drained holds the main-screen lines scrolled off since the last
 	// DrainScrollback, all of them main-screen history: alternate-screen rows
 	// never enter it, and only a scrollback erase (ED 3, RIS) drops it.
-	Drained [][]WireRun
-	// drainedWrapped[i] is the wrapped flag Drained[i] carried as it left the
-	// screen: whether it soft-wraps from the line drained before it.
-	drainedWrapped []bool
-	Cells          [][]Cell
+	Drained []HistoryRow
+	Cells   [][]Cell
 	// wrapped[y] marks row y as a soft-wrap continuation of row y-1. A width
 	// change joins rows on it (reflow.go) and the autolinker chains them, so a
 	// stale true merges unrelated lines: every site that moves whole rows moves
@@ -366,24 +363,14 @@ func (s *Screen) Write(dt []byte) (int, error) {
 }
 
 // DrainScrollback returns and clears accumulated scrolled-off lines.
-func (s *Screen) DrainScrollback() [][]WireRun {
+func (s *Screen) DrainScrollback() []HistoryRow {
 	d := s.Drained
 	s.dropDrained()
 	return d
 }
 
-// DrainedWrapped reports, for each line in Drained, whether it soft-wraps from
-// the line before it. The result is a copy aligned to Drained; read it before
-// DrainScrollback, which clears both.
-func (s *Screen) DrainedWrapped() []bool {
-	out := make([]bool, len(s.Drained))
-	copy(out, s.drainedWrapped)
-	return out
-}
-
 func (s *Screen) dropDrained() {
 	s.Drained = nil
-	s.drainedWrapped = nil
 }
 
 // MainScreenText returns the main screen as plain text, one string per row,
@@ -886,8 +873,11 @@ func (s *Screen) drainTopRow() bool {
 	// for chain joining, read once for both.
 	continuesBelow := len(s.wrapped) > 1 && s.wrapped[1]
 	runs := s.stampAutolinks(0, s.cellsToRuns(s.Cells[0], continuesBelow))
-	s.Drained = append(s.Drained, runs)
-	s.drainedWrapped = append(s.drainedWrapped, len(s.wrapped) > 0 && s.wrapped[0])
+	s.Drained = append(s.Drained, HistoryRow{
+		Runs:    runs,
+		Text:    historyTextLen(s.Cells[0], continuesBelow),
+		Wrapped: len(s.wrapped) > 0 && s.wrapped[0],
+	})
 	if continuesBelow {
 		s.drainTail = append(s.drainTail, rowMatchText(s.Cells[0]))
 		if len(s.drainTail) > maxAutolinkRows-1 {

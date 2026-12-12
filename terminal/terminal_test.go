@@ -1055,7 +1055,7 @@ func TestDispatchFrame_scrollOnlyEmitsScrollNotScreen(t *testing.T) {
 
 	frame := &flushFrame{
 		clients:        map[*websocket.Conn]uint64{server: 0},
-		scrollLines:    [][]vt.WireRun{makeLine("scrolled")},
+		scrollLines:    historyOf(makeLine("scrolled")),
 		scrollFirstIdx: 0,
 		screenHeight:   3,
 	}
@@ -1134,7 +1134,7 @@ func TestDispatchFrame_largeScrollBurstSplitsIntoChunks(t *testing.T) {
 	}
 	frame := &flushFrame{
 		clients:        map[*websocket.Conn]uint64{server: 0},
-		scrollLines:    lines,
+		scrollLines:    historyOf(lines...),
 		scrollFirstIdx: firstIdx,
 		screenHeight:   3,
 	}
@@ -1206,7 +1206,7 @@ func TestHandleResume_replayStartsAfterHaveThrough(t *testing.T) {
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
 
-	h.scrollback.Append([][]vt.WireRun{makeLine("L0"), makeLine("L1"), makeLine("L2")}, nil)
+	h.scrollback.Append(historyOf([][]vt.WireRun{makeLine("L0"), makeLine("L1"), makeLine("L2")}...))
 
 	h.handleResume(server, &clientState{}, "sid", 0, 0, nil) // client already holds index 0
 
@@ -1243,7 +1243,7 @@ func TestHandleResume_replayChunkBoundaryEmitsSingleFrame(t *testing.T) {
 	for i := range lines {
 		lines[i] = makeLine("x")
 	}
-	h.scrollback.Append(lines, nil)
+	h.scrollback.Append(historyOf(lines...))
 
 	h.handleResume(server, &clientState{}, "sid", -1, 0, nil) // -1 ⇒ replay everything from index 0
 
@@ -1267,7 +1267,7 @@ func TestHandleResume_replayChunksCarryAscendingAbsoluteIndices(t *testing.T) {
 	for i := range lines {
 		lines[i] = makeLine("x")
 	}
-	h.scrollback.Append(lines, nil)
+	h.scrollback.Append(historyOf(lines...))
 
 	h.handleResume(server, &clientState{}, "sid", -1, 0, nil) // replay all from index 0
 
@@ -1404,7 +1404,7 @@ func TestHandleResume_frameOrderByAltState(t *testing.T) {
 
 			// Commit history the resuming client does not yet hold, so a scroll
 			// replay is generated alongside the window frame.
-			h.scrollback.Append([][]vt.WireRun{makeLine("L0"), makeLine("L1"), makeLine("L2")}, nil)
+			h.scrollback.Append(historyOf([][]vt.WireRun{makeLine("L0"), makeLine("L1"), makeLine("L2")}...))
 			// The window frame must carry this live alt state in both arms.
 			h.screen.InAltScreen = tc.inAlt
 

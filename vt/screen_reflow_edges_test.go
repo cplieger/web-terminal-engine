@@ -22,9 +22,8 @@ func historyLines(s *Screen) []string {
 		started = true
 		line.WriteString(text)
 	}
-	drainedWrapped := s.DrainedWrapped()
-	for i, runs := range s.Drained {
-		add(wireRowText(runs), drainedWrapped[i])
+	for _, row := range s.Drained {
+		add(wireRowText(row.Runs), row.Wrapped)
 	}
 	for y, row := range s.Cells {
 		var b strings.Builder

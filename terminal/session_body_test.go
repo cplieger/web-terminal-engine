@@ -23,9 +23,9 @@ func TestSessionBodiesRefuseWhatTheyCannotRepresent(t *testing.T) {
 
 	routes := []struct {
 		name, path, valid string
-		// text holds the same body with a raw invalid byte, an escaped lone
-		// surrogate and an escaped noncharacter, each where a string sits.
-		text  [3]string
+		// text holds the same body with a raw invalid byte and an escaped lone
+		// surrogate, each where a string sits.
+		text  [2]string
 		limit int
 	}{
 		{"title", "/" + sid + "/title", `{"title":"shell"}`, texts(`{"title":"a`, `b"}`), 4096},
@@ -37,7 +37,7 @@ func TestSessionBodiesRefuseWhatTheyCannotRepresent(t *testing.T) {
 		},
 		{"seen", "/" + sid + "/seen", `{"seq":0}`, texts(`{"se`, `q":0}`), 256},
 	}
-	const textRefusal = "body holds invalid UTF-8, a lone surrogate or a noncharacter"
+	const textRefusal = "body holds invalid UTF-8 or a lone surrogate"
 	put := func(path, body string) (int, map[string]string) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, SessionsPath+path, strings.NewReader(body)))
@@ -61,7 +61,6 @@ func TestSessionBodiesRefuseWhatTheyCannotRepresent(t *testing.T) {
 			{"a repeated member", open + "," + first + "}", "body repeats a member"},
 			{"invalid UTF-8", rt.text[0], textRefusal},
 			{"a lone surrogate", rt.text[1], textRefusal},
-			{"a noncharacter", rt.text[2], textRefusal},
 			{"a second value", rt.valid + rt.valid, "unexpected data after the body"},
 			{"trailing garbage", rt.valid + " tail", "unexpected data after the body"},
 			{"an empty body", "", "empty body"},
@@ -76,8 +75,37 @@ func TestSessionBodiesRefuseWhatTheyCannotRepresent(t *testing.T) {
 	}
 }
 
-// texts puts a raw 0xFF byte, an escaped lone surrogate and an escaped
-// noncharacter between before and after.
-func texts(before, after string) [3]string {
-	return [3]string{before + "\xff" + after, before + `\ud800` + after, before + `\ufdd0` + after}
+// texts puts a raw 0xFF byte and an escaped lone surrogate between before and
+// after.
+func texts(before, after string) [2]string {
+	return [2]string{before + "\xff" + after, before + `\ud800` + after}
+}
+
+// TestSessionTitlesKeepNoncharacters: a noncharacter is Unicode text, so both
+// title routes store it, raw or escaped, as sent.
+func TestSessionTitlesKeepNoncharacters(t *testing.T) {
+	m := seenManager(t)
+	id, _ := seenSession(t, m)
+	mux := http.NewServeMux()
+	MountSessionRoutes(mux, SessionHandlers{WS: m.WebSocketHandler(), REST: m.RESTHandler(), Events: m.EventsHandler()})
+	put := func(route, body string) int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, SessionsPath+"/"+string(id)+route, strings.NewReader(body)))
+		return rec.Code
+	}
+	if got := put("/pinned-title", `{"title":"a\ufdd0b`+"\uffff"+`c"}`); got != http.StatusNoContent {
+		t.Fatalf("pinned title with escaped noncharacters = %d, want 204", got)
+	}
+	if got, want := listedInfo(t, m, id).PinnedTitle, "a\ufdd0b\uffffc"; got != want {
+		t.Errorf("PinnedTitle = %q, want %q", got, want)
+	}
+	if got := put("/pinned-title", "{\"title\":\"x\U0001FFFEy\"}"); got != http.StatusNoContent {
+		t.Fatalf("pinned title with a raw plane-1 noncharacter = %d, want 204", got)
+	}
+	if got, want := listedInfo(t, m, id).PinnedTitle, "x\U0001FFFEy"; got != want {
+		t.Errorf("PinnedTitle = %q, want %q", got, want)
+	}
+	if got := put("/title", `{"title":"t\ufffe"}`); got != http.StatusNoContent {
+		t.Errorf("title with an escaped noncharacter = %d, want 204", got)
+	}
 }

@@ -206,7 +206,7 @@ func TestSetLayoutRoute(t *testing.T) {
 		{"no selected field", `{"left":` + q(a) + `,"right":null,"handle":0.5,"open":false}`, http.StatusBadRequest, "must carry", flatLayout{}},
 		{"handle as a string", `{"left":` + q(a) + `,"right":null,"selected":"left","handle":"0.5","open":false}`, http.StatusBadRequest, "invalid body", flatLayout{}},
 		{"not JSON", `<layout/>`, http.StatusBadRequest, "invalid body", flatLayout{}},
-		{"empty body", ``, http.StatusBadRequest, "invalid body", flatLayout{}},
+		{"empty body", ``, http.StatusBadRequest, "empty body", flatLayout{}},
 		{"left names an id that is not a session", `{"left":"nope","right":null,"selected":"left","handle":0.5,"open":false}`, http.StatusConflict, "not live", flatLayout{}},
 		{"right names a closed session", `{"left":` + q(a) + `,"right":` + q(closed) + `,"selected":"right","handle":0.5,"open":true}`, http.StatusConflict, "not live", flatLayout{}},
 	}

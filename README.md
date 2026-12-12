@@ -134,7 +134,7 @@ The engine reads these sequences and does nothing with them:
 - [Restoring sessions](docs/session-restore.md) covers saving the session set and bringing it back after a restart.
 - [Program resume](docs/program-resume.md) covers the commands programs report over OSC 7577, their records and how to resume them.
 - [Security for embedders](docs/security-model.md) covers origins, session ids, caching, logs and program resume tokens.
-- [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging and restoring after a reload.
+- [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging, re-wrapping on a width change and restoring after a reload.
 - [Colors, links and input](docs/rendering.md) covers the palette, contrast, character width, links, keyboard and mouse.
 - [Wire protocol and compatibility](docs/wire-protocol.md) covers frames, revisions and the manifest.
 - [Unsupported VT features](docs/non-goals.md) lists what the engine leaves out and why.

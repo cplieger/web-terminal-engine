@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import fc from "fast-check";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { decodeWireBinary } from "./wire-binary.js";
 
 // The decoder warns once per dropped frame, and these properties drop about
@@ -153,28 +154,26 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
         fc.record({
           ack: fc.nat(1_000_000),
           below: fc.nat(Number.MAX_SAFE_INTEGER),
-          points: fc.array(
-            fc.tuple(fc.nat(Number.MAX_SAFE_INTEGER), fc.nat(Number.MAX_SAFE_INTEGER)),
-            {
-              maxLength: 40,
-            },
-          ),
+          complete: fc.boolean(),
+          // Ascending in both fields, as the server sends them; a step reaches
+          // multi-byte uvarints.
+          steps: fc.array(fc.tuple(fc.nat(2 ** 40), fc.nat(2 ** 40)), { maxLength: 40 }),
         }),
         (r) => {
-          const buf = new ArrayBuffer(19 + 16 * r.points.length);
-          const dv = new DataView(buf);
-          dv.setUint8(0, 11); // MSG_SUPERSEDE
-          dv.setBigUint64(1, BigInt(r.ack), true);
-          dv.setBigUint64(9, BigInt(r.below), true);
-          dv.setUint16(17, r.points.length, true);
-          r.points.forEach(([o, n], i) => {
-            dv.setBigUint64(19 + 16 * i, BigInt(o), true);
-            dv.setBigUint64(27 + 16 * i, BigInt(n), true);
-          });
+          const points: [number, number][] = [];
+          let o = 0;
+          let n = 0;
+          for (const [dOld, dNew] of r.steps) {
+            o += dOld;
+            n += dNew;
+            points.push([o, n]);
+          }
+          const buf = supersedeFrame(r.below, points, { complete: r.complete, ack: r.ack });
           expect(decodeWireBinary(buf)).toEqual({
             type: "supersede",
             below: r.below,
-            points: r.points,
+            complete: r.complete,
+            points,
             inputAck: r.ack,
           });
         },

@@ -150,36 +150,17 @@ func TestComposeTranslation(t *testing.T) {
 	}
 }
 
-func TestCapSupersedePointsKeepsTheOldestAndTheNewest(t *testing.T) {
-	points := make([]supersedePoint, maxSupersedePoints+500)
-	for i := range points {
-		points[i] = supersedePoint{uint64(i), uint64(2 * i)}
-	}
-	got := capSupersedePoints(points)
-	if len(got) != maxSupersedePoints {
-		t.Fatalf("kept %d points, want %d", len(got), maxSupersedePoints)
-	}
-	if got[0] != points[0] {
-		t.Errorf("first kept point = %v, want the oldest %v", got[0], points[0])
-	}
-	if got[1] != points[501] {
-		t.Errorf("second kept point = %v, want %v, the oldest of the newest %d", got[1], points[501], maxSupersedePoints-1)
-	}
-	if got[len(got)-1] != points[len(points)-1] {
-		t.Errorf("last kept point = %v, want the newest %v", got[len(got)-1], points[len(points)-1])
-	}
-}
-
-func TestEncodeSupersedeMsgCapsItsPoints(t *testing.T) {
-	points := make([]supersedePoint, maxSupersedePoints+1)
-	for i := range points {
-		points[i] = supersedePoint{uint64(i), uint64(i)}
-	}
-	frame := encodeSupersedeMsg(0, supersedeMap{below: 1, points: points})
-	if want := 19 + 16*maxSupersedePoints; len(frame) != want {
-		t.Errorf("frame is %d bytes, want %d (header, below, count and %d points)", len(frame), want, maxSupersedePoints)
-	}
-	if n := int(frame[17]) | int(frame[18])<<8; n != maxSupersedePoints {
-		t.Errorf("point count field = %d, want %d", n, maxSupersedePoints)
+func TestComposeTranslationIsCompleteOnlyWhenBothAre(t *testing.T) {
+	m := lineModel{rows: [][3]uint64{{2, 1, 3}}, bases: [3]uint64{0, 10, 20}}
+	for _, c := range []struct{ a, b, want bool }{{true, true, true}, {true, false, false}, {false, true, false}} {
+		a, b := m.relayoutMap(0, 1), m.relayoutMap(1, 2)
+		a.complete, b.complete = c.a, c.b
+		if got := composeTranslation(a, b).complete; got != c.want {
+			t.Errorf("compose(complete %v, complete %v).complete = %v, want %v", c.a, c.b, got, c.want)
+		}
+		a.points = nil
+		if got := composeTranslation(a, b).complete; got != c.want {
+			t.Errorf("compose without a's points (complete %v, complete %v).complete = %v, want %v", c.a, c.b, got, c.want)
+		}
 	}
 }

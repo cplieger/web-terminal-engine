@@ -570,4 +570,34 @@ describe("render: the top-of-store marker", () => {
     await flush();
     expect(topMarker()).toBeNull();
   });
+
+  /** A paging client that holds the session from index 0 when a width change
+   *  re-commits its history at 300: the supersede, then the tail from 300. */
+  async function widened(complete: boolean): Promise<void> {
+    render.handleScroll(scrollMsg(0, 100));
+    render.handleScreen(screenMsg(100, 4));
+    render.applyResumeTransition({
+      serverEpoch: null,
+      committed: 104,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: -1,
+      sentReplayMax: 2000,
+    });
+    await flush();
+    render.handleSupersede({ type: "supersede", below: 300, complete, points: [] });
+    render.handleScroll(scrollMsg(300, 50));
+    render.handleScreen(screenMsg(350, 4));
+    await flush();
+  }
+
+  it("shows nothing once a width change re-laid a history the server never trimmed", async () => {
+    await widened(true);
+    expect(topMarker()).toBeNull();
+  });
+
+  it("says TRIMMED once a width change re-laid a history the server had trimmed", async () => {
+    await widened(false);
+    expect(topMarker()).toEqual({ label: "earlier output trimmed", trimmed: true });
+  });
 });

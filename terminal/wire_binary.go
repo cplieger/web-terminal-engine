@@ -366,18 +366,27 @@ func encodeGridMsg(cols, rows int) []byte {
 }
 
 // encodeSupersedeMsg builds a supersede frame: after the header, [8B] below,
-// [2B] the point count, then each point as [8B] old and [8B] new index. At
-// most maxSupersedePoints points are written (capSupersedePoints).
+// [1B] flags (bit 0: complete), [4B] the point count, then each point as two
+// uvarints, its old and new index less the previous point's (the first less
+// zero). Every point is written, so the translation is exact over the whole
+// history; points ascend in both fields, so no delta is negative.
 func encodeSupersedeMsg(ack uint64, m supersedeMap) []byte {
-	points := capSupersedePoints(m.points)
-	buf := make([]byte, 0, 19+16*len(points))
+	buf := make([]byte, 0, 22+4*len(m.points))
 	buf = append(buf, wireMsgSupersede)
 	buf = binary.LittleEndian.AppendUint64(buf, ack)
 	buf = binary.LittleEndian.AppendUint64(buf, m.below)
-	buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(points)))
-	for _, p := range points {
-		buf = binary.LittleEndian.AppendUint64(buf, p.oldIdx)
-		buf = binary.LittleEndian.AppendUint64(buf, p.newIdx)
+	var flags byte
+	if m.complete {
+		flags = 1
+	}
+	buf = append(buf, flags)
+	// #nosec G115 -- a map holds at most one point per row of the buffer it re-laid
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(m.points)))
+	var prev supersedePoint
+	for _, p := range m.points {
+		buf = binary.AppendUvarint(buf, p.oldIdx-prev.oldIdx)
+		buf = binary.AppendUvarint(buf, p.newIdx-prev.newIdx)
+		prev = p
 	}
 	return buf
 }

@@ -10,6 +10,9 @@ import (
 // and what a width change needs to lay it out again.
 type HistoryRow struct {
 	Runs []WireRun
+	// marks is each cell's state the runs do not carry, nil when no cell has
+	// any, so a row brought back onto the screen keeps it.
+	marks []cellMark
 	// Text is how many leading cells of the row are line text. Cells past it
 	// on a line's last row are paint, and a row the next row continues drops
 	// the pad autowrap left before a wide character that did not fit. The runs
@@ -19,6 +22,51 @@ type HistoryRow struct {
 	// Wrapped reports that the row soft-wraps from the row before it, set only
 	// by autowrap; a row without it starts a logical line.
 	Wrapped bool
+}
+
+// cellMark is a cell's protection and whether it holds a wide character cut
+// off from its right half (Cell.wideCut).
+type cellMark uint8
+
+const (
+	markProtected cellMark = 1 << iota
+	markIsoProtected
+	markWideCut
+)
+
+// cellMarks is HistoryRow.marks for row.
+func cellMarks(row []Cell) []cellMark {
+	var marks []cellMark
+	for x := range row {
+		c := &row[x]
+		var m cellMark
+		if c.Protected {
+			m |= markProtected
+		}
+		if c.IsoProtected {
+			m |= markIsoProtected
+		}
+		if c.wideCut {
+			m |= markWideCut
+		}
+		if m != 0 {
+			if marks == nil {
+				marks = make([]cellMark, len(row))
+			}
+			marks[x] = m
+		}
+	}
+	return marks
+}
+
+// cut reports whether r holds a wide character cut off from its right half.
+func (r *HistoryRow) cut() bool {
+	for _, m := range r.marks {
+		if m&markWideCut != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // historyTextLen is HistoryRow.Text for row: up to its last text cell, or, when
@@ -39,8 +87,8 @@ type HistoryLayout struct {
 	// Rows is the history to keep at the new width, oldest first: the rows
 	// given and Drained's, re-wrapped, less those moved onto the screen and
 	// those the fit sent to the new Drained. It may share the backing array
-	// of the rows given. When Changed is false it is the rows given and
-	// Drained keeps its rows.
+	// of the rows given. When Changed is false it is nil: the history given
+	// and Drained stand as they were.
 	Rows []HistoryRow
 	// Points maps row positions in the buffer before the resize to positions
 	// after it (IndexPoint); nil when Changed is false.
@@ -60,19 +108,19 @@ type IndexPoint struct{ Old, New int }
 // ResizeHistory resizes the screen as Resize does and, on a width change,
 // re-wraps history with the main screen as one buffer, as xterm.js does: rows
 // a soft wrap joined re-join and a row that began a line never does. history
-// is the retained history, oldest first, excluding Drained, and is not
-// modified. When the re-laid screen holds fewer rows than before, the newest
+// returns the retained history, oldest first, excluding Drained, which is not
+// modified; it is called only when the resize re-wraps. When the re-laid screen holds fewer rows than before, the newest
 // history rows move back onto its top, so a widening adds no blank rows below
 // the cursor while history lasts. Under the alternate screen this applies to
 // the saved main screen.
-func (s *Screen) ResizeHistory(rows, cols int, history []HistoryRow) HistoryLayout {
+func (s *Screen) ResizeHistory(rows, cols int, history func() []HistoryRow) HistoryLayout {
 	cols = capDimension(max(cols, 1))
 	if cols == s.Width || s.InAltScreen && s.savedMainCells == nil {
 		s.Resize(rows, cols)
-		return HistoryLayout{Rows: history}
+		return HistoryLayout{}
 	}
 	rows = capDimension(max(rows, 1))
-	src := historySeq{history, s.Drained}
+	src := historySeq{history(), s.Drained}
 	var g reflowGrid
 	if s.InAltScreen {
 		g = s.savedMainGrid()
@@ -106,7 +154,7 @@ func (s *Screen) ResizeHistory(rows, cols int, history []HistoryRow) HistoryLayo
 		s.settleResize(true, cols)
 	}
 	if !changed {
-		return HistoryLayout{Rows: history}
+		return HistoryLayout{}
 	}
 	return HistoryLayout{Rows: kept, Points: hw.points, Changed: true}
 }
@@ -230,6 +278,11 @@ func historyCells(r HistoryRow, width int, continued bool) []Cell {
 	for x := range text {
 		row[x].drawn = true
 	}
+	for x, m := range r.marks {
+		if x < len(row) {
+			row[x].Protected, row[x].IsoProtected, row[x].wideCut = m&markProtected != 0, m&markIsoProtected != 0, m&markWideCut != 0
+		}
+	}
 	if continued && n > 0 && text == n-1 {
 		row[n-1].widePad, row[n-1].drawn = true, false
 	}
@@ -237,7 +290,10 @@ func historyCells(r HistoryRow, width int, continued bool) []Cell {
 }
 
 // wireSpacer is the rune cellsToRuns writes for a wide character's right half.
-const wireSpacer = '\uFFFF'
+const (
+	wireSpacer     = '\uFFFF'
+	wireSpacerText = string(wireSpacer)
+)
 
 func runCells(runs []WireRun) int {
 	n := 0
@@ -291,7 +347,7 @@ type lineSeg struct {
 
 func (g lineSeg) ascii() bool { return g.text[0] < utf8.RuneSelf }
 
-func (g lineSeg) spacer() bool { return g.text == string(wireSpacer) }
+func (g lineSeg) spacer() bool { return g.text == wireSpacerText }
 
 // appendSegs appends run's text to segs and returns its cell count.
 func appendSegs(segs []lineSeg, run *WireRun) (out []lineSeg, cells int) {
@@ -352,14 +408,22 @@ type historyWrap struct {
 	line   []lineSeg
 	tail   []lineSeg
 	row    []lineSeg
-	blank  WireRun
-	cols   int
-	oldPos int
-	newPos int
-	// x is the cells placed on row, wrapped the flag row will carry.
+	// lineMarks and tailMarks are line's and tail's cell marks while marked;
+	// rowMarks is row's, up to its last marked cell.
+	lineMarks []cellMark
+	tailMarks []cellMark
+	rowMarks  []cellMark
+	blank     WireRun
+	cols      int
+	oldPos    int
+	newPos    int
+	// x is the cells placed on row, at the line cells read, wrapped the flag
+	// row will carry.
 	x       int
+	at      int
 	wrapped bool
 	changed bool
+	marked  bool
 }
 
 // rewrap lays out src's rows before end.
@@ -369,7 +433,7 @@ func (hw *historyWrap) rewrap(end int) {
 		for stop < end && hw.src.at(stop).Wrapped {
 			stop++
 		}
-		if r := hw.src.at(start); stop-start == 1 && int(r.Text) <= hw.cols && runCells(r.Runs) <= hw.cols {
+		if r := hw.src.at(start); stop-start == 1 && int(r.Text) <= hw.cols && runCells(r.Runs) <= hw.cols && !r.cut() {
 			if hw.out != nil {
 				hw.out = append(hw.out, r)
 			}
@@ -445,7 +509,8 @@ func (hw *historyWrap) point(o, n int) {
 // out.
 func (hw *historyWrap) wrapLine(start, stop int) {
 	line, tail := hw.readLine(start, stop)
-	hw.wrapped, hw.x = hw.src.at(start).Wrapped, 0
+	hw.readMarks(start, stop)
+	hw.wrapped, hw.x, hw.at = hw.src.at(start).Wrapped, 0, 0
 	for i := 0; i < len(line); {
 		g := line[i]
 		if g.ascii() {
@@ -461,8 +526,62 @@ func (hw *historyWrap) wrapLine(start, stop int) {
 		i += w
 	}
 	paint, _ := splitSegs(tail, hw.cols-hw.x)
+	for k := range min(hw.cols-hw.x, len(hw.tailMarks)) {
+		hw.mark(hw.x+k, hw.tailMarks[k])
+	}
 	hw.row = append(hw.row, paint...)
 	hw.emit(false)
+}
+
+// readMarks reads the marks of src's rows start to stop as readLine reads
+// their cells: lineMarks for the text, tailMarks for the last row's paint.
+func (hw *historyWrap) readMarks(start, stop int) {
+	hw.lineMarks, hw.tailMarks, hw.marked = hw.lineMarks[:0], hw.tailMarks[:0], false
+	for i := start; i < stop && !hw.marked; i++ {
+		hw.marked = hw.src.at(i).marks != nil
+	}
+	if !hw.marked {
+		return
+	}
+	for i := start; i < stop; i++ {
+		r := hw.src.at(i)
+		text := int(r.Text)
+		hw.lineMarks = appendMarks(hw.lineMarks, r.marks, 0, text)
+		if i == stop-1 {
+			hw.tailMarks = appendMarks(hw.tailMarks, r.marks, text, runCells(r.Runs))
+		}
+	}
+}
+
+// lineMark is the mark of the line's cell i.
+func (hw *historyWrap) lineMark(i int) cellMark {
+	if i < len(hw.lineMarks) {
+		return hw.lineMarks[i]
+	}
+	return 0
+}
+
+// mark gives row's cell x the mark m.
+func (hw *historyWrap) mark(x int, m cellMark) {
+	if m == 0 {
+		return
+	}
+	for len(hw.rowMarks) <= x {
+		hw.rowMarks = append(hw.rowMarks, 0)
+	}
+	hw.rowMarks[x] = m
+}
+
+// appendMarks appends marks' cells from to to, unmarked past its end.
+func appendMarks(dst, marks []cellMark, from, to int) []cellMark {
+	for k := from; k < to; k++ {
+		var m cellMark
+		if k < len(marks) {
+			m = marks[k]
+		}
+		dst = append(dst, m)
+	}
+	return dst
 }
 
 // readLine reads src's rows start to stop as one line: its text is each
@@ -500,7 +619,12 @@ func (hw *historyWrap) placeASCII(g lineSeg) {
 		}
 		take := min(hw.cols-hw.x, len(t))
 		hw.row = append(hw.row, lineSeg{g.run, t[:take], off, take})
-		hw.x, t = hw.x+take, t[take:]
+		if hw.marked {
+			for k := range take {
+				hw.mark(hw.x+k, hw.lineMark(hw.at+k))
+			}
+		}
+		hw.x, hw.at, t = hw.x+take, hw.at+take, t[take:]
 		if off >= 0 {
 			off += take
 		}
@@ -508,9 +632,16 @@ func (hw *historyWrap) placeASCII(g lineSeg) {
 }
 
 // placeRune lays out one character of w cells, wrapping before it when it
-// does not fit, after the pad autowrap leaves in a column it cannot use.
+// does not fit, after the pad autowrap leaves in a column it cannot use. A
+// wide character cut off from its right half takes two columns again, as
+// reflow.go cellSpan does.
 func (hw *historyWrap) placeRune(char []lineSeg, w int) {
-	if hw.x+w > hw.cols && hw.x > 0 {
+	m := hw.lineMark(hw.at)
+	span := w
+	if m&markWideCut != 0 && hw.cols > 1 {
+		span = 2
+	}
+	if hw.x+span > hw.cols && hw.x > 0 {
 		if hw.x < hw.cols {
 			pad := *char[0].run
 			pad.U, pad.A = "", pad.A&^AttrAutolink
@@ -521,14 +652,33 @@ func (hw *historyWrap) placeRune(char []lineSeg, w int) {
 	// On a one-column row a wide character keeps its glyph, as reflow.go placeChar does.
 	n := min(w, hw.cols)
 	hw.row = append(hw.row, char[:n]...)
+	if hw.cols == 1 && (w == 2 || m&markWideCut != 0) {
+		m |= markWideCut
+	} else {
+		m &^= markWideCut
+	}
+	hw.mark(hw.x, m)
+	if n == 2 {
+		hw.mark(hw.x+1, hw.lineMark(hw.at+1))
+	}
+	if span > w {
+		hw.row = append(hw.row, lineSeg{char[0].run, wireSpacerText, -1, 1})
+		hw.mark(hw.x+1, m)
+		n++
+	}
 	hw.x += n
+	hw.at += w
 }
 
 // emit appends the row laid out so far to out; its Text is the cells placed
 // before any pad or paint.
 func (hw *historyWrap) emit(continued bool) {
-	hw.out = append(hw.out, HistoryRow{Runs: hw.encode(hw.row, !continued), Text: uint16(hw.x), Wrapped: hw.wrapped}) // #nosec G115 -- x is at most cols
-	hw.wrapped, hw.row, hw.x = true, hw.row[:0], 0
+	var marks []cellMark
+	if len(hw.rowMarks) > 0 {
+		marks = slices.Clone(hw.rowMarks)
+	}
+	hw.out = append(hw.out, HistoryRow{Runs: hw.encode(hw.row, !continued), Text: uint16(hw.x), Wrapped: hw.wrapped, marks: marks}) // #nosec G115 -- x is at most cols
+	hw.wrapped, hw.row, hw.rowMarks, hw.x = true, hw.row[:0], hw.rowMarks[:0], 0
 }
 
 // encode coalesces segs into runs as cellsToRuns does, dropping trailing

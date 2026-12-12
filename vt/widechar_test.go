@@ -2,6 +2,7 @@ package vt
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -586,4 +587,15 @@ func cellDiffs(got, want []Cell) []string {
 		}
 	}
 	return diffs
+}
+
+// On a one-column screen no row has room for a wide character's right half,
+// so wrapping first would only leave a blank row: the glyph is cut in place,
+// as a re-wrap to one column lays it (reflow.go placeChar).
+func TestWideCharacterOnAOneColumnScreenIsCutInPlace(t *testing.T) {
+	s := New(3, 1)
+	writeString(t, s, "中a")
+	if got, want := screenRows(s), []string{"中", "a", ""}; !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q: no blank row before the wide character", got, want)
+	}
 }

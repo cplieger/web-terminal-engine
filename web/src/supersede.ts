@@ -20,12 +20,21 @@ export function translateSuperseded(
   if (x < first[0]) {
     return Math.max(below, first[1] - (first[0] - x));
   }
-  let p = first;
-  let next = points[1];
-  for (let i = 2; next !== undefined && next[0] <= x; i++) {
-    p = next;
-    next = points[i];
+  // Binary search for the last point at or below x: a map holds a point per
+  // changed line of the whole history.
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const m = points[mid];
+    if (m !== undefined && m[0] <= x) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
   }
+  const p = points[lo] ?? first;
+  const next = points[lo + 1];
   const [o0, n0] = p;
   if (next === undefined) {
     return n0 + (x - o0);

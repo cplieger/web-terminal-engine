@@ -83,6 +83,18 @@ class Cursor {
     this.off += 8;
     return Number(v);
   }
+  /** An unsigned LEB128 varint (Go's binary.Uvarint), lossy above 2^53 as u64 is. */
+  uvarint(): number {
+    let v = 0;
+    for (let scale = 1, i = 0; i < 10; i++, scale *= 128) {
+      const b = this.u8();
+      v += (b & 0x7f) * scale;
+      if (b < 0x80) {
+        return v;
+      }
+    }
+    throw new RangeError("uvarint longer than 10 bytes");
+  }
   utf8(len: number): string {
     // subarray clamps at the end of the buffer; a short frame must be dropped, not decoded as shorter text.
     if (this.off + len > this.bytes.length) {
@@ -309,14 +321,19 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
   }
   if (msgType === MSG_SUPERSEDE) {
     const below = c.u64();
-    const numPoints = c.u16();
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- pre-allocated array filled below
-    const points: [number, number][] = new Array(numPoints);
+    const complete = (c.u8() & 1) !== 0;
+    const numPoints = c.u32();
+    // Grown as decoded, never sized by the count: a frame shorter than its
+    // count runs out of bytes, which drops it.
+    const points: [number, number][] = [];
+    let oldIdx = 0;
+    let newIdx = 0;
     for (let i = 0; i < numPoints; i++) {
-      const oldIdx = c.u64();
-      points[i] = [oldIdx, c.u64()];
+      oldIdx += c.uvarint();
+      newIdx += c.uvarint();
+      points.push([oldIdx, newIdx]);
     }
-    const msg: SupersedeMessage = { type: "supersede", below, points, inputAck };
+    const msg: SupersedeMessage = { type: "supersede", below, complete, points, inputAck };
     return msg;
   }
   if (msgType === MSG_PONG) {

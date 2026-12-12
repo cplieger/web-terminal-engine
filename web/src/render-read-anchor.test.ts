@@ -416,7 +416,7 @@ describe.each(["synchronous", "deferred"] as const)(
       for (let k = 0; k <= OLD_LINES; k++) {
         points.push([2 * k, BELOW + k]);
       }
-      return { type: "supersede", below: BELOW, points };
+      return { type: "supersede", below: BELOW, complete: true, points };
     }
     /** The frames a widening sends: supersede, the repainted window, then the tail. */
     function sendWidening(supersede: SupersedeMessage, tailFromLine: number): void {
@@ -515,6 +515,18 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(scroll.isUserScrolledUp()).toBe(true);
     });
 
+    it("ignores a supersede written late from below the one it applied", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      render.handleSupersede(widening());
+      sendWidening({ type: "supersede", below: BELOW - 10, complete: false, points: [] }, 0);
+
+      // The stale frame must neither void the translation nor drop a line.
+      const rejoined = rowAt(BELOW + 30);
+      expect(rejoined?.textContent).toBe(joinedText(30));
+      expect(screenPosOf(rejoined!)).toBe(0);
+    });
+
     it("holds a reader on a line's second row at that line's re-joined row", () => {
       const reading = rowAt(61);
       expect(reading?.textContent).toBe("L30b");
@@ -541,7 +553,7 @@ describe.each(["synchronous", "deferred"] as const)(
     it("does not hold the reader when the supersede carries no points, as on ED3", () => {
       userScrollTo(rowAt(60)!.offsetTop);
 
-      sendWidening({ type: "supersede", below: BELOW, points: [] }, 0);
+      sendWidening({ type: "supersede", below: BELOW, complete: true, points: [] }, 0);
 
       // Nothing maps the old line into the new space: the offset is left to the
       // clamp, the bottom of the shrunken content, rather than pinned to a row.
@@ -581,6 +593,7 @@ describe.each(["synchronous", "deferred"] as const)(
       return {
         type: "supersede",
         below: SECOND_BELOW,
+        complete: true,
         points: [
           [BELOW, SECOND_BELOW],
           [NEW_BASE, SECOND_BASE],
@@ -631,7 +644,12 @@ describe.each(["synchronous", "deferred"] as const)(
       sendWidening(widening(), 40);
       expect(render.pendingRestoreAbs()).toBe(BELOW + 20);
 
-      render.handleSupersede({ type: "supersede", below: SECOND_BELOW, points: [] });
+      render.handleSupersede({
+        type: "supersede",
+        below: SECOND_BELOW,
+        complete: true,
+        points: [],
+      });
       pump();
 
       expect(render.pendingRestoreAbs()).toBeNull();

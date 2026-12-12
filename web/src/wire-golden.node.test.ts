@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { decodeWireBinary } from "./wire-binary.js";
 import { POWER_ON_MODES } from "./modes.js";
+import { translateSuperseded } from "./supersede.js";
 
 const goldenDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "wire-golden");
 
@@ -214,12 +215,42 @@ describe("wire golden frames (Go encoder ↔ TS decoder contract)", () => {
     expect(decodeWireBinary(load("supersede"))).toEqual({
       type: "supersede",
       below: 1000,
+      complete: true,
       points: [
         [100, 1000],
         [104, 1002],
+        [404, 1202],
       ],
       inputAck: 3,
     });
+  });
+
+  it("translates every line start of a long history's supersede frame", () => {
+    // supersede-long.json's lines, each ceil(n / cols) rows as autowrap lays
+    // them out, written from index 0 at oldCols and widened to newCols; the Go
+    // side (TestHistoryRelayoutTranslatesEveryLineOfALongHistory) checks the same.
+    const spec = JSON.parse(readFileSync(join(goldenDir, "supersede-long.json"), "utf8")) as {
+      lengths: number[];
+      oldCols: number;
+      newCols: number;
+    };
+    const m = decodeWireBinary(load("supersede-long"));
+    if (m?.type !== "supersede") {
+      throw new Error(`decoded ${String(m?.type)}, want supersede`);
+    }
+    let oldAt = 0;
+    let newAt = m.below;
+    const wrong: string[] = [];
+    spec.lengths.forEach((n, i) => {
+      const got = translateSuperseded(m.below, m.points, oldAt);
+      if (got !== newAt) {
+        wrong.push(`line ${String(i)}: ${String(oldAt)} -> ${String(got)}, want ${String(newAt)}`);
+      }
+      oldAt += Math.ceil(n / spec.oldCols);
+      newAt += Math.ceil(n / spec.newCols);
+    });
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(m.complete).toBe(true);
   });
 
   it("treats the pong frame as a no-op (decodes to null)", () => {

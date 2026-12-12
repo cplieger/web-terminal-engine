@@ -5,19 +5,19 @@ import (
 	"sort"
 )
 
-// maxSupersedePoints caps a supersede frame's translation at 32 KiB of points.
-const maxSupersedePoints = 2048
-
 // supersedePoint pairs a line index in the superseded space with the index of
 // the row that now holds that line's first cell.
 type supersedePoint struct{ oldIdx, newIdx uint64 }
 
 // supersedeMap is one supersede frame's payload: every line below below is
 // superseded, and points translate an old index to its new row. points are in
-// ascending order of both fields.
+// ascending order of both fields. complete reports that the retained history
+// starts at below with nothing trimmed above it since the session began or
+// its last ED3, so a client holding below holds the whole history.
 type supersedeMap struct {
-	points []supersedePoint
-	below  uint64
+	points   []supersedePoint
+	below    uint64
+	complete bool
 }
 
 // translateSuperseded maps old index x to the new row holding its first cell,
@@ -69,8 +69,9 @@ func untranslateSuperseded(points []supersedePoint, y uint64) uint64 {
 // a, each mapped through both, so it agrees with the two applied in turn at
 // every line start either moved.
 func composeTranslation(a, b supersedeMap) supersedeMap {
+	complete := a.complete && b.complete
 	if len(a.points) == 0 || len(b.points) == 0 {
-		return supersedeMap{below: b.below}
+		return supersedeMap{below: b.below, complete: complete}
 	}
 	olds := make([]uint64, 0, len(a.points)+len(b.points))
 	for _, p := range a.points {
@@ -85,14 +86,5 @@ func composeTranslation(a, b supersedeMap) supersedeMap {
 	for i, x := range olds {
 		points[i] = supersedePoint{x, translateSuperseded(b.below, b.points, translateSuperseded(a.below, a.points, x))}
 	}
-	return supersedeMap{below: b.below, points: capSupersedePoints(points)}
-}
-
-// capSupersedePoints keeps the oldest point and the newest
-// maxSupersedePoints-1: a reader is likelier near the bottom of history.
-func capSupersedePoints(points []supersedePoint) []supersedePoint {
-	if len(points) <= maxSupersedePoints {
-		return points
-	}
-	return append([]supersedePoint{points[0]}, points[len(points)-maxSupersedePoints+1:]...)
+	return supersedeMap{below: b.below, points: points, complete: complete}
 }

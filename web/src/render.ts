@@ -914,8 +914,11 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     lastInboundMs = Date.now();
-    discardedBelowPending = Math.max(discardedBelowPending, msg.below);
     const { below, points } = msg;
+    if (!store.applySupersede(below, msg.complete)) {
+      return;
+    }
+    discardedBelowPending = Math.max(discardedBelowPending, below);
     if (points.length === 0) {
       translationVoidedPending = true;
     } else {
@@ -923,7 +926,6 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       const step = (abs: number): number => translateSuperseded(below, points, abs);
       translatePending = prev === null ? step : (abs) => step(prev(abs));
     }
-    store.applySupersede(below);
     storeChanged();
   }
 
@@ -1651,7 +1653,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   }
 
   // Three honest statements about the history above what is held: nothing when
-  // index 0 is held; "trimmed" when the client evicted the rows itself with no
+  // the history's start is held; "trimmed" when the client evicted the rows itself with no
   // paging, or when paging proved nothing below survives; "not loaded" when
   // paging is declared and neither proof is in hand.
   function topMarkerLabel(): string | null {
@@ -1659,8 +1661,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return null;
     }
     const oldest = store.oldestIndex();
-    if (oldest <= 0) {
-      return null; // holds index 0, or holds nothing: no history above it
+    if (oldest <= 0 || oldest <= store.historyStartIndex()) {
+      return null; // holds the history's start, or holds nothing: no history above it
     }
     if (!store.pagingDeclared()) {
       return store.hasTrimmedHistory() ? TRIM_LABEL_GONE : null;

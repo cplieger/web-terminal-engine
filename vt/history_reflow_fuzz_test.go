@@ -8,10 +8,12 @@ import (
 )
 
 // lineText keeps data's letters, digits and spaces, and turns each newline
-// into CR LF and 0x01 into a wide character: soft wraps, written blanks, real
-// newlines and the pad a wide character leaves at a row's end, with no URL for
-// the autolinker to stamp.
-func lineText(data []byte) string {
+// into CR LF, 0x01 into a wide character and 0x02 into a wide character that
+// ends its line, written with autowrap off when cut: soft wraps, written
+// blanks, real newlines, the pad a wide character leaves at a row's end and
+// the cut one DECAWM leaves in the last column, with no URL for the
+// autolinker to stamp.
+func lineText(data []byte, cut bool) string {
 	var b strings.Builder
 	for _, c := range data {
 		switch {
@@ -19,6 +21,10 @@ func lineText(data []byte) string {
 			b.WriteString("\r\n")
 		case c == 0x01:
 			b.WriteString("中")
+		case c == 0x02 && cut:
+			b.WriteString("\x1b[?7l中\x1b[?7h\r\n")
+		case c == 0x02:
+			b.WriteString("中\r\n")
 		case c == ' ' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z':
 			b.WriteByte(c)
 		}
@@ -68,7 +74,9 @@ func (l bufferLayout) lineStarts() []int {
 // xterm.js: the layout depends only on the logical lines, so text written at
 // one width and resized through another reads, history and screen alike, as
 // the same text written at the final width, and every line's first row maps
-// through the points to where that line now starts.
+// through the points to where that line now starts. A re-wrap lays a wide
+// character DECAWM cut as autowrap lays it, so once the width has changed the
+// text compared is written with autowrap on.
 func FuzzResizeHistory_pathIndependent(f *testing.F) {
 	f.Add([]byte("aaaaabbbbb\nccccceeeee\nfffffggggg"), uint8(2), uint8(5), uint8(10), uint8(3))
 	f.Add([]byte("0123456789abcdefghij\nshort\n"), uint8(3), uint8(10), uint8(5), uint8(10))
@@ -78,17 +86,26 @@ func FuzzResizeHistory_pathIndependent(f *testing.F) {
 	f.Add([]byte("     \n   x    \n\x01\x01\x01\x01\x01\x01"), uint8(1), uint8(4), uint8(9), uint8(2))
 	f.Add([]byte("abcd\x01\nxy"), uint8(1), uint8(8), uint8(2), uint8(5))
 	f.Add([]byte("00 0"), uint8(0), uint8(4), uint8(9), uint8(1))
+	f.Add([]byte("    \x02ab\nc"), uint8(1), uint8(4), uint8(9), uint8(1))
+	f.Add([]byte("a\x01b\x01\nc"), uint8(2), uint8(0), uint8(7), uint8(2))
+	f.Add([]byte("000"), uint8(1), uint8(9), uint8(0), uint8(0))
+	f.Add([]byte("\x01"), uint8(0), uint8(19), uint8(0), uint8(29))
+	f.Add([]byte("00\x01\x02"), uint8(0), uint8(22), uint8(4), uint8(4))
+	f.Add([]byte("\x01\x01\x01\na\nb\nc"), uint8(0), uint8(4), uint8(0), uint8(4))
 	f.Fuzz(func(t *testing.T, data []byte, h, w0, w1, w2 uint8) {
 		if len(data) > 300 {
 			return
 		}
-		text := lineText(data)
+		text, wrapped := lineText(data, true), lineText(data, false)
 		rows := int(h)%6 + 1
-		widths := []int{int(w0)%30 + 2, int(w1)%30 + 2, int(w2)%30 + 2}
+		widths := []int{int(w0)%31 + 1, int(w1)%31 + 1, int(w2)%31 + 1}
 		s := New(rows, widths[0])
 		writeString(t, s, text)
 		history := s.DrainScrollback()
-		for _, w := range widths[1:] {
+		for i, w := range widths[1:] {
+			if w != widths[i] {
+				text = wrapped
+			}
 			before := layoutOf(history, s)
 			var lay HistoryLayout
 			history, lay = resizeHistory(s, rows, w, history)

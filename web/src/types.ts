@@ -187,6 +187,8 @@ export interface SupersedeMessage {
   type: "supersede";
   /** Every line below this absolute index is superseded. */
   below: number;
+  /** The server's history starts at `below` with nothing trimmed above it. */
+  complete: boolean;
   /** `[old, new]` index pairs, ascending in both. */
   points: [number, number][];
   /** Server-confirmed bytesReceived for the input ACK protocol. */

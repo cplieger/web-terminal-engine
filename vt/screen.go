@@ -46,7 +46,8 @@ type Screen struct {
 	tabStops     []bool
 	// Drained holds the main-screen lines scrolled off since the last
 	// DrainScrollback, all of them main-screen history: alternate-screen rows
-	// never enter it, and only a scrollback erase (ED 3, RIS) drops it.
+	// never enter it. A scrollback erase (ED 3, RIS) drops it, and
+	// ResizeHistory moves its rows into HistoryLayout.Rows.
 	Drained []HistoryRow
 	Cells   [][]Cell
 	// wrapped[y] marks row y as a soft-wrap continuation of row y-1. A width
@@ -758,6 +759,14 @@ func (s *Screen) wrapColumn() int {
 	return 0
 }
 
+// wideWrapsFirst reports whether a wide character at the cursor wraps before
+// it is written: only one cell remains before the wrap edge, and the wrap
+// lands elsewhere. A one-column row never has room, so the glyph is cut there
+// as reflow.go placeChar cuts it.
+func (s *Screen) wideWrapsFirst() bool {
+	return s.AutoWrap && s.curX >= s.wrapEdge() && s.curX > s.wrapColumn()
+}
+
 func (s *Screen) put(r rune) {
 	w := runeWidth(r)
 
@@ -774,8 +783,7 @@ func (s *Screen) put(r rune) {
 		s.autowrap()
 	}
 
-	// Width-2: if only 1 cell remains before the wrap edge, wrap first.
-	if w == 2 && s.curX >= s.wrapEdge() && s.AutoWrap {
+	if w == 2 && s.wideWrapsFirst() {
 		s.splitWideSpan(s.curY, s.curX, s.curX)
 		s.Cells[s.curY][s.curX] = Cell{Ch: ' ', Style: s.style, widePad: s.wrapsWholeRow()}
 		s.autowrap()
@@ -902,6 +910,7 @@ func (s *Screen) drainTopRow() bool {
 		Runs:    runs,
 		Text:    historyTextLen(s.Cells[0], continuesBelow),
 		Wrapped: len(s.wrapped) > 0 && s.wrapped[0],
+		marks:   cellMarks(s.Cells[0]),
 	})
 	if continuesBelow {
 		s.drainTail = append(s.drainTail, rowMatchText(s.Cells[0]))

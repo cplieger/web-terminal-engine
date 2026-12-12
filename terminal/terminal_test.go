@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -2213,5 +2214,36 @@ func TestHandleResume_carriesTheCurrentTitle(t *testing.T) {
 	}
 	if len(titles) != 1 || titles[0] != "my window title" {
 		t.Errorf("resume delivered titles %q, want exactly [\"my window title\"]", titles)
+	}
+}
+
+// TestHeightOnlyResizeLeavesAWrappedRingUncopied: a resize that keeps the
+// width re-wraps nothing, so it costs what a resize with no history costs.
+func TestHeightOnlyResizeLeavesAWrappedRingUncopied(t *testing.T) {
+	write := func(h *Handler) {
+		h.screen.Resize(4, 20)
+		for i := range 205 {
+			h.handlePTYData(fmt.Appendf(nil, "line %d\r\n", i))
+		}
+		h.mu.Lock()
+		h.commitDrained()
+		h.mu.Unlock()
+	}
+	ring := NewHandler([]string{"true"}, WithLogger(nil), WithScrollbackCapacity(50))
+	none := NewHandler([]string{"true"}, WithLogger(nil), WithScrollbackCapacity(0))
+	write(ring)
+	write(none)
+	if ring.scrollback.start == 0 {
+		t.Fatal("setup: the ring has not wrapped")
+	}
+	allocs := func(h *Handler) float64 {
+		rows := 4
+		return testing.AllocsPerRun(20, func() {
+			rows = 9 - rows
+			h.resizeScreenLocked(rows, 20)
+		})
+	}
+	if got, want := allocs(ring), allocs(none); got != want {
+		t.Errorf("height-only resize with a wrapped ring: %v allocations per run, want %v as with no history", got, want)
 	}
 }

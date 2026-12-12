@@ -3,7 +3,12 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +36,7 @@ type wireFrame struct {
 	height      int
 	curRow      int
 	ed3         bool
+	complete    bool
 	numChanged  int
 	numPoints   int
 	frameLength int
@@ -66,10 +72,22 @@ func decodeWire(t *testing.T, msg []byte) wireFrame {
 		}
 	case wireMsgSupersede:
 		f.index = binary.LittleEndian.Uint64(msg[9:17])
-		f.numPoints = int(binary.LittleEndian.Uint16(msg[17:19]))
-		for i := range f.numPoints {
-			p := msg[19+16*i:]
-			f.points = append(f.points, supersedePoint{binary.LittleEndian.Uint64(p), binary.LittleEndian.Uint64(p[8:])})
+		f.complete = msg[17]&1 != 0
+		f.numPoints = int(binary.LittleEndian.Uint32(msg[18:22]))
+		off := 22
+		var prev supersedePoint
+		for range f.numPoints {
+			dOld, n := binary.Uvarint(msg[off:])
+			dNew, m := binary.Uvarint(msg[off+n:])
+			if n <= 0 || m <= 0 {
+				t.Fatalf("supersede point %d: bad uvarint at byte %d", len(f.points), off)
+			}
+			off += n + m
+			prev = supersedePoint{prev.oldIdx + dOld, prev.newIdx + dNew}
+			f.points = append(f.points, prev)
+		}
+		if off != len(msg) {
+			t.Fatalf("supersede frame has %d bytes past its %d points", len(msg)-off, f.numPoints)
 		}
 	}
 	return f
@@ -281,6 +299,9 @@ func TestHistoryRelayoutRejoinsHistoryOnEveryClient(t *testing.T) {
 		t.Error("widen: the screen frame came before the supersede")
 	}
 	checkWidened(t, "declared", decl, below+2, false)
+	if !sups[0].complete {
+		t.Error("widen: supersede not marked complete, though the ring trimmed nothing")
+	}
 
 	// Old line starts in the narrow layout: a 8, b 11, c 13, d 14 (drained),
 	// e 17, f 18 (screen rows 15-18). New: a, b at below and below+1, then
@@ -387,6 +408,9 @@ func TestResumeAfterRelayoutSupersedesOldHistory(t *testing.T) {
 	if len(sups) != 1 || sups[0].index != below || sups[0].numPoints != 0 {
 		t.Fatalf("declared resume: supersede frames %+v, want one with below %d and no points, before the window", sups, below)
 	}
+	if !sups[0].complete {
+		t.Error("declared resume: supersede not marked complete, though the ring holds every line from the floor")
+	}
 	if win := got[len(got)-1]; win.index <= below {
 		t.Errorf("declared resume: window base %d, want above %d", win.index, below)
 	}
@@ -412,6 +436,9 @@ func TestResumeAfterMissedED3SupersedesErasedHistory(t *testing.T) {
 	sups := framesOf(got, wireMsgSupersede)
 	if len(sups) != 1 || sups[0].index != 4 || sups[0].numPoints != 0 {
 		t.Fatalf("resume after a missed ED3: supersede frames %+v, want one with below 4 and no points", sups)
+	}
+	if !sups[0].complete {
+		t.Error("resume after a missed ED3: supersede not marked complete; an erase is not a trim")
 	}
 
 	got = resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-ed3", 4)
@@ -454,5 +481,145 @@ func TestResumeControlRecordsTheSupersedeDeclaration(t *testing.T) {
 		if got := state.supersedeFrames.Load(); got != declare {
 			t.Errorf("after a resume declaring supersedeFrames %v the socket records %v", declare, got)
 		}
+	}
+}
+
+// TestHistoryRelayoutMarksATrimmedHistoryIncomplete: the supersede says the
+// history from below is whole only when the ring dropped nothing, neither
+// before the width change nor through it.
+func TestHistoryRelayoutMarksATrimmedHistoryIncomplete(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		capacity int
+		cols     int
+		want     bool
+	}{
+		// At width 20 history is a20, a10, b20, c5: four rows.
+		{"nothing trimmed", 4, 40, true},
+		{"trimmed before the change", 3, 40, false},
+		// At width 10 the history lines take 3, 2 and 1 rows, past 4.
+		{"trimmed by a narrowing", 4, 10, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newRelayoutProbe(t, WithScrollbackCapacity(c.capacity))
+			p.h.handlePTYData([]byte(relayoutText))
+			p.flush(t)
+			p.resize(4, c.cols)
+			decl, _ := p.flush(t)
+			sups := framesOf(decl, wireMsgSupersede)
+			if len(sups) != 1 {
+				t.Fatalf("%d supersede frames, want 1", len(sups))
+			}
+			if sups[0].complete != c.want {
+				t.Errorf("complete = %v, want %v", sups[0].complete, c.want)
+			}
+		})
+	}
+}
+
+// longHistory is wire-golden/supersede-long.json: logical line lengths, each
+// line its own letter, written at oldCols and widened to newCols.
+type longHistory struct {
+	Lengths []int `json:"lengths"`
+	OldCols int   `json:"oldCols"`
+	NewCols int   `json:"newCols"`
+}
+
+// lineStarts is each line's first row, from base, at width cols: a line of n
+// cells takes ceil(n/cols) rows, as autowrap lays it out.
+func (l longHistory) lineStarts(base uint64, cols int) []uint64 {
+	out := make([]uint64, len(l.Lengths))
+	at := base
+	for i, n := range l.Lengths {
+		out[i] = at
+		at += uint64((n + cols - 1) / cols)
+	}
+	return out
+}
+
+// TestHistoryRelayoutTranslatesEveryLineOfALongHistory widens a history whose
+// map needs thousands of points: every old line start must translate to the
+// row that line now starts on, deep in history as at its bottom.
+// web/src/wire-golden.node.test.ts decodes the same frame and checks the same.
+func TestHistoryRelayoutTranslatesEveryLineOfALongHistory(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "wire-golden", "supersede-long.json"))
+	if err != nil {
+		t.Fatalf("read supersede-long.json: %v", err)
+	}
+	var spec longHistory
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse supersede-long.json: %v", err)
+	}
+	p := newRelayoutProbe(t)
+	p.h.screen.Resize(24, spec.OldCols)
+	var text strings.Builder
+	for i, n := range spec.Lengths {
+		text.WriteString(strings.Repeat(string(rune('a'+i%26)), n) + "\r\n")
+	}
+	p.h.handlePTYData([]byte(text.String()))
+	p.flush(t)
+
+	p.resize(24, spec.NewCols)
+	frame, _ := p.h.buildFrame()
+	if frame == nil || frame.supersede == nil {
+		t.Fatal("the widening built no frame with a supersede")
+	}
+	msg := encodeSupersedeMsg(0, *frame.supersede)
+	sup := decodeWire(t, msg)
+	olds, news := spec.lineStarts(0, spec.OldCols), spec.lineStarts(sup.index, spec.NewCols)
+	wrong := 0
+	for i := range olds {
+		if got := translateSuperseded(sup.index, sup.points, olds[i]); got != news[i] {
+			if wrong++; wrong <= 5 {
+				t.Errorf("line %d: old start %d translates to %d, want %d", i, olds[i], got, news[i])
+			}
+		}
+	}
+	if wrong > 0 {
+		t.Errorf("%d of %d line starts translate wrong", wrong, len(olds))
+	}
+
+	path := filepath.Join("..", "wire-golden", "supersede-long.bin")
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		if err := os.WriteFile(path, msg, 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s (run UPDATE_GOLDEN=1 go test ./terminal/ -run TestHistoryRelayoutTranslatesEveryLineOfALongHistory): %v", path, err)
+	}
+	if !bytes.Equal(msg, want) {
+		t.Errorf("supersede frame drifted from %s (%d bytes now, %d in the fixture); regenerate with UPDATE_GOLDEN=1", path, len(msg), len(want))
+	}
+}
+
+// TestStaleFrameAfterAFloorResumeKeepsOnlyItsClipboard: a frame built before
+// a width change and written after a resume in the new space carries
+// superseded indices; only its clipboard copy may reach the client.
+func TestStaleFrameAfterAFloorResumeKeepsOnlyItsClipboard(t *testing.T) {
+	p := newRelayoutProbe(t)
+	p.h.handlePTYData([]byte(relayoutText))
+	p.flush(t)
+	p.h.handlePTYData([]byte("\r\ng1\r\ng2\r\ng3\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("copied")) + "\x07"))
+	stale, _ := p.h.buildFrame()
+	if stale == nil || len(stale.scrollLines) == 0 || stale.clipboardPayload == nil {
+		t.Fatal("setup: the stale frame carries no scroll lines or clipboard")
+	}
+	p.resize(4, 40)
+	got := resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-stale", 3)
+	floor := framesOf(got, wireMsgSupersede)[0].index
+	drainWire(t, p.declared)
+
+	p.h.dispatchFrame(stale)
+	after := drainWire(t, p.declared)
+	for _, f := range after {
+		if f.kind == wireMsgScroll && f.index < floor || f.kind == wireMsgSupersede {
+			t.Errorf("stale frame wrote kind %d at index %d, under the resume's floor %d", f.kind, f.index, floor)
+		}
+	}
+	if kindAt(after, wireMsgClipboard) < 0 {
+		t.Error("stale frame's clipboard copy was dropped")
 	}
 }

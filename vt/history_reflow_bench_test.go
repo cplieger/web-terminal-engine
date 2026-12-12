@@ -34,7 +34,7 @@ func BenchmarkResizeHistory(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				s := New(24, 80)
-				s.ResizeHistory(24, bc.cols, history)
+				s.ResizeHistory(24, bc.cols, func() []HistoryRow { return history })
 			}
 		})
 	}

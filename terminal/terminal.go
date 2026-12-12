@@ -388,6 +388,10 @@ type clientState struct {
 	// no older frame lands after a newer one; dispatchFrame blocks on it rather
 	// than dropping, because a built frame's payloads cannot be regenerated.
 	writeMu sync.Mutex
+	// historyFloor, guarded by writeMu, is the floor the socket's latest
+	// resume batch was in: a frame built under a lower one names superseded
+	// indices, so writeClientPayloads keeps only its clipboard.
+	historyFloor uint64
 	// resumeGen is bumped by handleResume in the h.mu section of its snapshot.
 	// writeClientPayloads strips a frame built under an older generation to
 	// its durable payloads.
@@ -1648,6 +1652,7 @@ type flushFrame struct {
 	clipboardPayload []byte
 	announce         announcement
 	historyTailFirst uint64
+	historyFloor     uint64 // h.historyFloor once the frame was built, the space its indices are in
 	base             uint64 // absolute index of the top screen row (changed[y] -> base+y)
 	scrollFirstIdx   uint64 // absolute index of scrollLines[0]
 	curRow           int
@@ -1749,6 +1754,7 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 	frame = h.attachClipboardLocked(frame, clients)
 	if frame != nil {
 		frame.writers, frame.gens = writers, gens
+		frame.historyFloor = h.historyFloor
 	}
 	return frame, holdUntil
 }
@@ -1954,7 +1960,7 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 			if st != nil && st.supersedeFrames.Load() {
 				seq = declared
 			}
-			if stamped, ok := writeClientPayloads(ws, ack, st, frame.gens[ws], &frame.announce, seq.all, seq.durable); ok {
+			if stamped, ok := writeClientPayloads(ws, ack, st, frame.gens[ws], frame.historyFloor, &frame.announce, seq); ok {
 				deliveredMu.Lock()
 				delivered[ws] = stamped
 				deliveredMu.Unlock()
@@ -1980,9 +1986,10 @@ func scrollChunks(first uint64, lines [][]vt.WireRun) [][]byte {
 	return out
 }
 
-// socketPayloads is one socket's write sequence for a dispatch pass and the
-// part of it that survives a resume-generation mismatch.
-type socketPayloads struct{ all, durable [][]byte }
+// socketPayloads is one socket's write sequence for a dispatch pass, the part
+// of it that survives a resume-generation mismatch, and the part that survives
+// one whose resume moved the history floor.
+type socketPayloads struct{ all, durable, clipboard [][]byte }
 
 // assemblePayloads orders a pass's payloads as clipboard, supersede, screen,
 // then history; a nil payload is skipped. Only the screen is not durable.
@@ -1997,7 +2004,11 @@ func assemblePayloads(clipboard, supersede, screen []byte, history [][]byte) soc
 	if supersede != nil {
 		history = append([][]byte{supersede}, history...)
 	}
-	return socketPayloads{all: all, durable: durableSubset(clipboard, history)}
+	out := socketPayloads{all: all, durable: durableSubset(clipboard, history)}
+	if clipboard != nil {
+		out.clipboard = [][]byte{clipboard}
+	}
+	return out
 }
 
 // durableSubset assembles the payloads that survive a resume-generation
@@ -2021,8 +2032,10 @@ func durableSubset(clipboardPayload []byte, scrollPayloads [][]byte) [][]byte {
 // stamped on the written payloads (restamped on a strip) and whether anything
 // was written, so the caller's delivered bookkeeping records what the wire
 // carried. A nil state (test frames built without a registry snapshot) is
-// written ungated, with any announcement.
-func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, gen uint64, ann *announcement, payloads, durable [][]byte) (uint64, bool) {
+// written ungated, with any announcement. floor is the history floor seq was
+// built under.
+func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, gen, floor uint64, ann *announcement, seq socketPayloads) (uint64, bool) {
+	payloads := seq.all
 	stripped := false
 	if st != nil {
 		// BLOCKING: a resume batch in flight delays this frame rather than
@@ -2036,8 +2049,13 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, gen ui
 			// Built before the batch's snapshot: drop screen, modes and title,
 			// which would regress the client. Scroll lines and clipboard stay, since
 			// the batch's replay does not resend them. Bell and the ED3 flag ride
-			// the dropped screen payload and are lost for this client.
-			payloads = durable
+			// the dropped screen payload and are lost for this client. Under
+			// a lower floor than the batch's, the scroll lines and supersede
+			// are superseded indices the client already dropped.
+			payloads = seq.durable
+			if floor < st.historyFloor {
+				payloads = seq.clipboard
+			}
 			stripped = true
 		} else {
 			payloads = announceTo(st, ann, payloads)
@@ -2668,6 +2686,7 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	winHeight := h.screen.Height
 	h.sentThrough = max(h.sentThrough, winBase+uint64(winHeight)) // #nosec G115 -- the screen height is positive
 	floor := h.historyFloor
+	floorComplete := oldest == floor
 	winAlt := h.screen.InAltScreen
 	winCursorStyle := h.screen.CursorStyle
 	winCursorHidden := h.screen.CursorHidden
@@ -2704,8 +2723,9 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// A client that missed a width change or an ED3 still holds lines below
 	// the floor; the supersede drops them before the replay lands.
 	if floor > 0 && haveThrough < int64(floor) && state.supersedeFrames.Load() { // #nosec G115 -- indices stay below 2^53
-		ws.Write(ctx, websocket.MessageBinary, encodeSupersedeMsg(ack, supersedeMap{below: floor})) //nolint:errcheck // best-effort
+		ws.Write(ctx, websocket.MessageBinary, encodeSupersedeMsg(ack, supersedeMap{below: floor, complete: floorComplete})) //nolint:errcheck // best-effort
 	}
+	state.historyFloor = floor
 
 	// replayHistory sends the missing committed lines in chunks, each tagged
 	// with its absolute first index so the client applies them idempotently.
@@ -2888,8 +2908,9 @@ func (h *Handler) resizeScreenLocked(rows, cols int) {
 		return
 	}
 	oldest := h.scrollback.OldestIndex()
+	complete := oldest == h.historyFloor
 	first := max(h.sentThrough, h.scrollback.Committed()+uint64(len(h.screen.Drained)))
-	rel := h.screen.ResizeHistory(rows, cols, h.scrollback.retained())
+	rel := h.screen.ResizeHistory(rows, cols, h.scrollback.retained)
 	if !rel.Changed {
 		return
 	}
@@ -2899,7 +2920,7 @@ func (h *Handler) resizeScreenLocked(rows, cols int) {
 	for i, p := range rel.Points {
 		points[i] = supersedePoint{oldest + uint64(p.Old), first + uint64(p.New)} // #nosec G115 -- positions are non-negative
 	}
-	next := supersedeMap{below: first, points: capSupersedePoints(points)}
+	next := supersedeMap{below: first, points: points, complete: complete && h.scrollback.OldestIndex() == first}
 	if h.supersedePending != nil {
 		next = composeTranslation(*h.supersedePending, next)
 	}

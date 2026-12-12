@@ -16,7 +16,10 @@ import (
 // resizeHistory resizes s at rows by cols with history and returns the
 // history it leaves, Drained included, and the layout.
 func resizeHistory(s *Screen, rows, cols int, history []HistoryRow) ([]HistoryRow, HistoryLayout) {
-	lay := s.ResizeHistory(rows, cols, history)
+	lay := s.ResizeHistory(rows, cols, func() []HistoryRow { return history })
+	if !lay.Changed {
+		return slices.Concat(history, s.DrainScrollback()), lay
+	}
 	return slices.Concat(lay.Rows, s.DrainScrollback()), lay
 }
 
@@ -309,18 +312,13 @@ func TestResizeHistoryReportsNoChangeWhenNothingMoves(t *testing.T) {
 	writeString(t, s, "ab\r\ncd\r\nef\r\ngh")
 	history := s.DrainScrollback()
 
-	lay := s.ResizeHistory(2, 5, history)
+	lay := s.ResizeHistory(2, 5, func() []HistoryRow { return history })
 
 	if lay.Changed || lay.Points != nil {
 		t.Errorf("Changed = %v, Points = %v, want false and none: every history line fits one row", lay.Changed, lay.Points)
 	}
-	if len(lay.Rows) != len(history) {
-		t.Fatalf("Rows = %q, want the history given", historyText(lay.Rows))
-	}
-	for i := range history {
-		if &lay.Rows[i].Runs[0] != &history[i].Runs[0] {
-			t.Errorf("row %d's runs were copied, want the same slice", i)
-		}
+	if lay.Rows != nil {
+		t.Errorf("Rows = %q, want nil: the history given stands", historyText(lay.Rows))
 	}
 }
 
@@ -343,7 +341,7 @@ func TestResizeHistoryPointsMapEachLineStart(t *testing.T) {
 	s := New(2, 5)
 	writeString(t, s, "aaaaabbbbb\r\nccccceeeee\r\nfffffggggg")
 
-	lay := s.ResizeHistory(2, 10, s.DrainScrollback())
+	lay := s.ResizeHistory(2, 10, s.DrainScrollback)
 
 	if got, want := lay.Points, []IndexPoint{{0, 0}, {2, 1}, {4, 2}, {6, 3}}; !slices.Equal(got, want) {
 		t.Errorf("points = %v, want %v", got, want)
@@ -375,5 +373,65 @@ func TestResizeHistoryKeepsAnAutolinkAcrossTheScreenTop(t *testing.T) {
 	runs := s.RenderRowWire(0)
 	if len(runs) == 0 || runs[0].U != url || runs[0].A&AttrAutolink == 0 {
 		t.Errorf("row 0 runs = %+v, want the autolink %q", runs, url)
+	}
+}
+
+// With autowrap off (DECAWM) a wide character written in the last column is
+// cut off from its right half. Given room, it takes both cells again, in
+// history as on the screen, so the row reads as the same text written at the
+// wider width.
+func TestResizeHistoryGivesACutWideCharacterItsRightHalf(t *testing.T) {
+	t.Run("kept in history", func(t *testing.T) {
+		const text = "\x1b[?7l    中\x1b[?7h\r\na\r\nb\r\nc"
+		s := New(2, 5)
+		writeString(t, s, text)
+		history, _ := resizeHistory(s, 2, 10, s.DrainScrollback())
+		direct := New(2, 10)
+		writeString(t, direct, text)
+		want := direct.DrainScrollback()
+		if len(history) != len(want) {
+			t.Fatalf("history %q, want %q", historyText(history), historyText(want))
+		}
+		if got, w := wireRowText(history[0].Runs), wireRowText(want[0].Runs); got != w || history[0].Text != want[0].Text {
+			t.Errorf("row 0 = %q (text %d), want %q (text %d)", got, history[0].Text, w, want[0].Text)
+		}
+	})
+	t.Run("pulled back onto the screen", func(t *testing.T) {
+		const text = "\x1b[?7l    中\x1b[?7h\r\naaaaabbb"
+		s := New(2, 5)
+		writeString(t, s, text)
+		resizeHistory(s, 2, 10, s.DrainScrollback())
+		direct := New(2, 10)
+		writeString(t, direct, text)
+		if got, want := wireRowText(s.RenderRowWire(0)), wireRowText(direct.RenderRowWire(0)); got != want {
+			t.Errorf("row 0 = %q, want %q", got, want)
+		}
+	})
+}
+
+// DECSCA-protected text that scrolled into history stays protected when a
+// widening brings it back onto the screen, so a selective erase (DECSEL)
+// spares it.
+func TestResizeHistoryKeepsProtectionOnRowsItPullsBack(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		cols, wide int
+		want       string
+	}{
+		{"a row kept as it was", "\x1b[1\"qAB\x1b[0\"q\r\nxxxxxxxxxxyyyyy", 10, 20, "AB"},
+		{"a line re-joined in history", "\x1b[1\"qABCDEF\x1b[0\"q\r\n12345", 4, 8, "ABCDEF"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := New(2, c.cols)
+			writeString(t, s, c.text)
+			resizeHistory(s, 2, c.wide, s.DrainScrollback())
+			if got := strings.TrimRight(screenRows(s)[0], " "); got != c.want {
+				t.Fatalf("setup: row 0 = %q, want %q pulled back", got, c.want)
+			}
+			writeString(t, s, "\x1b[1;1H\x1b[?2K")
+			if got := strings.TrimRight(screenRows(s)[0], " "); got != c.want {
+				t.Errorf("row 0 after DECSEL = %q, want the protected %q", got, c.want)
+			}
+		})
 	}
 }

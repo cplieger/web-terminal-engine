@@ -10,6 +10,7 @@ import {
   type EngineFixture,
   noopCallbacks,
 } from "./test-helpers/engine-fixture.js";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import type { ScreenMessage, ScrollMessage, ServerMessage, WireRun } from "./types.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 
@@ -650,11 +651,7 @@ describe("what the engine wires between its parts", () => {
     sock.fireMessage(scrollFrame(0, 3));
     await nextFrames();
 
-    const supersede = new ArrayBuffer(19);
-    const v = new DataView(supersede);
-    v.setUint8(0, 11); // MSG_SUPERSEDE, no points
-    v.setBigUint64(9, 2n, true); // below
-    sock.fireMessage(supersede);
+    sock.fireMessage(supersedeFrame(2, []));
     await nextFrames();
 
     expect(
@@ -674,11 +671,7 @@ describe("what the engine wires between its parts", () => {
     const applied = vi.spyOn(fx.engine.renderer, "handleSupersede");
     const sock = openSession(fx, "s");
 
-    const supersede = new ArrayBuffer(19);
-    const v = new DataView(supersede);
-    v.setUint8(0, 11); // MSG_SUPERSEDE, no points
-    v.setBigUint64(9, 5n, true); // below
-    sock.fireMessage(supersede);
+    sock.fireMessage(supersedeFrame(5, []));
 
     expect(applied).toHaveBeenCalledTimes(1);
     expect(applied.mock.calls[0]?.[0]).toMatchObject({ type: "supersede", below: 5, points: [] });

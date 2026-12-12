@@ -129,15 +129,20 @@ The header only. A program's OSC 52 copy was over `vt.MaxOSC52Len`, so the serve
 
 ```text
 [8B] below       uint64  every line below this index is superseded
-[2B] num_points  uint16  at most 2048
+[1B] flags       bit 0: complete, the history starts at below with nothing trimmed above it
+[4B] num_points  uint32
 For each point:
-  [8B] old       uint64  an index in the superseded space
-  [8B] new       uint64  the index of the row that now starts with that row's first cell
+  [uvarint] old  its old index less the previous point's (the first point's less 0)
+  [uvarint] new  its new index less the previous point's (the first point's less 0)
 ```
 
-A width change re-commits the re-wrapped history at fresh indices, starting at `below`, above every index the server has sent ([Scrollback and reconnect](scrollback.md#when-the-width-changes)). The client drops every line below `below` and raises its paging floor to it, as it does for a screen frame's `scrollbackCleared`. The points translate a line the reader holds to the row that now holds it. Points are in ascending order of both fields. To translate an old index `x`, take the last point `(o0, n0)` with `o0 <= x`. When a next point `(o1, n1)` exists, the answer is `n0 + floor((x - o0) * (n1 - n0) / (o1 - o0))`. Past the last point it is `n0 + (x - o0)`. Below the first point `(o0, n0)` it is `n0 - (o0 - x)`, and never less than `below`. With no points, every index translates to `below`. `wire-golden/supersede-translate.json` holds worked cases that both halves test against.
+A point's `old` is an index in the superseded space, and its `new` is the index of the row that now starts with that row's first cell. Each delta is an unsigned LEB128 varint, as Go's `binary.AppendUvarint` writes it. The frame carries every point, so the translation is exact across the whole retained history.
 
-The server sends the frame ahead of the screen frame of the first pass after a width change that moved any history line, and in a resume after the grid, modes and title, before the screen and the replay, when the client's `haveThrough` is below the newest supersede or ED3 floor (with no points). It is sent only to a socket whose resume carried `supersedeFrames: true`, so the frame needs no revision bump. A socket that does not declare it gets the width change's screen frame with `scrollbackCleared` set instead, and its resume after a missed change or ED3 carries no notice, so it keeps the lines it held below the floor.
+A width change re-commits the re-wrapped history at fresh indices, starting at `below`, above every index the server has sent ([Scrollback and reconnect](scrollback.md#when-the-width-changes)). The client drops every line below `below` and raises its paging floor to it, as it does for a screen frame's `scrollbackCleared`. The points translate a line the reader holds to the row that now holds it. Points are in ascending order of both fields. To translate an old index `x`, take the last point `(o0, n0)` with `o0 <= x`. When a next point `(o1, n1)` exists, the answer is `n0 + floor((x - o0) * (n1 - n0) / (o1 - o0))`. Past the last point it is `n0 + (x - o0)`. Below the first point `(o0, n0)` it is `n0 - (o0 - x)`, and never less than `below`. With no points, every index translates to `below`. `wire-golden/supersede-translate.json` holds worked cases that both halves test against, and `wire-golden/supersede-long.bin` is a widened history of 6000 lines whose every line start both halves check.
+
+When `complete` is set, a client that holds the line at `below` holds the session's whole history, so it shows no "earlier output trimmed" marker above it. The server clears the bit when its ring had dropped lines before the change, or when a narrowing pushed the re-wrapped history past the ring's capacity. A trim by the ring is a loss of output, and an ED3 erase is not, so history that starts at an ED3 floor counts as complete.
+
+The server sends the frame ahead of the screen frame of the first pass after a width change that moved any history line, and in a resume after the grid, modes and title, before the screen and the replay, when the client's `haveThrough` is below the newest supersede or ED3 floor (with no points). A client ignores a supersede whose `below` is lower than one it already applied, and refuses any later line below the newest `below`. It is sent only to a socket whose resume carried `supersedeFrames: true`, so the frame needs no revision bump. A socket that does not declare it gets the width change's screen frame with `scrollbackCleared` set instead, and its resume after a missed change or ED3 carries no notice, so it keeps the lines it held below the floor.
 
 ### Row payload
 

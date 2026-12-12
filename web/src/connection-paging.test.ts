@@ -12,6 +12,7 @@ import { MAX_REPLAY_LINES } from "./replay.js";
 import { LineStore } from "./store.js";
 import { connectionDeps } from "./test-helpers/connection-fakes.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 import type { ScrollMessage, ServerMessage, SupersedeMessage } from "./types.js";
 
@@ -178,20 +179,6 @@ function screenFrame(base: number, opts: { scrollbackCleared?: boolean } = {}): 
 }
 
 /** A supersede frame: type 11, inputAck, below, the point count, then each point's old and new index. */
-function supersedeFrame(below: number, points: [number, number][]): ArrayBuffer {
-  const buf = new ArrayBuffer(19 + 16 * points.length);
-  const v = new DataView(buf);
-  v.setUint8(0, 11);
-  v.setBigUint64(1, 0n, true);
-  v.setBigUint64(9, BigInt(below), true);
-  v.setUint16(17, points.length, true);
-  points.forEach(([o, n], i) => {
-    v.setBigUint64(19 + 16 * i, BigInt(o), true);
-    v.setBigUint64(27 + 16 * i, BigInt(n), true);
-  });
-  return buf;
-}
-
 interface Harness {
   messages: ServerMessage[];
   replies: { msg: ScrollMessage; raiseFloorTo: number | null }[];
@@ -753,7 +740,7 @@ describe("connection: history paging", () => {
       sock.fireMessage(supersedeFrame(1000, [[10, 1000]]));
 
       expect(h.superseded).toEqual([
-        { type: "supersede", below: 1000, points: [[10, 1000]], inputAck: 0 },
+        { type: "supersede", below: 1000, complete: false, points: [[10, 1000]], inputAck: 0 },
       ]);
       expect(h.supersededWhenSeen).toEqual([1]);
     });
@@ -808,6 +795,7 @@ describe("connection: history paging", () => {
       const expected: SupersedeMessage = {
         type: "supersede",
         below: 900,
+        complete: false,
         points: [
           [100, 900],
           [104, 902],

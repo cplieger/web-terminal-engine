@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/coder/websocket v1.8.16
 	github.com/cplieger/go/errcode v1.0.0-dev.6
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.24
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.25
 	github.com/cplieger/go/jsonx v1.2.0-dev.5
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
 	github.com/creack/pty v1.1.24

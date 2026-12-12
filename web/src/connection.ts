@@ -453,6 +453,7 @@ export interface ConnectionOptions {
     | "clearSolicited"
     | "clearGrid"
     | "maybeFetchHistory"
+    | "handleSupersede"
   >;
   /**
    * Known only from the current socket's modes frame (or its first screen frame,
@@ -481,8 +482,9 @@ export interface ConnectionOptions {
 /**
  * The client-to-server transport: it owns the socket, the jittered
  * exponential-backoff reconnect, and the resume/inputAck layer that makes input
- * survive a reconnect. It decodes frames and applies mode changes itself, so a
- * consumer's `onMessage` only has to route screen and scroll to the renderer.
+ * survive a reconnect. It decodes frames and applies mode changes and supersede
+ * frames itself, so a consumer's `onMessage` only has to route screen, scroll
+ * and grid frames to the renderer.
  */
 export interface Connection {
   /**
@@ -1785,13 +1787,21 @@ export function createConnection(
       if (typeof msg.inputAck === "number" && !ack(msg.inputAck)) {
         return;
       }
+      // Applied here because this connection's resume declares supersede
+      // frames: a consumer that dropped one would keep the replaced history
+      // beside its re-wrapped copy. Never suppressed before the resumeAck: the
+      // resume batch repeats a relayout's floor but not its translation.
+      if (msg.type === "supersede") {
+        renderer.handleSupersede(msg);
+        cb.onMessage(msg);
+        return;
+      }
       // PRE-ACK CONTENT SUPPRESSION: on a busy session a live frame can arrive
       // before this socket's resumeAck, and its rows would mutate the store under
       // a stale residency cap. Field-aware: the inputAck was applied above, ED3
       // is a consumed one-shot the resume batch hard-codes false and is forwarded
       // as a rows-less clear, `bell` announces a screen the batch is about to
-      // repaint and is dropped. The replay re-delivers the rows. A supersede is
-      // not suppressed: the batch repeats its floor but not its translation.
+      // repaint and is dropped. The replay re-delivers the rows.
       if (!history.acked && (msg.type === "screen" || msg.type === "scroll")) {
         if (msg.type === "screen" && msg.scrollbackCleared) {
           cb.onMessage({ ...msg, changed: [], rows: [], bell: false });

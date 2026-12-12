@@ -662,6 +662,29 @@ describe("what the engine wires between its parts", () => {
     ).toEqual(["2"]);
   });
 
+  it("a supersede frame is applied to the renderer once and still reaches onMessage", () => {
+    const seen: string[] = [];
+    const fx = createEngineFixture({
+      callbacks: {
+        onMessage: (msg) => {
+          seen.push(msg.type);
+        },
+      },
+    });
+    const applied = vi.spyOn(fx.engine.renderer, "handleSupersede");
+    const sock = openSession(fx, "s");
+
+    const supersede = new ArrayBuffer(19);
+    const v = new DataView(supersede);
+    v.setUint8(0, 11); // MSG_SUPERSEDE, no points
+    v.setBigUint64(9, 5n, true); // below
+    sock.fireMessage(supersede);
+
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(applied.mock.calls[0]?.[0]).toMatchObject({ type: "supersede", below: 5, points: [] });
+    expect(seen.filter((t) => t === "supersede")).toEqual(["supersede"]);
+  });
+
   it("wsPath names the socket endpoint", () => {
     const fx = createEngineFixture({ wsPath: "/pane/ws" });
 

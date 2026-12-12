@@ -121,6 +121,7 @@ test("v4 upgrade delivers the 0x00-leading collision payload as full-alphabet PT
       clearSolicited: () => undefined,
       clearGrid: () => undefined,
       maybeFetchHistory: () => undefined,
+      handleSupersede: () => undefined,
     };
     const mouse: ConnectionOptions["mouse"] = { resyncGesture: () => undefined };
     rec.connection = WTE.createConnection({

@@ -543,10 +543,12 @@ func TestResumeGate_LiveOutputDeferredThenFullRepaintFollows(t *testing.T) {
 	h.mu.Unlock()
 	st.writeMu.Unlock()
 	h.markDirty()
-	if awaitFrame(frames, containsBytes([]byte("BLOCKED")), 5*time.Second) == nil {
+	blocked := awaitFrame(frames, containsBytes([]byte("BLOCKED")), 5*time.Second)
+	if blocked == nil {
 		t.Fatal("output produced during the gate never arrived after the batch ended")
 	}
-	if awaitFrame(frames, isFullScreenFrame, 5*time.Second) == nil {
+	// An echo the flush had not built before the repaint rides the repaint itself.
+	if !isFullScreenFrame(blocked) && awaitFrame(frames, isFullScreenFrame, 5*time.Second) == nil {
 		t.Fatal("no FULL repaint followed the batch: RepaintWindow did not take")
 	}
 }

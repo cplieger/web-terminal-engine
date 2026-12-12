@@ -48,15 +48,14 @@ func (h *Handler) collectTextLocked(t *textTail) {
 			return
 		}
 	}
-	drainedWrapped := h.screen.DrainedWrapped()
-	for i, line := range slices.Backward(h.screen.Drained) {
-		if !t.push(runsText(line), drainedWrapped[i]) {
+	for _, row := range slices.Backward(h.screen.Drained) {
+		if !t.push(runsText(row.Runs), row.Wrapped) {
 			return
 		}
 	}
 	for i := h.scrollback.Len() - 1; i >= 0; i-- {
-		line, w := h.scrollback.at(i)
-		if !t.push(runsText(line), w) {
+		row := h.scrollback.at(i)
+		if !t.push(runsText(row.Runs), row.Wrapped) {
 			return
 		}
 	}

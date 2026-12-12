@@ -307,7 +307,7 @@ func (p *dispatchProbe) staleFrame() *flushFrame {
 	f.announce.title = encodeTitleMsg("STALE-TITLE")
 	f.announce.titleVer = testAnnounceVer.Add(1)
 	f.clipboardPayload = encodeClipboardMsg([]byte("STALE-CLIP"))
-	f.scrollLines = [][]vt.WireRun{{{T: "STALE-SCROLL", F: -1, B: -1, Uc: -1}}}
+	f.scrollLines = historyOf([]vt.WireRun{{T: "STALE-SCROLL", F: -1, B: -1, Uc: -1}})
 	f.scrollFirstIdx = 41
 	f.gens = map[*websocket.Conn]uint64{p.sws: p.staleGen()}
 	return f
@@ -430,7 +430,7 @@ func TestDispatchFrame_StaleFrameDropsStateKeepsDurable(t *testing.T) {
 		scrollOnly.changed = []int{0}
 		scrollOnly.rows = [][]vt.WireRun{{{T: "DROP-ME", F: -1, B: -1, Uc: -1}}}
 		scrollOnly.screenHeight = 1
-		scrollOnly.scrollLines = [][]vt.WireRun{{{T: "SCROLL-ONLY", F: -1, B: -1, Uc: -1}}}
+		scrollOnly.scrollLines = historyOf([]vt.WireRun{{T: "SCROLL-ONLY", F: -1, B: -1, Uc: -1}})
 		scrollOnly.scrollFirstIdx = 77
 		p.h.dispatchFrame(scrollOnly)
 		got := nextFrame(p.frames, 2*time.Second)
@@ -543,10 +543,12 @@ func TestResumeGate_LiveOutputDeferredThenFullRepaintFollows(t *testing.T) {
 	h.mu.Unlock()
 	st.writeMu.Unlock()
 	h.markDirty()
-	if awaitFrame(frames, containsBytes([]byte("BLOCKED")), 5*time.Second) == nil {
+	blocked := awaitFrame(frames, containsBytes([]byte("BLOCKED")), 5*time.Second)
+	if blocked == nil {
 		t.Fatal("output produced during the gate never arrived after the batch ended")
 	}
-	if awaitFrame(frames, isFullScreenFrame, 5*time.Second) == nil {
+	// An echo the flush had not built before the repaint rides the repaint itself.
+	if !isFullScreenFrame(blocked) && awaitFrame(frames, isFullScreenFrame, 5*time.Second) == nil {
 		t.Fatal("no FULL repaint followed the batch: RepaintWindow did not take")
 	}
 }

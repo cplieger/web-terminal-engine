@@ -13,6 +13,7 @@ import type {
   ClipboardMessage,
   ClipboardRefusedMessage,
   GridMessage,
+  SupersedeMessage,
   ServerMessage,
 } from "./types.js";
 
@@ -29,6 +30,7 @@ const MSG_ACK_ONLY = 7;
 const MSG_GRID = 8;
 const MSG_CLIPBOARD_LONG = 9;
 const MSG_CLIPBOARD_REFUSED = 10;
+const MSG_SUPERSEDE = 11;
 
 const MODE_FLAG_BRACKETED_PASTE = 1;
 const MODE_FLAG_APP_CURSOR_KEYS = 2;
@@ -80,6 +82,18 @@ class Cursor {
     const v = this.view.getBigUint64(this.off, true);
     this.off += 8;
     return Number(v);
+  }
+  /** An unsigned LEB128 varint (Go's binary.Uvarint), lossy above 2^53 as u64 is. */
+  uvarint(): number {
+    let v = 0;
+    for (let scale = 1, i = 0; i < 10; i++, scale *= 128) {
+      const b = this.u8();
+      v += (b & 0x7f) * scale;
+      if (b < 0x80) {
+        return v;
+      }
+    }
+    throw new RangeError("uvarint longer than 10 bytes");
   }
   utf8(len: number): string {
     // subarray clamps at the end of the buffer; a short frame must be dropped, not decoded as shorter text.
@@ -303,6 +317,23 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     const cols = c.u16();
     const rows = c.u16();
     const msg: GridMessage = { type: "grid", cols, rows, inputAck };
+    return msg;
+  }
+  if (msgType === MSG_SUPERSEDE) {
+    const below = c.u64();
+    const complete = (c.u8() & 1) !== 0;
+    const numPoints = c.u32();
+    // Grown as decoded, never sized by the count: a frame shorter than its
+    // count runs out of bytes, which drops it.
+    const points: [number, number][] = [];
+    let oldIdx = 0;
+    let newIdx = 0;
+    for (let i = 0; i < numPoints; i++) {
+      oldIdx += c.uvarint();
+      newIdx += c.uvarint();
+      points.push([oldIdx, newIdx]);
+    }
+    const msg: SupersedeMessage = { type: "supersede", below, complete, points, inputAck };
     return msg;
   }
   if (msgType === MSG_PONG) {

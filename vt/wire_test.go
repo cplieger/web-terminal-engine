@@ -319,7 +319,7 @@ func TestTrailingBlankTrimOnDrainedRows(t *testing.T) {
 		t.Fatalf("drained %d rows, want 2", len(s.Drained))
 	}
 	for i, want := range []string{"one", "two"} {
-		if got := wireRowText(s.Drained[i]); got != want {
+		if got := wireRowText(s.Drained[i].Runs); got != want {
 			t.Errorf("drained row %d = %q, want %q", i, got, want)
 		}
 	}
@@ -331,7 +331,7 @@ func TestTrailingBlankTrimOnDrainedRows(t *testing.T) {
 	if len(w.Drained) == 0 {
 		t.Fatalf("nothing drained")
 	}
-	if got := wireRowText(w.Drained[0]); got != "foo       " {
+	if got := wireRowText(w.Drained[0].Runs); got != "foo       " {
 		t.Errorf("drained soft-wrapped row = %q, want %q", got, "foo       ")
 	}
 }

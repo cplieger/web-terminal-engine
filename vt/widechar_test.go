@@ -2,6 +2,7 @@ package vt
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -215,9 +216,9 @@ func TestScrollbackDrainWideChars(t *testing.T) {
 		s.Write([]byte("漢字\n"))
 	}
 	d := s.DrainScrollback()
-	for i, runs := range d {
+	for i, row := range d {
 		totalCols := 0
-		for _, run := range runs {
+		for _, run := range row.Runs {
 			totalCols += len([]rune(run.T))
 		}
 		if totalCols != 4 {
@@ -240,9 +241,9 @@ func TestScrollbackDrainWideCharsWidth1(t *testing.T) {
 		s.Write([]byte("漢"))
 	}
 	d := s.DrainScrollback()
-	for i, runs := range d {
+	for i, row := range d {
 		totalCols := 0
-		for _, run := range runs {
+		for _, run := range row.Runs {
 			totalCols += len([]rune(run.T))
 		}
 		if totalCols != 1 {
@@ -586,4 +587,15 @@ func cellDiffs(got, want []Cell) []string {
 		}
 	}
 	return diffs
+}
+
+// On a one-column screen no row has room for a wide character's right half,
+// so wrapping first would only leave a blank row: the glyph is cut in place,
+// as a re-wrap to one column lays it (reflow.go placeChar).
+func TestWideCharacterOnAOneColumnScreenIsCutInPlace(t *testing.T) {
+	s := New(3, 1)
+	writeString(t, s, "中a")
+	if got, want := screenRows(s), []string{"中", "a", ""}; !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q: no blank row before the wide character", got, want)
+	}
 }

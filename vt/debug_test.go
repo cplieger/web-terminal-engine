@@ -82,7 +82,7 @@ func TestScrollbackDrain(t *testing.T) {
 	}
 	// The oldest line scrolls off first, so it heads the drain.
 	var text strings.Builder
-	for _, run := range drained[0] {
+	for _, run := range drained[0].Runs {
 		text.WriteString(run.T)
 	}
 	if got := strings.TrimRight(text.String(), " "); got != "Line1" {

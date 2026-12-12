@@ -7,15 +7,22 @@
 // geometry IS the premise: uniform rows in document order is what the binary
 // search in captureReadAnchor relies on.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import type { Renderer } from "./render.js";
-import type { ScrollController } from "./scroll.js";
-import { createEngineFixture } from "./test-helpers/engine-fixture.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createModeState } from "./modes.js";
+import { createRenderer, type Renderer } from "./render.js";
+import { createScrollController, type ScrollController } from "./scroll.js";
+import {
+  appendTerminalElements,
+  createEngineFixture,
+  registerForDispose,
+} from "./test-helpers/engine-fixture.js";
+import { installRowGeometry, type RowGeometry } from "./test-helpers/scroll-fixture.js";
 import { LineStore } from "./store.js";
-import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
+import type { ScreenMessage, ScrollMessage, SupersedeMessage, WireRun } from "./types.js";
 
 const ROW_H = 17;
 const VIEWPORT_H = 170; // 10 rows visible
+const WINDOW_H_SUPERSEDE = 4;
 
 interface FakeCtx {
   font: string;
@@ -29,7 +36,12 @@ HTMLCanvasElement.prototype.getContext = function fakeGetContext(): unknown {
 function row(text: string): WireRun[] {
   return [{ t: text }];
 }
-function screenMsg(base: number, rows: WireRun[][], changed: number[]): ScreenMessage {
+function screenMsg(
+  base: number,
+  rows: WireRun[][],
+  changed: number[],
+  extra: Partial<ScreenMessage> = {},
+): ScreenMessage {
   return {
     type: "screen",
     base,
@@ -39,6 +51,7 @@ function screenMsg(base: number, rows: WireRun[][], changed: number[]): ScreenMe
     cursorHidden: true,
     cursorStyle: 0,
     cursorBlink: false,
+    ...extra,
   };
 }
 function scrollMsg(firstIndex: number, texts: string[]): ScrollMessage {
@@ -356,3 +369,303 @@ describe("render: manual anchoring does not fight native scroll anchoring", () =
     expect(reading.offsetTop - termWrap.scrollTop).toBe(wasAt);
   });
 });
+
+// A widening re-joins wrapped lines, and the server commits the re-wrapped
+// history at fresh indices above everything it sent, superseding the old ones.
+// The layout follows xterm.js's reflow: 50 lines, each wrapped into two rows at
+// the old width (rows 2k and 2k+1), become one row each at twice the width, at
+// new index 104 + k. The points are the start and end of every changed line.
+describe.each(["synchronous", "deferred"] as const)(
+  "render: a supersede keeps the reader on their line (%s clamp)",
+  (reconcile) => {
+    const OLD_LINES = 50;
+    const OLD_ROWS = 2 * OLD_LINES; // history 0..99, window 100..103
+    const BELOW = OLD_ROWS + WINDOW_H_SUPERSEDE; // one past every index sent
+    const NEW_BASE = BELOW + OLD_LINES;
+
+    let output: HTMLDivElement;
+    let termWrap: HTMLDivElement;
+    let render: Renderer;
+    let scroll: ScrollController;
+    let geom: RowGeometry;
+    let frames: FrameRequestCallback[];
+    let requests: [number, number][];
+    let budget: number;
+
+    function pump(): void {
+      for (let n = 0; frames.length > 0 && n < 200; n++) {
+        const due = frames;
+        frames = [];
+        for (const cb of due) {
+          cb(performance.now());
+        }
+      }
+    }
+
+    function oldRowText(abs: number): string {
+      return `L${String(Math.floor(abs / 2))}${abs % 2 === 0 ? "a" : "b"}`;
+    }
+    function joinedText(line: number): string {
+      return `L${String(line)}aL${String(line)}b`;
+    }
+    function windowRows(prefix: string): WireRun[][] {
+      return Array.from({ length: WINDOW_H_SUPERSEDE }, (_, y) => row(`${prefix}${String(y)}`));
+    }
+    function widening(): SupersedeMessage {
+      const points: [number, number][] = [];
+      for (let k = 0; k <= OLD_LINES; k++) {
+        points.push([2 * k, BELOW + k]);
+      }
+      return { type: "supersede", below: BELOW, complete: true, points };
+    }
+    /** The frames a widening sends: supersede, the repainted window, then the tail. */
+    function sendWidening(supersede: SupersedeMessage, tailFromLine: number): void {
+      render.handleSupersede(supersede);
+      render.handleScreen(
+        screenMsg(
+          NEW_BASE,
+          windowRows("n"),
+          Array.from({ length: WINDOW_H_SUPERSEDE }, (_, y) => y),
+        ),
+      );
+      const tail: string[] = [];
+      for (let k = tailFromLine; k < OLD_LINES; k++) {
+        tail.push(joinedText(k));
+      }
+      render.handleScroll(scrollMsg(BELOW + tailFromLine, tail));
+      pump();
+    }
+    function rowAt(abs: number): HTMLElement | null {
+      return output.querySelector<HTMLElement>(`[data-abs="${String(abs)}"]`);
+    }
+    function screenPosOf(el: HTMLElement): number {
+      return el.offsetTop - termWrap.scrollTop;
+    }
+    function userScrollTo(top: number): void {
+      termWrap.scrollTop = top;
+      termWrap.dispatchEvent(new Event("scroll"));
+    }
+
+    beforeEach(() => {
+      frames = [];
+      requests = [];
+      budget = 1000;
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback): number => {
+        frames.push(cb);
+        return frames.length;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (): void => {
+        /* the pump drops un-run callbacks with the array */
+      });
+      ({ output, termWrap } = appendTerminalElements());
+      geom = installRowGeometry({
+        output,
+        termWrap,
+        rowHeight: ROW_H,
+        clientHeight: VIEWPORT_H,
+        reconcile,
+      });
+      scroll = registerForDispose(createScrollController({ scrollEl: termWrap }));
+      render = registerForDispose(
+        createRenderer({
+          output,
+          termWrap,
+          scroll,
+          modes: createModeState(),
+          requestHistory: (fromAbs: number, maxLines: number): boolean => {
+            requests.push([fromAbs, maxLines]);
+            return true;
+          },
+          historyBudget: (): number => budget,
+        }),
+      );
+      render.updateFontMetrics();
+      const history: string[] = [];
+      for (let abs = 0; abs < OLD_ROWS; abs++) {
+        history.push(oldRowText(abs));
+      }
+      render.handleScroll(scrollMsg(0, history));
+      render.handleScreen(
+        screenMsg(
+          OLD_ROWS,
+          windowRows("w"),
+          Array.from({ length: WINDOW_H_SUPERSEDE }, (_, y) => y),
+        ),
+      );
+      pump();
+    });
+
+    afterEach(() => {
+      geom.restore();
+      termWrap.remove();
+      vi.unstubAllGlobals();
+    });
+
+    it("holds the line the reader was on at its re-joined row", () => {
+      const reading = rowAt(60);
+      expect(reading?.textContent).toBe("L30a");
+      userScrollTo(reading!.offsetTop);
+      expect(scroll.isUserScrolledUp()).toBe(true);
+
+      sendWidening(widening(), 0);
+
+      const rejoined = rowAt(BELOW + 30);
+      expect(rejoined?.textContent).toBe(joinedText(30));
+      expect(screenPosOf(rejoined!)).toBe(0);
+      expect(scroll.isUserScrolledUp()).toBe(true);
+    });
+
+    it("ignores a supersede written late from below the one it applied", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      render.handleSupersede(widening());
+      sendWidening({ type: "supersede", below: BELOW - 10, complete: false, points: [] }, 0);
+
+      // The stale frame must neither void the translation nor drop a line.
+      const rejoined = rowAt(BELOW + 30);
+      expect(rejoined?.textContent).toBe(joinedText(30));
+      expect(screenPosOf(rejoined!)).toBe(0);
+    });
+
+    it("holds a reader on a line's second row at that line's re-joined row", () => {
+      const reading = rowAt(61);
+      expect(reading?.textContent).toBe("L30b");
+      userScrollTo(reading!.offsetTop);
+
+      sendWidening(widening(), 0);
+
+      const rejoined = rowAt(BELOW + 30);
+      expect(screenPosOf(rejoined!)).toBe(0);
+    });
+
+    it("keeps a following reader at the bottom", () => {
+      expect(scroll.isUserScrolledUp()).toBe(false);
+
+      sendWidening(widening(), 0);
+
+      expect(scroll.isUserScrolledUp()).toBe(false);
+      expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+      expect(rowAt(NEW_BASE + WINDOW_H_SUPERSEDE - 1)?.textContent).toBe(
+        `n${String(WINDOW_H_SUPERSEDE - 1)}`,
+      );
+    });
+
+    it("does not hold the reader when the supersede carries no points, as on ED3", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      sendWidening({ type: "supersede", below: BELOW, complete: true, points: [] }, 0);
+
+      // Nothing maps the old line into the new space: the offset is left to the
+      // clamp, the bottom of the shrunken content, rather than pinned to a row.
+      expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+    });
+
+    it("fetches the page centred on a reader the tail did not reach, then holds them there", () => {
+      budget = 10;
+      userScrollTo(rowAt(40)!.offsetTop); // line 20, new index 124
+      expect(scroll.isUserScrolledUp()).toBe(true);
+
+      sendWidening(widening(), 40); // the tail carries lines 40..49 only
+
+      expect(rowAt(BELOW + 20)).toBeNull();
+      // Centred on 124 at budget 10: [119, 129), inside the absent [104, 144).
+      expect(requests[0]).toEqual([119, 10]);
+
+      render.noteSolicited(119, 129);
+      const page: string[] = [];
+      for (let k = 15; k < 25; k++) {
+        page.push(joinedText(k));
+      }
+      render.handleHistoryReply(scrollMsg(119, page), null);
+      pump();
+
+      const held = rowAt(BELOW + 20);
+      expect(held?.textContent).toBe(joinedText(20));
+      expect(screenPosOf(held!)).toBe(0);
+      expect(scroll.isUserScrolledUp()).toBe(true);
+    });
+
+    // A second width change that moved no history line: the history shifts up
+    // by one screen height, slope 1, to fresh indices past the first space.
+    const SECOND_BELOW = NEW_BASE + WINDOW_H_SUPERSEDE;
+    const SECOND_BASE = SECOND_BELOW + OLD_LINES;
+    function shift(): SupersedeMessage {
+      return {
+        type: "supersede",
+        below: SECOND_BELOW,
+        complete: true,
+        points: [
+          [BELOW, SECOND_BELOW],
+          [NEW_BASE, SECOND_BASE],
+        ],
+      };
+    }
+    function sendShift(tailFromLine: number): void {
+      render.handleSupersede(shift());
+      render.handleScreen(
+        screenMsg(
+          SECOND_BASE,
+          windowRows("s"),
+          Array.from({ length: WINDOW_H_SUPERSEDE }, (_, y) => y),
+        ),
+      );
+      const tail: string[] = [];
+      for (let k = tailFromLine; k < OLD_LINES; k++) {
+        tail.push(joinedText(k));
+      }
+      render.handleScroll(scrollMsg(SECOND_BELOW + tailFromLine, tail));
+    }
+
+    it("follows two supersedes that land before one flush", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      render.handleSupersede(widening());
+      sendShift(0);
+      pump();
+
+      const held = rowAt(SECOND_BELOW + 30);
+      expect(held?.textContent).toBe(joinedText(30));
+      expect(screenPosOf(held!)).toBe(0);
+    });
+
+    it("carries an armed restore into the next supersede's space", () => {
+      userScrollTo(rowAt(40)!.offsetTop); // line 20
+      sendWidening(widening(), 40);
+      expect(render.pendingRestoreAbs()).toBe(BELOW + 20);
+
+      sendShift(40);
+      pump();
+
+      expect(render.pendingRestoreAbs()).toBe(SECOND_BELOW + 20);
+    });
+
+    it("drops an armed restore when a supersede without points voids its line", () => {
+      userScrollTo(rowAt(40)!.offsetTop);
+      sendWidening(widening(), 40);
+      expect(render.pendingRestoreAbs()).toBe(BELOW + 20);
+
+      render.handleSupersede({
+        type: "supersede",
+        below: SECOND_BELOW,
+        complete: true,
+        points: [],
+      });
+      pump();
+
+      expect(render.pendingRestoreAbs()).toBeNull();
+    });
+
+    it("does not hold the reader when an ED3 lands in the same flush as the supersede", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      render.handleScreen(
+        screenMsg(OLD_ROWS, windowRows("w"), [0, 1, 2, WINDOW_H_SUPERSEDE - 1], {
+          scrollbackCleared: true,
+        }),
+      );
+      sendWidening(widening(), 0);
+
+      expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+    });
+  },
+);

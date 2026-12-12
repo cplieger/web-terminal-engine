@@ -99,7 +99,7 @@ func (b *flushFrameBuilder) Build(screen *vt.Screen, sizeEstablished bool, clien
 	// vt.Screen.Drained is main-screen history only, so all of it commits,
 	// whichever buffer is showing now. The base is one past the newest
 	// committed line on either buffer: in alt it is the frozen main base.
-	scrollOut, scrollWrapped := drainScrollback(screen)
+	scrollOut := screen.DrainScrollback()
 	base := committedBefore + uint64(len(scrollOut))
 
 	rows := make([][]vt.WireRun, screen.Height)
@@ -132,7 +132,6 @@ func (b *flushFrameBuilder) Build(screen *vt.Screen, sizeEstablished bool, clien
 		clients:        clients,
 		rows:           rows,
 		scrollLines:    scrollOut,
-		scrollWrapped:  scrollWrapped,
 		scrollFirstIdx: committedBefore,
 		base:           base,
 		changed:        changed,

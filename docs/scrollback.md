@@ -10,7 +10,7 @@ Each session keeps the lines that scroll off its screen in an in-memory ring, ad
 
 The memory cost depends on what the session printed. Measured on this ring, a full 100000 lines is about 7 MB of short lines, 21 MB of ordinary 80-column lines and 64 MB of dense 200-column styled output. The buffer grows as history arrives rather than being allocated at the ceiling, so a large capacity costs a short-lived session nothing. For the same reason there is no "unlimited" value. A number larger than any session will reach means unlimited.
 
-`(*Handler).ScrollbackBounds()` returns the newest committed index and the oldest index a resume can still ask for.
+`(*Handler).ScrollbackBounds()` returns the newest committed index and the oldest index a resume can still ask for. A width change moves both ([When the width changes](#when-the-width-changes)).
 
 ## Choosing a depth
 
@@ -42,6 +42,26 @@ On reconnect, the client sends a resume control ([fields](wire-protocol.md#the-r
 - When the epoch differs from the one the client's content came from, the server is a new process, and the client discards that content and repaints.
 - Otherwise the server sends the current modes and screen and replays the retained lines after the boundary. One replay carries at most `replayMax` lines, never more than 2000, so a client far behind gets the newest lines, and paging fetches the older ones on demand.
 - When the server has already dropped some of the lines the client needs, it says so, and the client shows that earlier output was trimmed.
+
+## When the width changes
+
+A width change re-wraps the retained history together with the screen ([Sessions and processes](sessions.md#the-processes-a-session-starts) gives the layout rule). Line indices only grow, so the server does not renumber the lines a client holds. It commits the re-wrapped history again at fresh indices above every index it has sent to any client, and everything below the first of them is superseded. `ScrollbackBounds()` moves with it.
+
+The first frame after the resize settles carries the change, so a window being dragged sends it once:
+
+- A client whose resume declared `supersedeFrames` gets a [supersede (11)](wire-protocol.md#supersede-11) frame first. It drops every line below the frame's `below` index, then takes the screen and the newest re-wrapped history rows, at most 2000. Older rows stay on the server, and paging fetches them when a reader scrolls up to them.
+- A client that does not declare it gets the screen frame with `scrollbackCleared` set, the same frame an ED3 sends, then the same rows. It drops its old history and keeps the new.
+- Every client attached to the session gets the same change, whichever client's size caused it.
+
+A reader at the bottom stays at the bottom. A reader scrolled into history keeps the line they were reading at the same place on screen: the supersede frame maps each old index to the row that now starts with that line's text, and the renderer holds that row. When that row is older than the rows the frame carried, the renderer fetches the page around it first and moves the reader there when it arrives.
+
+A client that was disconnected during a width change, or during an ED3, claims a `haveThrough` from before it. When its resume declared `supersedeFrames`, the server sends a supersede frame with no translation before the screen, so the client drops the stale lines, and the replay then brings it the lines at their new indices. The reading position is not kept across a missed width change: a reader scrolled into history comes back unanchored, as after an ED3. A page restored from a `LineStore` snapshot taken before the change is handled the same way.
+
+A width change does not make earlier output look trimmed. When the server had dropped nothing, the supersede frame says so, and a client that reaches the first re-wrapped line shows no "earlier output trimmed" marker above it. A `LineStore` snapshot keeps that fact when it holds that line.
+
+The server re-wraps once per width change, under the session's lock. The cost grows with the number of retained rows plus the cells of the lines whose layout changes. A one-row line that still fits is kept as it is. A full 100000-row history of 80-column text, half of it wrapped, took about 25 ms to widen and 20 ms to narrow in the package benchmark (`BenchmarkResizeHistory`). A resize that changes only the height re-wraps nothing and copies no history, and a width change that moves no line sends no supersede frame. On the wire, each client gets one supersede frame, the screen repaint it already got, and at most 2000 history rows. The supersede frame holds at most one point per row of the history and screen before the change, at the start and end of each line whose row count changed, and a point takes about 2 bytes, so a 100000-row history needs at most about 200 KB. In practice it is far less: widening a 6000-line history from 100 to 150 columns, 2088 lines changing, takes 7.7 KB.
+
+With `WithScrollbackCapacity(0)` the server holds no history, so only the screen is re-wrapped and the lines a browser already holds keep the width they had.
 
 ## Restoring scrollback after a reload
 

@@ -283,7 +283,7 @@ func TestAutolinkAcrossDrainBoundary(t *testing.T) {
 		t.Fatalf("drained %d lines, want >= 2", len(drained))
 	}
 	for i, line := range drained[:2] {
-		stamped, joined := collectLinks(line)
+		stamped, joined := collectLinks(line.Runs)
 		if len(stamped) == 0 {
 			t.Fatalf("drained line %d has no autolink stamp", i)
 		}
@@ -358,7 +358,7 @@ func TestAutolinkScrollRegionShiftKeepsChain(t *testing.T) {
 	if len(drained) == 0 {
 		t.Fatal("expected a drained line from the region scroll")
 	}
-	stamped, _ := collectLinks(drained[len(drained)-1])
+	stamped, _ := collectLinks(drained[len(drained)-1].Runs)
 	for _, r := range stamped {
 		if r.U != url {
 			t.Errorf("drained first half href = %q, want full url", r.U)

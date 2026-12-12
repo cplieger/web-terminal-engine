@@ -12,7 +12,8 @@ export interface TerminalEngineOptions {
   termWrap: HTMLElement;
   /**
    * The consumer's connection callbacks. `onMessage` receives every frame after
-   * the engine has routed `screen`, `scroll` and `grid` frames to its renderer.
+   * the engine has routed `screen`, `scroll` and `grid` frames to its renderer
+   * and the connection has applied `modes` and `supersede` frames.
    */
   callbacks: ConnectionCallbacks;
   /** WebSocket endpoint path (default "/ws"). */

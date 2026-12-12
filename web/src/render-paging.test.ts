@@ -10,7 +10,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createModeState } from "./modes.js";
 import { createRenderer, type Renderer } from "./render.js";
 import { createScrollController, type ScrollController } from "./scroll.js";
-import { PAGE_SIZE, PREFETCH_THRESHOLD } from "./store.js";
+import { LineStore, PAGE_SIZE, PREFETCH_THRESHOLD } from "./store.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
 
@@ -261,6 +261,40 @@ describe("render: the fetch controller", () => {
       render.maybeFetchHistory();
     }
     expect(reqs.calls).toEqual([]);
+  });
+
+  it("centres the page on a restore armed inside a gap, not on a nearer gap's edge", async () => {
+    // [0,20) [50,60) [5000,5020): the restore names 70, inside [60,5000), whose
+    // top is far; the gap below it, [20,50), has its top 20 rows away.
+    const store = new LineStore();
+    store.applyScroll(scrollMsg(0, 20));
+    store.applyScroll(scrollMsg(50, 10));
+    store.applyScroll(scrollMsg(5000, 20));
+    store.applyScreen(screenMsg(5020, 4));
+    budget = 10;
+    render.bind(store, { view: { abs: 70, screenTop: 0, following: false } });
+    await flush();
+
+    expect(render.pendingRestoreAbs()).toBe(70);
+    expect(reqs.calls[0]).toEqual([65, 10]);
+  });
+
+  it("keeps a restore armed past the settle while its row sits in a gap paging can fill", async () => {
+    const store = new LineStore();
+    store.applyScroll(scrollMsg(0, 20));
+    store.applyScroll(scrollMsg(5000, 20));
+    store.applyScreen(screenMsg(5020, 4));
+    render.bind(store, { view: { abs: 70, screenTop: 0, following: false } });
+    await flush();
+
+    // A quiet second with every queued row built: the settle a restore whose
+    // row is gone for good gives up at. An unsolicited empty page forces a flush.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 1000);
+    render.handleHistoryReply(scrollMsg(20, 0), null);
+    await flush();
+
+    expect(render.pendingRestoreAbs()).toBe(70);
   });
 
   it("stops firing once the gap it was chasing has healed", async () => {
@@ -535,5 +569,35 @@ describe("render: the top-of-store marker", () => {
     });
     await flush();
     expect(topMarker()).toBeNull();
+  });
+
+  /** A paging client that holds the session from index 0 when a width change
+   *  re-commits its history at 300: the supersede, then the tail from 300. */
+  async function widened(complete: boolean): Promise<void> {
+    render.handleScroll(scrollMsg(0, 100));
+    render.handleScreen(screenMsg(100, 4));
+    render.applyResumeTransition({
+      serverEpoch: null,
+      committed: 104,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: -1,
+      sentReplayMax: 2000,
+    });
+    await flush();
+    render.handleSupersede({ type: "supersede", below: 300, complete, points: [] });
+    render.handleScroll(scrollMsg(300, 50));
+    render.handleScreen(screenMsg(350, 4));
+    await flush();
+  }
+
+  it("shows nothing once a width change re-laid a history the server never trimmed", async () => {
+    await widened(true);
+    expect(topMarker()).toBeNull();
+  });
+
+  it("says TRIMMED once a width change re-laid a history the server had trimmed", async () => {
+    await widened(false);
+    expect(topMarker()).toEqual({ label: "earlier output trimmed", trimmed: true });
   });
 });

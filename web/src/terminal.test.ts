@@ -10,6 +10,7 @@ import {
   type EngineFixture,
   noopCallbacks,
 } from "./test-helpers/engine-fixture.js";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import type { ScreenMessage, ScrollMessage, ServerMessage, WireRun } from "./types.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
 
@@ -642,6 +643,39 @@ describe("what the engine wires between its parts", () => {
     await nextFrames();
 
     expect(rowTexts(fx.output)).toEqual(["h", "h"]);
+  });
+
+  it("a supersede frame from the socket removes the rows below it", async () => {
+    const fx = createEngineFixture();
+    const sock = openSession(fx, "s");
+    sock.fireMessage(scrollFrame(0, 3));
+    await nextFrames();
+
+    sock.fireMessage(supersedeFrame(2, []));
+    await nextFrames();
+
+    expect(
+      [...fx.output.querySelectorAll<HTMLElement>(".term-row")].map((el) => el.dataset["abs"]),
+    ).toEqual(["2"]);
+  });
+
+  it("a supersede frame is applied to the renderer once and still reaches onMessage", () => {
+    const seen: string[] = [];
+    const fx = createEngineFixture({
+      callbacks: {
+        onMessage: (msg) => {
+          seen.push(msg.type);
+        },
+      },
+    });
+    const applied = vi.spyOn(fx.engine.renderer, "handleSupersede");
+    const sock = openSession(fx, "s");
+
+    sock.fireMessage(supersedeFrame(5, []));
+
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(applied.mock.calls[0]?.[0]).toMatchObject({ type: "supersede", below: 5, points: [] });
+    expect(seen.filter((t) => t === "supersede")).toEqual(["supersede"]);
   });
 
   it("wsPath names the socket endpoint", () => {

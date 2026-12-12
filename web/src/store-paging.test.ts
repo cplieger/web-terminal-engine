@@ -1061,6 +1061,100 @@ describe("LineStore paging: the budget walk terminates over a hole-spanning band
   });
 });
 
+describe("LineStore paging: the supersede frame", () => {
+  it("drops every line below `below` and keeps the lines at and above it", () => {
+    const s = new LineStore();
+    fillTail(s, 300); // [0, 300)
+    s.applyScroll(pageMsg(330, 20)); // re-wrapped history at fresh indices
+
+    s.applySupersede(330, true);
+
+    expect(heldKeys(s)).toEqual(Array.from({ length: 20 }, (_, i) => 330 + i));
+  });
+
+  it("stops paging at `below`, so the superseded range is never asked for", () => {
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.noteResumeBounds(0);
+
+    s.applySupersede(330, true);
+
+    expect(s.pagingFloorIndex()).toBe(330);
+  });
+
+  it("cancels the in-flight request, so its reply cannot bring superseded rows back", () => {
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.noteSolicited(50, 150);
+
+    s.applySupersede(330, true);
+    s.applyHistoryScroll(pageMsg(50, 100), 340);
+
+    expect(heldKeys(s)).toEqual([]);
+  });
+
+  it("applies the re-wrapped history that follows it, as a tail and as a page", () => {
+    // The server commits the re-wrapped rows at and above `below`: the newest as
+    // ordinary scroll frames, the older ones only on request.
+    const s = new LineStore();
+    fillTail(s, 300);
+
+    s.applySupersede(330, true);
+    s.applyScroll(pageMsg(400, 30));
+    fetchPage(s, 330, 70, 420);
+
+    expect(heldKeys(s)).toEqual(Array.from({ length: 100 }, (_, i) => 330 + i));
+  });
+
+  it("refuses a late line from the superseded space, held or not", () => {
+    // A frame built before the width change can be written after a resume that
+    // already carried the supersede: none of its indices may land.
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.applySupersede(330, true);
+
+    s.applyScroll(pageMsg(300, 30));
+
+    expect(heldKeys(s)).toEqual([]);
+  });
+
+  it("ignores a supersede below one already applied", () => {
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.applySupersede(330, true);
+    s.applyScroll(pageMsg(330, 20));
+
+    expect(s.applySupersede(310, false)).toBe(false);
+
+    expect(heldKeys(s)).toEqual(Array.from({ length: 20 }, (_, i) => 330 + i));
+    expect(s.historyStartIndex()).toBe(330);
+  });
+
+  it("records where the history starts, unless the server trimmed it", () => {
+    const s = new LineStore();
+    expect(s.historyStartIndex()).toBe(0);
+    s.applySupersede(330, true);
+    expect(s.historyStartIndex()).toBe(330);
+    s.applySupersede(400, false);
+    expect(s.historyStartIndex()).toBe(-1);
+    s.reset();
+    expect(s.historyStartIndex()).toBe(0);
+    expect(s.applySupersede(100, true)).toBe(true);
+  });
+
+  it("carries the history start through a snapshot that holds it", () => {
+    const s = new LineStore();
+    ackEpoch(s, 7);
+    s.applySupersede(330, true);
+    s.applyScroll(pageMsg(330, 20));
+
+    const restored = LineStore.fromSnapshot(s.snapshot());
+    expect(restored?.historyStartIndex()).toBe(330);
+    const tail = LineStore.fromSnapshot(s.snapshot(10));
+    expect(tail?.historyStartIndex()).toBe(0);
+  });
+});
+
 describe("LineStore paging: the ED3 (scrollbackCleared) lifecycle", () => {
   /** A screen frame carrying ED3, as the wire decodes it. */
   function ed3(base: number, height: number): ScreenMessage {

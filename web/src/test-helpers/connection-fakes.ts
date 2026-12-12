@@ -15,6 +15,7 @@ function fakeRenderer(overrides: Partial<FakeRenderer> = {}): FakeRenderer {
     clearSolicited: () => undefined,
     clearGrid: () => undefined,
     maybeFetchHistory: () => undefined,
+    handleSupersede: () => undefined,
     ...overrides,
   };
 }

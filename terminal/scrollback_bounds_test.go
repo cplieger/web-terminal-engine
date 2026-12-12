@@ -20,7 +20,7 @@ func appendLines(t *testing.T, h *Handler, n int) {
 		lines[i] = []vt.WireRun{{T: "line"}}
 	}
 	h.mu.Lock()
-	h.scrollback.Append(lines, nil)
+	h.scrollback.Append(historyOf(lines...))
 	h.mu.Unlock()
 }
 
@@ -114,7 +114,7 @@ func TestScrollbackBounds_concurrent(t *testing.T) {
 		defer close(done)
 		for range rounds {
 			h.mu.Lock()
-			h.scrollback.Append([][]vt.WireRun{{{T: "x"}}}, nil)
+			h.scrollback.Append(historyOf([][]vt.WireRun{{{T: "x"}}}...))
 			h.mu.Unlock()
 		}
 	})

@@ -26,7 +26,7 @@ func fillRing(h *Handler, n int) {
 	for i := range lines {
 		lines[i] = plainRow(fmt.Sprintf("line-%d", i))
 	}
-	h.scrollback.Append(lines, nil)
+	h.scrollback.Append(historyOf(lines...))
 }
 
 // decodeScroll pulls firstIndex and numLines out of a scroll frame.

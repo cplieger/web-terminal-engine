@@ -12,8 +12,9 @@ import { MAX_REPLAY_LINES } from "./replay.js";
 import { LineStore } from "./store.js";
 import { connectionDeps } from "./test-helpers/connection-fakes.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
-import type { ScrollMessage, ServerMessage } from "./types.js";
+import type { ScrollMessage, ServerMessage, SupersedeMessage } from "./types.js";
 
 interface MockWS {
   readyState: number;
@@ -177,6 +178,7 @@ function screenFrame(base: number, opts: { scrollbackCleared?: boolean } = {}): 
   return buf;
 }
 
+/** A supersede frame: type 11, inputAck, below, the point count, then each point's old and new index. */
 interface Harness {
   messages: ServerMessage[];
   replies: { msg: ScrollMessage; raiseFloorTo: number | null }[];
@@ -189,6 +191,10 @@ interface Harness {
     sentReplayMax: number | null;
   }[];
   solicited: [number, number][];
+  /** Every supersede the renderer was handed, in order. */
+  superseded: SupersedeMessage[];
+  /** For each supersede `onMessage` saw, how many the renderer had been handed by then. */
+  supersededWhenSeen: number[];
   cleared: number;
   /** Whether the renderer's solicited window is open right now. */
   windowOpen: boolean;
@@ -232,6 +238,9 @@ function harnessRenderer(): Partial<ReturnType<typeof connectionDeps>["renderer"
     },
     maybeFetchHistory: () => {
       h.retries++;
+    },
+    handleSupersede: (msg) => {
+      h.superseded.push(msg);
     },
   };
 }
@@ -313,6 +322,8 @@ describe("connection: history paging", () => {
       replies: [],
       transitions: [],
       solicited: [],
+      superseded: [],
+      supersededWhenSeen: [],
       cleared: 0,
       windowOpen: false,
       retries: 0,
@@ -322,7 +333,12 @@ describe("connection: history paging", () => {
       createConnection({
         ...connectionDeps(harnessRenderer()),
         callbacks: {
-          onMessage: (msg) => h.messages.push(msg),
+          onMessage: (msg) => {
+            if (msg.type === "supersede") {
+              h.supersededWhenSeen.push(h.superseded.length);
+            }
+            h.messages.push(msg);
+          },
           onOpen: () => undefined,
           onClose: () => undefined,
           computeSize: () => ({ cols: 80, rows: 24 }),
@@ -716,6 +732,29 @@ describe("connection: history paging", () => {
     });
   });
 
+  describe("the supersede frame", () => {
+    it("is applied to the renderer before onMessage, which routes nothing", () => {
+      // The resume declared supersede frames, so a consumer that routes only
+      // screen, scroll and grid must still have its stale history dropped.
+      const sock = openSocket();
+      sock.fireMessage(supersedeFrame(1000, [[10, 1000]]));
+
+      expect(h.superseded).toEqual([
+        { type: "supersede", below: 1000, complete: false, points: [[10, 1000]], inputAck: 0 },
+      ]);
+      expect(h.supersededWhenSeen).toEqual([1]);
+    });
+
+    it("applies each frame once", () => {
+      const sock = openSocket();
+      sock.fireMessage(supersedeFrame(1000, []));
+      sock.fireMessage(supersedeFrame(2000, []));
+
+      expect(h.superseded.map((m) => m.below)).toEqual([1000, 2000]);
+      expect(h.supersededWhenSeen).toEqual([1, 2]);
+    });
+  });
+
   describe("pre-ack suppression", () => {
     it("drops history frames that arrive before the ack", () => {
       // A paging client's resume is bounded, so anything the server sent before
@@ -741,6 +780,30 @@ describe("connection: history paging", () => {
       const msg = screens[0] as Extract<ServerMessage, { type: "screen" }>;
       expect(msg.scrollbackCleared).toBe(true);
       expect(msg.changed.length).toBe(0); // rows withheld
+    });
+
+    it("forwards a pre-ack supersede with its translation", () => {
+      // The resume batch repeats only the floor of a relayout, never its
+      // translation, so a supersede dropped here would lose the reader's place.
+      const sock = openSocket({ ack: false });
+      sock.fireMessage(
+        supersedeFrame(900, [
+          [100, 900],
+          [104, 902],
+        ]),
+      );
+      const expected: SupersedeMessage = {
+        type: "supersede",
+        below: 900,
+        complete: false,
+        points: [
+          [100, 900],
+          [104, 902],
+        ],
+        inputAck: 0,
+      };
+      expect(h.superseded).toEqual([expected]);
+      expect(h.messages.filter((m) => m.type === "supersede")).toEqual([expected]);
     });
 
     it("drops a pre-ack screen frame that carries no clear", () => {

@@ -84,7 +84,7 @@ The engine routes screen frames to the renderer for you, and `engine.dispose()` 
 
 ## API
 
-- `vt` is the VT100/VT500 screen buffer: `New`, `Write`, `Resize`, row rendering to the wire format, and one-shot reads of replies, clipboard writes and refusals, the bell, queued DECPS notes and palette changes. An OSC 52 copy holds up to 1 MiB of base64 (`MaxOSC52Len`, about 768 KiB of text); every other OSC holds up to 4 KiB.
+- `vt` is the VT100/VT500 screen buffer: `New`, `Write`, `Resize`, `ResizeHistory` (a width change that re-wraps the screen and its scrollback as one buffer), row rendering to the wire format, and one-shot reads of replies, clipboard writes and refusals, the bell, queued DECPS notes and palette changes. An OSC 52 copy holds up to 1 MiB of base64 (`MaxOSC52Len`, about 768 KiB of text); every other OSC holds up to 4 KiB.
 - `osc52copy` stands in for `xclip`, `xsel`, `wl-copy` and `wl-paste` inside a session. A binary that calls `osc52copy.Main` under each name in `osc52copy.Names()` turns a text copy from stdin into one OSC 52 write. With a nil `Streams.TTY`, `Main` opens the controlling terminal only for an accepted copy and ignores SIGWINCH from then on, so neither a full terminal nor a resize lets other output inside the sequence. A paste, another selection, an option that changes what is copied or a copy over the OSC 52 limit fails with a message on stderr.
 - `terminal` serves sessions: `NewHandler` and its options, `NewSessionManager`, `MountSessionRoutes`, `NewOriginPolicy`, `LogID`, and the wire compatibility constants with `WirePairIncompatibility`.
 - The TypeScript package exports `createTerminalEngine` and the five factories it composes, the `keyboard` and `toolbar` namespaces, `decodeWireBinary`, `connectStatusStream`, `LineStore` and the wire types.
@@ -134,7 +134,7 @@ The engine reads these sequences and does nothing with them:
 - [Restoring sessions](docs/session-restore.md) covers saving the session set and bringing it back after a restart.
 - [Program resume](docs/program-resume.md) covers the commands programs report over OSC 7577, their records and how to resume them.
 - [Security for embedders](docs/security-model.md) covers origins, session ids, caching, logs and program resume tokens.
-- [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging and restoring after a reload.
+- [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging, re-wrapping on a width change and restoring after a reload.
 - [Colors, links and input](docs/rendering.md) covers the palette, contrast, character width, links, keyboard and mouse.
 - [Wire protocol and compatibility](docs/wire-protocol.md) covers frames, revisions and the manifest.
 - [Unsupported VT features](docs/non-goals.md) lists what the engine leaves out and why.

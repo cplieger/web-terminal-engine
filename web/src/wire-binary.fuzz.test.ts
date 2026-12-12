@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import fc from "fast-check";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { decodeWireBinary } from "./wire-binary.js";
 
 // The decoder warns once per dropped frame, and these properties drop about
@@ -57,6 +58,11 @@ describe("wire-binary fuzz: random ArrayBuffers", () => {
           expect(Number.isFinite(msg.mouseMode)).toBe(true);
         } else if (msg.type === "title") {
           expect(typeof msg.title).toBe("string");
+        } else if (msg.type === "supersede") {
+          expect(Number.isFinite(msg.below)).toBe(true);
+          for (const [o, n] of msg.points) {
+            expect(Number.isFinite(o) && Number.isFinite(n)).toBe(true);
+          }
         }
       }),
     );
@@ -137,6 +143,39 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
           expect(msg.cursor).toEqual([r.cursorRow, r.cursorCol]);
           expect(msg.changed).toEqual([changedIdx]);
           expect(msg.rows[changedIdx]?.[0]?.t).toBe(r.text);
+        },
+      ),
+    );
+  });
+
+  it("decodes structurally-valid supersede frames built from fuzzed fields", () => {
+    fc.assert(
+      fc.property(
+        fc.record({
+          ack: fc.nat(1_000_000),
+          below: fc.nat(Number.MAX_SAFE_INTEGER),
+          complete: fc.boolean(),
+          // Ascending in both fields, as the server sends them; a step reaches
+          // multi-byte uvarints.
+          steps: fc.array(fc.tuple(fc.nat(2 ** 40), fc.nat(2 ** 40)), { maxLength: 40 }),
+        }),
+        (r) => {
+          const points: [number, number][] = [];
+          let o = 0;
+          let n = 0;
+          for (const [dOld, dNew] of r.steps) {
+            o += dOld;
+            n += dNew;
+            points.push([o, n]);
+          }
+          const buf = supersedeFrame(r.below, points, { complete: r.complete, ack: r.ack });
+          expect(decodeWireBinary(buf)).toEqual({
+            type: "supersede",
+            below: r.below,
+            complete: r.complete,
+            points,
+            inputAck: r.ack,
+          });
         },
       ),
     );

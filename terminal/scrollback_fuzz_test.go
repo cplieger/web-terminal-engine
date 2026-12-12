@@ -30,7 +30,7 @@ func FuzzScrollbackRing_replayMatchesModel(f *testing.F) {
 
 		r := newScrollbackRing(capacity)
 		for i := range numLines {
-			r.Append([][]vt.WireRun{makeLine(fmt.Sprintf("L%d", i))}, nil)
+			r.Append(historyOf([][]vt.WireRun{makeLine(fmt.Sprintf("L%d", i))}...))
 		}
 
 		if got := r.Committed(); got != uint64(numLines) {

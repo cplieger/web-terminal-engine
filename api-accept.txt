@@ -2,3 +2,8 @@
 # clipboardRefused frame) ships with its first-party clients in one release
 # train. Delete this file once a stable tag contains revision 5.
 github.com/cplieger/web-terminal-engine/v6/terminal: WireProtocolVersion: value changed from 4 to 5
+# A drained history row carries its text length and wrap flag (vt.HistoryRow)
+# so a width change can re-wrap scrollback. No consumer reads vt directly.
+github.com/cplieger/web-terminal-engine/v6/vt: (*Screen).DrainScrollback: changed from func() [][]WireRun to func() []HistoryRow
+github.com/cplieger/web-terminal-engine/v6/vt: (*Screen).DrainedWrapped: removed
+github.com/cplieger/web-terminal-engine/v6/vt: Screen.Drained: changed from [][]WireRun to []HistoryRow

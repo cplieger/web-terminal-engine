@@ -31,8 +31,7 @@ func writeScreen(t *testing.T, h *Handler, s string) {
 func ringText(h *Handler) []string {
 	out := make([]string, 0, h.scrollback.Len())
 	for i := range h.scrollback.Len() {
-		line, _ := h.scrollback.at(i)
-		out = append(out, runsText(line))
+		out = append(out, runsText(h.scrollback.at(i).Runs))
 	}
 	return out
 }
@@ -101,7 +100,7 @@ func TestBuildCommitsMainLinesAcrossAnAltTransition(t *testing.T) {
 		if frame == nil {
 			t.Fatal("Build returned nil")
 		}
-		if len(frame.scrollLines) != 18 || runsText(frame.scrollLines[0]) != "line 1" {
+		if len(frame.scrollLines) != 18 || runsText(frame.scrollLines[0].Runs) != "line 1" {
 			t.Errorf("scrollLines = %d lines, want 18 starting at line 1", len(frame.scrollLines))
 		}
 		if !frame.altActive || frame.base != 18 {

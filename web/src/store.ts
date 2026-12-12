@@ -51,6 +51,13 @@ export interface StoreSnapshot {
    * rows it only saw the app draw. A malformed value is read as absent.
    */
   unconfirmedFrom?: number;
+  /**
+   * The saving store's history start (`LineStore.historyStartIndex`), present
+   * only when above 0 and the first line written, so a reload after a width
+   * change does not call the session's first line trimmed. A value that is not
+   * the restored tail's first index is read as absent.
+   */
+  historyStart?: number;
   /** The retained lines as ascending [absoluteIndex, runs] pairs (object keys
    *  would stringify the indices). */
   lines: [number, WireRun[]][];
@@ -261,6 +268,16 @@ export class LineStore {
   private erasedThrough = -1;
 
   /**
+   * The index the session's history starts at, nothing trimmed above it: 0,
+   * then a complete supersede's `below`, or -1 after one that reported a
+   * trimmed history. Holding it, the store holds the whole history.
+   */
+  private historyStart = 0;
+
+  /** The highest supersede `below` applied, or -1: a lower one is stale. */
+  private supersededBelow = -1;
+
+  /**
    * Memo for `retainedRanges()`: the scroll seam asks on every scroll event and
    * the renderer on every flush, and coalescing sorts the residency (95 us at
    * 4500 rows). Cleared by the only insertion (`applyLine`), the only deletion
@@ -341,6 +358,11 @@ export class LineStore {
   /** Lowest absolute index held, or -1 if empty. */
   oldestIndex(): number {
     return this.oldest;
+  }
+
+  /** The index the session's history starts at (see `historyStart`), or -1. */
+  historyStartIndex(): number {
+    return this.historyStart;
   }
 
   /** Whether older history was trimmed, here or by the server (the top marker). */
@@ -430,6 +452,25 @@ export class LineStore {
     this.truncateBelowWindow();
     // A height shrink with identical rows applies no line, yet lowers the bound.
     this.enforceCap();
+  }
+
+  /**
+   * Apply a supersede frame: drop every line under `below`, refuse any later
+   * line there, and stop paging there. `complete` says the server's history
+   * starts at `below` untrimmed. The re-wrapped history above `below` arrives
+   * as ordinary scroll frames or pages. Returns false, changing nothing, for a
+   * supersede below one already applied: it was written late, from the space
+   * the newer one superseded.
+   */
+  applySupersede(below: number, complete: boolean): boolean {
+    if (below < this.supersededBelow) {
+      return false;
+    }
+    this.supersededBelow = below;
+    this.applyScrollbackCleared(below);
+    this.erasedThrough = Math.max(this.erasedThrough, below - 1);
+    this.historyStart = complete ? below : -1;
+    return true;
   }
 
   /** Apply a decoded scroll/history frame: each line at firstIndex + i. */
@@ -896,6 +937,8 @@ export class LineStore {
     this.highest = -1;
     this.everEvictedThrough = -1;
     this.erasedThrough = -1;
+    this.historyStart = 0;
+    this.supersededBelow = -1;
     this.unconfirmedFrom = Number.POSITIVE_INFINITY;
     this.serverOldest = -1;
     this.win = emptyWindow();
@@ -963,6 +1006,7 @@ export class LineStore {
       lines,
       // Omitted when all is confirmed, the state an older snapshot reads as.
       ...(Number.isFinite(this.unconfirmedFrom) ? { unconfirmedFrom: this.unconfirmedFrom } : {}),
+      ...(this.historyStart > 0 && first === this.historyStart ? { historyStart: first } : {}),
     };
   }
 
@@ -1042,6 +1086,10 @@ export class LineStore {
     const savedFloor: unknown = rec["unconfirmedFrom"];
     if (typeof savedFloor === "number" && Number.isInteger(savedFloor) && savedFloor >= 0) {
       store.unconfirmedFrom = savedFloor;
+    }
+    if (rec["historyStart"] === oldest) {
+      store.historyStart = oldest;
+      store.supersededBelow = oldest;
     }
     // The renderer must build every hydrated row: nothing is on screen yet.
     for (const abs of store.lines.keys()) {

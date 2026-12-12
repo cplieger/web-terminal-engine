@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { decodeWireBinary } from "./wire-binary.js";
 
 describe("wire-binary: truncated and oversized frames", () => {
@@ -55,6 +56,28 @@ describe("wire-binary: truncated and oversized frames", () => {
     view.setUint8(0, 4); // MSG_TITLE
     // inputAck = 0 (bytes 1-8)
     view.setUint16(9, 1000, true); // titleLen = 1000 (but only 0 bytes of title)
+    expect(decodeWireBinary(buf)).toBeNull();
+  });
+
+  it("returns null for a supersede message with no below field", () => {
+    const buf = new ArrayBuffer(9);
+    new DataView(buf).setUint8(0, 11); // MSG_SUPERSEDE
+    expect(decodeWireBinary(buf)).toBeNull();
+  });
+
+  it("returns null for a supersede message cut inside its last point", () => {
+    // Two points, the second's new-index uvarint (two bytes) cut after its
+    // first byte.
+    const full = supersedeFrame(1000, [
+      [100, 1000],
+      [104, 1300],
+    ]);
+    expect(decodeWireBinary(full.slice(0, full.byteLength - 1))).toBeNull();
+  });
+
+  it("returns null for a supersede message whose point count the frame cannot hold", () => {
+    const buf = supersedeFrame(1000, []);
+    new DataView(buf).setUint32(18, 0xffffffff, true);
     expect(decodeWireBinary(buf)).toBeNull();
   });
 

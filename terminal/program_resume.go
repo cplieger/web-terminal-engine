@@ -340,8 +340,8 @@ func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
 
 // beginRead starts a read and reports whether the session is not yet closed;
 // the reader passes the answer to apply, and an open read stays unsettled
-// until then. Only the reader may call it: another caller would settle the
-// reader's read early. A nil set is open.
+// until then. One read is tracked at a time: a second beginRead or its apply
+// settles the first read early. A nil set is open.
 func (r *resumeRecords) beginRead() bool {
 	if r == nil {
 		return true

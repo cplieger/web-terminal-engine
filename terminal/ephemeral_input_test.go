@@ -134,8 +134,7 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		// A stationary clock, so no refill window passes before the write.
 		synctest.Test(t, func(t *testing.T) {
 			h, state, drain := ephemeralFixture(t)
-			state.ephemeralLast = time.Now()
-			state.ephemeralTokens = 0
+			state.ephemeral = tokenBucket{last: time.Now()}
 			h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 			if got := drain(); got != "" {
 				t.Errorf("bytes written with an empty token bucket = %q, want none", got)
@@ -164,20 +163,20 @@ func TestEphemeralInput_refusals(t *testing.T) {
 	})
 }
 
-// TestTakeEphemeralToken_boundsAFlood pins the bucket itself: a full bucket
+// TestEphemeralBucket_boundsAFlood pins the bucket itself: a full bucket
 // serves ephemeralBurst reports back to back and then refuses, which is what
 // bounds an uncounted write path the reliable path's outbox does not bound.
 // The bubble's clock stands still, so no refill can land mid-burst.
-func TestTakeEphemeralToken_boundsAFlood(t *testing.T) {
+func TestEphemeralBucket_boundsAFlood(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		state := &clientState{}
 		for i := range int(ephemeralBurst) {
-			if !state.takeEphemeralToken() {
-				t.Fatalf("takeEphemeralToken() refused report %d of the %d-report burst", i+1, int(ephemeralBurst))
+			if !state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
+				t.Fatalf("ephemeral bucket refused report %d of the %d-report burst", i+1, int(ephemeralBurst))
 			}
 		}
-		if state.takeEphemeralToken() {
-			t.Errorf("takeEphemeralToken() granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
+		if state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
+			t.Errorf("ephemeral bucket granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
 		}
 	})
 }

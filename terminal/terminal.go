@@ -353,16 +353,11 @@ type sessionState struct {
 // path can test for an attached ledger without taking clientRegistry.mu.
 type clientState struct {
 	// ws is set once by clientRegistry.Add, so a superseding resume can close it.
-	ws      *websocket.Conn
-	session atomic.Pointer[sessionState]
-	// resumeLast/resumeTokens are resumeControl's token bucket. The three
-	// buckets are owned by the socket's serial read loop, so they take no lock;
-	// their time.Time halves lead the struct for fieldalignment.
-	resumeLast time.Time
-	// historyLast/historyTokens are takeHistoryToken's bucket.
-	historyLast time.Time
-	// ephemeralLast/ephemeralTokens are takeEphemeralToken's bucket.
-	ephemeralLast time.Time
+	ws        *websocket.Conn
+	session   atomic.Pointer[sessionState]
+	resume    tokenBucket
+	history   tokenBucket
+	ephemeral tokenBucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
 	// count so input into a silent app is still acknowledged. Atomic because
@@ -372,12 +367,6 @@ type clientState struct {
 	cols      int
 	rows      int
 	attachSeq uint64
-	// resumeTokens is resumeLast's fill.
-	resumeTokens float64
-	// historyTokens is historyLast's fill.
-	historyTokens float64
-	// ephemeralTokens is ephemeralLast's fill.
-	ephemeralTokens float64
 	// focused is guarded by clientRegistry.mu and feeds AnyClientFocused.
 	focused bool
 	// fenced is set under the ledger's mu once a resume moved ownership to
@@ -419,53 +408,6 @@ const (
 	resumeBurst       = 10
 	resumeRefillEvery = 2 * time.Second
 )
-
-// takeResumeToken spends one token from the socket's resume bucket,
-// reporting false when it is empty. Called only from the socket's read loop
-// (control messages are serialized per socket), so the state needs no lock.
-// The bucket starts full: resumeLast's zero value dates the last refill to
-// the epoch, so the first call tops it up to the burst.
-func (st *clientState) takeResumeToken() bool {
-	now := time.Now()
-	if !st.resumeLast.IsZero() {
-		st.resumeTokens += now.Sub(st.resumeLast).Seconds() / resumeRefillEvery.Seconds()
-	} else {
-		st.resumeTokens = resumeBurst
-	}
-	if st.resumeTokens > resumeBurst {
-		st.resumeTokens = resumeBurst
-	}
-	st.resumeLast = now
-	if st.resumeTokens < 1 {
-		return false
-	}
-	st.resumeTokens--
-	return true
-}
-
-// takeHistoryToken spends one token from the socket's history bucket,
-// reporting false when it is empty. Same read-loop-owned, lock-free shape as
-// takeResumeToken (controls are serialized per socket) and the same
-// starts-full convention: historyLast's zero value dates the last refill to
-// the epoch, so the first call tops it up to the burst. historyBurst owns the
-// bucket's scope and sizing.
-func (st *clientState) takeHistoryToken() bool {
-	now := time.Now()
-	if !st.historyLast.IsZero() {
-		st.historyTokens += now.Sub(st.historyLast).Seconds() / historyRefill.Seconds()
-	} else {
-		st.historyTokens = historyBurst
-	}
-	if st.historyTokens > historyBurst {
-		st.historyTokens = historyBurst
-	}
-	st.historyLast = now
-	if st.historyTokens < 1 {
-		return false
-	}
-	st.historyTokens--
-	return true
-}
 
 // Handler serves /ws and tracks shared screen state. Multiple WS clients
 // can attach concurrently; the VT screen is the session state.
@@ -2381,7 +2323,7 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	if c.SessionID == "" {
 		return d
 	}
-	if !state.takeResumeToken() {
+	if !state.resume.take(resumeBurst, resumeRefillEvery) {
 		// An over-limit resume is dropped with no resumeAck, indistinguishable
 		// from network loss; the v4 framing latch above stays armed.
 		h.cfg.logger.Warn("terminal: resume throttled",
@@ -2464,7 +2406,7 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 		h.cfg.logger.Debug("terminal: history fromAbs out of range", "from_abs", c.FromAbs)
 		return
 	}
-	if !state.takeHistoryToken() {
+	if !state.history.take(historyBurst, historyRefill) {
 		h.cfg.logger.Warn("terminal: history throttled")
 		return
 	}

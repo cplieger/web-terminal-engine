@@ -666,30 +666,30 @@ func TestHistoryControl_gates(t *testing.T) {
 	})
 }
 
-// TestTakeHistoryToken pins the bucket: it starts full (so a fresh socket can
+// TestHistoryBucket pins the bucket: it starts full (so a fresh socket can
 // burst), serves exactly historyBurst back-to-back requests, refuses the next,
 // and refills over time. The gate exists to suppress accidental bursts and keep
 // one socket from monopolizing the handler, not to meter a healthy client —
 // which paces itself more slowly than this refills.
-func TestTakeHistoryToken(t *testing.T) {
+func TestHistoryBucket(t *testing.T) {
 	st := &clientState{}
 
 	for i := range int(historyBurst) {
-		if !st.takeHistoryToken() {
+		if !st.history.take(historyBurst, historyRefill) {
 			t.Fatalf("token %d/%d refused; the bucket must start full", i+1, int(historyBurst))
 		}
 	}
-	if st.takeHistoryToken() {
+	if st.history.take(historyBurst, historyRefill) {
 		t.Errorf("token %d granted; want refusal past the burst", int(historyBurst)+1)
 	}
 
 	// Backdate the last refill by exactly one refill period: one token accrues,
 	// so exactly one more request is served and the next is refused again.
-	st.historyLast = time.Now().Add(-historyRefill)
-	if !st.takeHistoryToken() {
+	st.history.last = time.Now().Add(-historyRefill)
+	if !st.history.take(historyBurst, historyRefill) {
 		t.Error("no token after one refill period; the bucket does not refill")
 	}
-	if st.takeHistoryToken() {
+	if st.history.take(historyBurst, historyRefill) {
 		t.Error("two tokens after one refill period; the refill over-credits")
 	}
 }

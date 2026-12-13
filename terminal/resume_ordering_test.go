@@ -934,32 +934,32 @@ func TestResume_SnapshotRepaintForcesFullPostBatchFrame(t *testing.T) {
 	}
 }
 
-func TestTakeResumeToken_BurstsThenThrottles(t *testing.T) {
+func TestResumeBucket_BurstsThenThrottles(t *testing.T) {
 	st := &clientState{}
 	for i := range resumeBurst {
-		if !st.takeResumeToken() {
+		if !st.resume.take(resumeBurst, resumeRefillEvery) {
 			t.Fatalf("token %d refused within the burst", i)
 		}
 	}
-	if st.takeResumeToken() {
+	if st.resume.take(resumeBurst, resumeRefillEvery) {
 		t.Fatal("token granted past the burst with no refill time")
 	}
 	// One refill interval restores exactly one token.
-	st.resumeLast = st.resumeLast.Add(-resumeRefillEvery)
-	if !st.takeResumeToken() {
+	st.resume.last = st.resume.last.Add(-resumeRefillEvery)
+	if !st.resume.take(resumeBurst, resumeRefillEvery) {
 		t.Fatal("token refused after one refill interval")
 	}
-	if st.takeResumeToken() {
+	if st.resume.take(resumeBurst, resumeRefillEvery) {
 		t.Fatal("second token granted after a single refill interval")
 	}
 	// A long idle stretch tops the bucket up to the burst cap, never beyond.
-	st.resumeLast = st.resumeLast.Add(-time.Hour)
+	st.resume.last = st.resume.last.Add(-time.Hour)
 	for i := range resumeBurst {
-		if !st.takeResumeToken() {
+		if !st.resume.take(resumeBurst, resumeRefillEvery) {
 			t.Fatalf("token %d refused after a full idle top-up", i)
 		}
 	}
-	if st.takeResumeToken() {
+	if st.resume.take(resumeBurst, resumeRefillEvery) {
 		t.Fatal("token granted beyond the burst cap after an idle top-up")
 	}
 }

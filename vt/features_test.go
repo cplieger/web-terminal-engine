@@ -304,7 +304,7 @@ func TestOSC52QueryEchoesTarget(t *testing.T) {
 }
 
 // TestOSC52QueryStripsControlRunesFromTarget verifies the OSC 52 query reply
-// strips C0/C1/DEL from the echoed target list. The reply is injected into the
+// strips control runes from the echoed target list. The reply is injected into the
 // PTY as input, so a CR/LF smuggled into an attacker-set target must not survive
 // into the reply, where it would inject a command line (same hardening as the
 // XTWINOPS title report). The existing TestOSC52QueryEchoesTarget uses a
@@ -317,6 +317,11 @@ func TestOSC52QueryStripsControlRunesFromTarget(t *testing.T) {
 	s.Write([]byte("\x1b]52;p\r\n;?\x07")) // query; CR/LF smuggled into the target
 	if got, want := string(s.response), "\x1b]52;p;aGk=\x1b\\"; got != want {
 		t.Errorf("OSC 52 query with CR/LF in target = %q, want %q (control runes stripped)", got, want)
+	}
+	s.response = nil
+	s.Write([]byte("\x1b]52;p\u202e\u2028;?\x07")) // query; bidi and line separator in the target
+	if got, want := string(s.response), "\x1b]52;p;aGk=\x1b\\"; got != want {
+		t.Errorf("OSC 52 query with bidi/U+2028 in target = %q, want %q (unsafe runes stripped)", got, want)
 	}
 }
 
@@ -492,7 +497,7 @@ func TestTitleModesResetByRIS(t *testing.T) {
 }
 
 // TestTitleReportStripsControlRunes verifies XTWINOPS 20/21 title/icon reports
-// strip C0/C1/DEL control runes on the query-hex-off (default, non-hex
+// strip control runes on the query-hex-off (default, non-hex
 // encodeTitle) path. The report is injected into the PTY as input, so a title
 // carrying embedded CR/LF (smuggled in via set-hex mode, which admits arbitrary
 // bytes) must not echo those bytes back. Covers stripControlRunes and the
@@ -542,6 +547,25 @@ func TestTitleReportStripsControlRunes(t *testing.T) {
 			setSeq: "\x1b]2;612062\x07", // hex "a" SP "b"
 			report: "\x1b[21t",
 			want:   "\x1b]la b\x1b\\",
+		},
+		{
+			// An invalid UTF-8 byte reports as U+FFFD, not as the raw byte.
+			name:   "invalid UTF-8 byte reported as U+FFFD (WINOP 21)",
+			setSeq: "\x1b]2;61ff62\x07", // hex "a" 0xFF "b"
+			report: "\x1b[21t",
+			want:   "\x1b]la\ufffdb\x1b\\",
+		},
+		{
+			name:   "bidi controls stripped (WINOP 21)",
+			setSeq: "\x1b]2;61e280aed89c62e281a9\x07", // hex "a" U+202E U+061C "b" U+2069
+			report: "\x1b[21t",
+			want:   "\x1b]lab\x1b\\",
+		},
+		{
+			name:   "line and paragraph separators stripped (WINOP 21)",
+			setSeq: "\x1b]2;61e280a862e280a9\x07", // hex "a" U+2028 "b" U+2029
+			report: "\x1b[21t",
+			want:   "\x1b]lab\x1b\\",
 		},
 	}
 	for _, tc := range cases {

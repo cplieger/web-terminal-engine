@@ -27,7 +27,7 @@ func (s *Screen) decodeTitle(data string) string {
 
 // encodeTitle applies the XTSMTITLE query-mode to a title reported by
 // XTWINOPS 20/21: when query-hex (mode 1) is active the label is hex-encoded
-// (xterm); otherwise it is reported with C0/C1/DEL control runes stripped.
+// (xterm); otherwise it is reported through stripControlRunes.
 // The report is injected into the PTY as input, so echoing an attacker-set
 // title verbatim would let an embedded CR/LF inject a command line.
 func (s *Screen) encodeTitle(title string) string {
@@ -37,18 +37,16 @@ func (s *Screen) encodeTitle(title string) string {
 	return stripControlRunes(title)
 }
 
-// stripControlRunes drops C0 (incl. CR/LF), DEL, and C1 control runes from a
-// string that will be echoed back into the PTY as input.
+// stripControlRunes drops every rune textsafe.IsUnsafeSingleLine refuses from a
+// string that will be echoed back into the PTY as input. Invalid UTF-8 becomes
+// U+FFFD.
 func stripControlRunes(t string) string {
-	var b strings.Builder
-	b.Grow(len(t))
-	for _, r := range t {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			continue
+	return strings.Map(func(r rune) rune {
+		if textsafe.IsUnsafeSingleLine(r) {
+			return -1
 		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return r
+	}, t)
 }
 
 // oscPut buffers one OSC payload byte. Every OSC stops at maxOSCLen except
@@ -463,7 +461,7 @@ func (s *Screen) handleOsc52(data string) {
 			targets = "s0"
 		}
 		enc := base64.StdEncoding.EncodeToString(s.selectionData)
-		// Strip C0/C1/DEL from the echoed target list: the reply is injected
+		// Strip control runes from the echoed target list: the reply is injected
 		// into the PTY as input, so a CR/LF in an attacker-set target would
 		// inject a command line (same hardening as encodeTitle / XTGETTCAP).
 		s.response = fmt.Appendf(s.response, "\x1b]52;%s;%s\x1b\\", stripControlRunes(targets), enc)

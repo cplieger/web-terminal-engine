@@ -398,14 +398,18 @@ func TestCleanProcName(t *testing.T) {
 		in   string
 		want string
 	}{
-		"plain":            {"vim", "vim"},
-		"controls dropped": {"vi\nm\x1b[31m", "vim[31m"},
-		"del dropped":      {"vi\x7fm", "vim"},
-		"space kept":       {"Google Chrome", "Google Chrome"},
-		"invalid utf8":     {"vim\xff\xfe", ""},
-		"empty":            {"", ""},
-		"bounded":          {long, strings.Repeat("n", procNameMaxRunes)},
-		"multibyte kept":   {"café", "café"},
+		"plain":                 {"vim", "vim"},
+		"controls dropped":      {"vi\nm\x1b[31m", "vim[31m"},
+		"del dropped":           {"vi\x7fm", "vim"},
+		"space kept":            {"Google Chrome", "Google Chrome"},
+		"invalid utf8":          {"vim\xff\xfe", ""},
+		"empty":                 {"", ""},
+		"bounded":               {long, strings.Repeat("n", procNameMaxRunes)},
+		"multibyte kept":        {"café", "café"},
+		"c1 dropped":            {"vi\u009bm\u0085", "vim"},
+		"bidi dropped":          {"\u202evim\u2066", "vim"},
+		"separators dropped":    {"vi\u2028m\u2029", "vim"},
+		"cap counts kept runes": {strings.Repeat("\x01", 10) + long, strings.Repeat("n", procNameMaxRunes)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

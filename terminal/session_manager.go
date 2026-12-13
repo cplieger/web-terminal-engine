@@ -1283,7 +1283,7 @@ func (m *SessionManager) WebSocketHandler() http.Handler {
 // absolute, so it works only on the SessionsPath and SessionsSubtreePath
 // mounts, which MountSessionRoutes and MountAPI perform and whose docs own the
 // route set. Every response, those the inner mux synthesizes included, states
-// Cache-Control: no-store unless already set (see withNoStore). Exported so
+// Cache-Control: no-store (see noStore). Exported so
 // consumer tests can stub it.
 func (m *SessionManager) RESTHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -1297,7 +1297,7 @@ func (m *SessionManager) RESTHandler() http.Handler {
 	mux.HandleFunc("PUT /api/sessions/{id}/pinned-title", m.handleSetPinnedTitle)
 	mux.HandleFunc("DELETE /api/sessions/{id}/pinned-title", m.handleClearPinnedTitle)
 	mux.HandleFunc("PUT /api/sessions/{id}/seen", m.handleSetSeen)
-	return withNoStore(m.muxRefusals(mux))
+	return noStore(m.muxRefusals(mux))
 }
 
 func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -1731,10 +1731,8 @@ func newSessionID() SessionID {
 // writeJSON writes a session-surface JSON response: the bodies that carry
 // session ids in full (create, list, the layout read).
 // A session id is the /ws credential (see LogID), and a 2xx JSON body without
-// Cache-Control is heuristically cacheable under RFC 9111, so no-store is set
-// here and UNCONDITIONALLY: unlike withNoStore, which yields to an outer policy
-// because its responses carry no credential, this prohibition is not the
-// consumer's to relax.
+// Cache-Control is heuristically cacheable under RFC 9111, so no-store is also
+// set here, at the write, where nothing can replace it.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json")

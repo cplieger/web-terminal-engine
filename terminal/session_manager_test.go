@@ -541,7 +541,7 @@ func snapHeader(rec *httptest.ResponseRecorder) http.Header {
 }
 
 // TestSessionRESTNoStoreCoversEveryResponse pins no-store on the REST responses
-// whose URL, not body, carries a session id (withNoStore owns why), above all
+// whose URL, not body, carries a session id (noStore owns why), above all
 // the mux's own 404, 405 and redirect, which no handler writes.
 func TestSessionRESTNoStoreCoversEveryResponse(t *testing.T) {
 	m := NewSessionManager(catFactory)
@@ -623,9 +623,9 @@ func TestSessionRESTNoStoreCoversEveryResponse(t *testing.T) {
 	}
 }
 
-// TestSessionRESTNoStorePrecedence pins that withNoStore yields to a
-// Cache-Control already set, while writeJSON, whose bodies hold the id,
-// overwrites it.
+// TestSessionRESTNoStorePrecedence pins that an outer middleware's
+// Cache-Control does not survive on the session REST surface: the wrapper and
+// writeJSON both replace it.
 func TestSessionRESTNoStorePrecedence(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })
@@ -641,7 +641,7 @@ func TestSessionRESTNoStorePrecedence(t *testing.T) {
 	}
 	h := preset(m.RESTHandler())
 
-	t.Run("wrapper preserves an outer value", func(t *testing.T) {
+	t.Run("wrapper replaces an outer value", func(t *testing.T) {
 		// A 405 is a wrapper-only response: no handler runs, so the value on it
 		// is whichever of the two the precedence rule picked.
 		id, err := m.Create()
@@ -655,8 +655,8 @@ func TestSessionRESTNoStorePrecedence(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("GET %s = %d, want 405 (the wrapper-only response this case needs)", SessionsSubtreePath+string(id), rec.Code)
 		}
-		if got := snapHeader(rec).Get("Cache-Control"); got != outer {
-			t.Errorf("Cache-Control = %q, want the outer %q preserved: an already-set value is the deliberate override", got, outer)
+		if got := snapHeader(rec).Get("Cache-Control"); got != noStorePolicy {
+			t.Errorf("Cache-Control = %q, want %q over the outer %q: the URL carries a live session id", got, noStorePolicy, outer)
 		}
 	})
 

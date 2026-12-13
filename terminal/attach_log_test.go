@@ -74,7 +74,7 @@ func handshake(t *testing.T, srv *httptest.Server, path, session string) *http.R
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Sec-WebSocket-Version", "13")
-	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==") // RFC 6455 section 1.3's sample
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==") // RFC 6455 section 1.3's sample, gitleaks:allow
 	req.Header.Set("Origin", srv.URL)
 	return req
 }

@@ -46,6 +46,14 @@ In caches, the engine sets `Cache-Control: no-store` on the whole session surfac
 
 A `Cache-Control` header your own outer middleware already set stays as it is. That is how you state a stricter policy, or deliberately cache one of these routes. The JSON bodies are the exception and always say `no-store`, because the id is in the body.
 
+## Recording attach attempts
+
+A request to `/ws` presents a session id, and an access log that skips upgraded requests leaves no record of it. `AttachLog(logger, clientIP)` returns middleware that logs one Info line, `terminal attach attempt`, for every request to `WSPath` whose `Connection` header holds `upgrade` and whose `Upgrade` header holds `websocket`, matched the way the WebSocket library matches them. It then calls the next handler. The line is written before that handler runs, so a handshake refused for its origin, version or key, and an attach to an unknown session, are recorded too.
+
+Mount it outside every gate of yours that can refuse the request, such as a host allowlist, authentication or a rate limit. An attach that such a gate refuses is then recorded as well. Mounted inside one, it records only the requests the gate lets through.
+
+The line has three attributes. `session` is the requested id through `LogID`. `client_ip` is your `clientIP` function's answer, logged as it is. With a nil function it is the peer address, and no forwarding header is trusted. `request_id` is the id httpserver's `Logging` middleware put in the request context, empty without it. That id is the client's own `X-Request-ID` when httpserver's `ValidRequestID` accepts it, which is 1 to 64 letters, digits, `_` or `-`. No other header value reaches the line. A nil logger returns the next handler unchanged and logs nothing.
+
 ## Command lines in logs
 
 The engine logs one line when a session's process starts, and its `command` attribute holds the child's arguments. It is the only log line that carries them. When your arguments can contain a secret, such as a flag filled in from a setting, pass `WithCommandLogValue("[redacted]")`. The line then records that fixed value instead. An empty value is ignored and keeps the default.

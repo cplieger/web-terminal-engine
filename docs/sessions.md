@@ -31,6 +31,8 @@ A handler stops in one of two ways:
 
 Each `POST /api/sessions` starts a process, at its first client's size (below). `WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for example a rate limit that picks out session creation.
 
+`AttachLog(logger, clientIP)` is middleware that logs each WebSocket attach attempt to `WSPath`. Mount it outside your own gates, as [Recording attach attempts](security-model.md#recording-attach-attempts) describes.
+
 `(*SessionManager).Create()` starts a session from the factory. `(*SessionManager).CreateWith(spec)` does the same with a `CreateSpec`: `Build` replaces the factory for that one session, `Alias` names it when the alias is valid and free, and `PinnedTitle` pins its title. The alias and the title are in place before any client can list the session. After `Shutdown`, both `Create` and `CreateWith` return `ErrManagerClosed` and start nothing, and `POST /api/sessions` answers 503.
 
 The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`.

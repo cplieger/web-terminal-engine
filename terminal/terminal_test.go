@@ -36,7 +36,7 @@ import (
 const waitPatience = 20 * time.Second
 
 // handlePTYData feeds data as a read begun at the call would.
-func (h *Handler) handlePTYData(data []byte) { h.handlePTYRead(data, h.resume.open()) }
+func (h *Handler) handlePTYData(data []byte) { h.handlePTYRead(data, h.resume.beginRead()) }
 
 // recordingHandler collects slog records so a test can assert on a log contract without touching slog.Default,
 // which keeps these tests parallel-safe.

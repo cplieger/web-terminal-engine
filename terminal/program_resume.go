@@ -338,10 +338,11 @@ func (r *resumeRecords) publish(seq uint64, rec *ProgramResume) {
 	r.pubSeq, r.pub = seq, rec
 }
 
-// open reports whether the session is not yet closed. The reader asks it
-// before each read and passes the answer to apply; an open read counts as
-// unsettled until then. A nil set is open.
-func (r *resumeRecords) open() bool {
+// beginRead starts a read and reports whether the session is not yet closed;
+// the reader passes the answer to apply, and an open read stays unsettled
+// until then. One read is tracked at a time: a second beginRead or its apply
+// settles the first read early. A nil set is open.
+func (r *resumeRecords) beginRead() bool {
 	if r == nil {
 		return true
 	}
@@ -427,8 +428,8 @@ func (r *resumeRecords) liveLocked(now time.Time) bool {
 
 // apply applies the report bodies the reader just took from the screen and
 // reports whether the record changed and why each refused report was not
-// accepted. The reader calls it under the handler's lock with open from before
-// its read; reports of a read begun after the close are ignored. The reasons
+// accepted. The reader calls it under the handler's lock with beginRead's answer
+// for that read; reports of a read begun after the close are ignored. The reasons
 // go to logRefused once that lock is released: a logger that blocks must not
 // hold the locks Close and every record reader need.
 func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (changed bool, refused []string) {

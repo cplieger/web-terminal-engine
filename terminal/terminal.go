@@ -1564,9 +1564,9 @@ func (h *Handler) readLoop(ctx context.Context) {
 			return
 		default:
 		}
-		// Asked before the syscall: the reports of a read begun before Close
+		// Begun before the syscall: the reports of a read begun before Close
 		// still apply, however late the read returns.
-		open := h.resume.open()
+		open := h.resume.beginRead()
 		n, err := h.ptmx.Read(buf)
 		if n > 0 {
 			if hold := testPTYReadHold.Load(); hold != nil {

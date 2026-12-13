@@ -670,6 +670,14 @@ exit 3`)
 	})
 }
 
+// frozen is whether r's session is closed. Unlike beginRead, it leaves the
+// reader's in-flight read unsettled, so Shutdown still waits for it.
+func frozen(r *resumeRecords) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.frozenAt.IsZero()
+}
+
 // TestSessionSetSave_shutdownReadInFlight: a report the reader already read
 // when Shutdown starts, but has not yet applied, is in the last save.
 func TestSessionSetSave_shutdownReadInFlight(t *testing.T) {
@@ -700,7 +708,7 @@ exec sleep 60`)
 					return
 				}
 				go func() { done <- m.Shutdown(context.Background()) }()
-				for deadline := time.Now().Add(waitPatience); h.resume.open() && time.Now().Before(deadline); {
+				for deadline := time.Now().Add(waitPatience); !frozen(h.resume) && time.Now().Before(deadline); {
 					time.Sleep(5 * time.Millisecond)
 				}
 			}

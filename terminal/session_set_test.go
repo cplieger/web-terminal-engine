@@ -221,6 +221,20 @@ func TestParseSessionSet_accepts(t *testing.T) {
 	}
 }
 
+// TestParseSessionSet_acceptsEscapedText: a stored string's escapes decode,
+// a surrogate pair included, and an escaped backslash stays text.
+func TestParseSessionSet_acceptsEscapedText(t *testing.T) {
+	in := `{"version":1,"sessions":[{"alias":"a","pinnedTitle":"\ud83d\ude00 \u00e9 \\u0041","resume":""}],` +
+		`"layout":{"left":0,"selected":"left","handle":0.5,"open":false}}`
+	got, err := ParseSessionSet([]byte(in))
+	if err != nil {
+		t.Fatalf("ParseSessionSet = %v, want nil", err)
+	}
+	if want := "\U0001F600 é \\u0041"; got.Sessions[0].PinnedTitle != want {
+		t.Errorf("pinned title = %q, want %q", got.Sessions[0].PinnedTitle, want)
+	}
+}
+
 func TestParseSessionSet_refuses(t *testing.T) {
 	entries := func(n int) string {
 		parts := make([]string, n)
@@ -258,6 +272,9 @@ func TestParseSessionSet_refuses(t *testing.T) {
 		{"a null alias", set(`{"alias":null}`, closedLeft)},
 		{"a null pinned title", set(`{"alias":"a","pinnedTitle":null}`, closedLeft)},
 		{"a null resume token", set(`{"alias":"a","resume":null}`, closedLeft)},
+		{"a numeric alias", set(`{"alias":7}`, closedLeft)},
+		{"an array pinned title", set(`{"alias":"a","pinnedTitle":["t"]}`, closedLeft)},
+		{"a reversed surrogate pair in a pinned title", set(`{"alias":"a","pinnedTitle":"\udc00\ud800"}`, closedLeft)},
 		{"selected on an empty pane", set(entries(2), `{"left":null,"right":1,"selected":"left","handle":0.5,"open":true}`)},
 		{"an invalid selected", set(entries(1), `{"left":0,"selected":"middle","handle":0.5,"open":false}`)},
 	}

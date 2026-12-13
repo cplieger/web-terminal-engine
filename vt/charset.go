@@ -82,6 +82,7 @@ func (s *Screen) translateChar(b byte) rune {
 		if b == '#' {
 			return '\u00a3' // '£'
 		}
+	case charsetASCII:
 	}
 	return rune(b)
 }

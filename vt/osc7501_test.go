@@ -349,6 +349,7 @@ func TestOSC7501PairPrecedence(t *testing.T) {
 			body += ":id=c"
 		case pairSkipped:
 			want = pairRecords(programRecord{state: ProgramStateDone, progress: -1})
+		case pairIsTheID:
 		}
 		name := fmt.Sprintf("%s over %s %d", first.name, programPairRules[rules[1]].name, n)
 		t.Run(name, func(t *testing.T) { checkPairReport(t, body, want) })

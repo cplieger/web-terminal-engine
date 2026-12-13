@@ -93,8 +93,7 @@ func (s *Screen) doAction(act action, b byte) {
 		s.oscPut(b)
 	case actOscEnd:
 		s.dispatchOsc(b)
-	case actIgnore:
-		// do nothing
+	case actIgnore, actNone:
 	}
 }
 

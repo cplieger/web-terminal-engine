@@ -62,6 +62,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 			out = append(out, pid)
 		case reapExecing:
 			unsettled = append(unsettled, pid)
+		case reapOutside:
 		}
 	}
 	deadline := time.Now().Add(budget)
@@ -74,6 +75,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 				out = append(out, pid)
 			case reapExecing:
 				next = append(next, pid)
+			case reapOutside:
 			}
 		}
 		unsettled = next

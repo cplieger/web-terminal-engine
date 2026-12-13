@@ -29,7 +29,7 @@ func (s *Screen) dcsPut(b byte) {
 		} else {
 			s.dcsOverflow = true
 		}
-	case dcsIgnored:
+	case dcsNone, dcsIgnored:
 	}
 }
 
@@ -44,6 +44,7 @@ func (s *Screen) dcsUnhook() {
 			s.handleDecrqss(s.dcsBuf)
 		case dcsXTGetTcap:
 			s.handleXTGetTcap(s.dcsBuf)
+		case dcsNone, dcsIgnored:
 		}
 	}
 	s.dcsFunc = dcsNone

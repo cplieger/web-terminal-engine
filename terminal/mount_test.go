@@ -195,6 +195,20 @@ func TestMountSessionRoutesNoStore(t *testing.T) {
 		}
 	})
 
+	t.Run("a REST handler's own value wins", func(t *testing.T) {
+		mux := http.NewServeMux()
+		rest := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "private, max-age=0")
+			w.WriteHeader(http.StatusOK)
+		})
+		MountSessionRoutes(mux, SessionHandlers{WS: http.NotFoundHandler(), REST: rest, Events: http.NotFoundHandler()})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, SessionsPath, nil))
+		if cc := rec.Result().Header.Get("Cache-Control"); cc != "private, max-age=0" {
+			t.Errorf("Cache-Control = %q, want the handler's own value: the mount sets its default before the handler runs", cc)
+		}
+	})
+
 	// Scope: the mount must not reach past the REST handler. Asserted against
 	// stubs, so a value here could only have come from the mount.
 	t.Run("ws and events are not wrapped", func(t *testing.T) {

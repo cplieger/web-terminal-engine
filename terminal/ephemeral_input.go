@@ -20,29 +20,6 @@ const (
 	ephemeralRefill = 2 * time.Millisecond
 )
 
-// takeEphemeralToken spends one token from the socket's ephemeral-input bucket,
-// reporting false when it is empty. Called only from the socket's read loop
-// (control messages are serialized per socket), so the state needs no lock. The
-// bucket starts full: ephemeralLast's zero value dates the last refill to the
-// epoch, so the first call tops it up to the burst.
-func (st *clientState) takeEphemeralToken() bool {
-	now := time.Now()
-	if !st.ephemeralLast.IsZero() {
-		st.ephemeralTokens += now.Sub(st.ephemeralLast).Seconds() / ephemeralRefill.Seconds()
-	} else {
-		st.ephemeralTokens = ephemeralBurst
-	}
-	if st.ephemeralTokens > ephemeralBurst {
-		st.ephemeralTokens = ephemeralBurst
-	}
-	st.ephemeralLast = now
-	if st.ephemeralTokens < 1 {
-		return false
-	}
-	st.ephemeralTokens--
-	return true
-}
-
 // ephemeralInputControl writes an `ephemeralInput` payload to the PTY as
 // BEST-EFFORT input: uncounted, never retransmitted, not recoverable, since a
 // mouse report describes a screen a resume has since repainted.
@@ -59,7 +36,7 @@ func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 		h.cfg.logger.Debug("terminal: ephemeral input payload out of range", "bytes", len(c.Data))
 		return
 	}
-	if !state.takeEphemeralToken() {
+	if !state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
 		h.cfg.logger.Warn("terminal: ephemeral input throttled")
 		return
 	}

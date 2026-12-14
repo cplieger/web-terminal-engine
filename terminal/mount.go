@@ -1,6 +1,10 @@
 package terminal
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/cplieger/go/httpserver/v3"
+)
 
 // The session-manager HTTP surface's route topology. These paths are a
 // CONTRACT shared with the engine's TypeScript client (the UI's tabs feature
@@ -30,27 +34,18 @@ const (
 	SessionEventsPath = "/api/sessions/events"
 )
 
-// The cache policy the session REST surface states, and the header it states it
-// on. One spelling for the whole package so the wrapper below and writeJSON
-// cannot drift apart into two different answers.
+// The cache policy writeJSON states, the value httpserver.NoStore also sets.
 const (
 	cacheControlHeader = "Cache-Control"
 	noStorePolicy      = "no-store"
 )
 
-// withNoStore sets Cache-Control: no-store before h runs, so even the mux's
-// own 404, 405 and redirects carry it. Session paths hold the session id, a
+// noStore sets Cache-Control: no-store before h runs, so even the mux's own
+// 404, 405 and redirects carry it, over any value an outer middleware set; a
+// handler that sets its own still wins. Session paths hold the session id, a
 // capability, and RFC 9110 §15.1 lets a cache reuse a 404 or 405 keyed by that
-// URL. A value already set by the consumer's middleware is kept;
-// writeJSON alone overwrites, because its bodies contain the id.
-func withNoStore(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if w.Header().Get(cacheControlHeader) == "" {
-			w.Header().Set(cacheControlHeader, noStorePolicy)
-		}
-		h.ServeHTTP(w, r)
-	})
-}
+// URL.
+var noStore = httpserver.NoStore()
 
 // MountOption configures MountSessionRoutes.
 type MountOption func(*mountConfig)
@@ -89,7 +84,7 @@ type SessionHandlers struct {
 
 // MountSessionRoutes wires exactly four mounts on mux, the engine-owned route
 // set: WSPath to h.WS, SessionsPath and SessionsSubtreePath to h.REST (create
-// gated, and wrapped in withNoStore outside the gate), and SessionEventsPath to
+// gated, and wrapped in noStore outside the gate), and SessionEventsPath to
 // h.Events. Each REST route is listed at SessionsSubtreePath; any addition is a
 // release-noted API change. The SSE path is more specific than the subtree, so
 // it routes to h.Events. The handlers are passed in, normally one manager's
@@ -107,7 +102,7 @@ func MountSessionRoutes(mux *http.ServeMux, h SessionHandlers, opts ...MountOpti
 	}
 	// Outside the gate, so a gate refusal on these token-bearing paths is covered
 	// too. Events sets its own headers (writeSSEHeaders).
-	rest = withNoStore(rest)
+	rest = noStore(rest)
 	mux.Handle(WSPath, h.WS)
 	mux.Handle(SessionsPath, rest)
 	mux.Handle(SessionsSubtreePath, rest)

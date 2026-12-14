@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/cplieger/go/textsafe"
 	"golang.org/x/sys/unix"
 )
 
@@ -93,10 +94,10 @@ func processName(pid int) string {
 // SSE frame at full length.
 const procNameMaxRunes = 64
 
-// cleanProcName drops control characters and DEL, rejects invalid UTF-8 outright,
-// and bounds the length. Returning "" on invalid input is deliberate: the ladder
-// treats empty as "no name available" and falls to the next rung, which is a
-// better outcome than rendering a mangled one.
+// cleanProcName drops every rune textsafe.IsUnsafeSingleLine refuses, rejects
+// invalid UTF-8 outright, and bounds the length. Returning "" on invalid input
+// is deliberate: the ladder treats empty as "no name available" and falls to
+// the next rung, which is a better outcome than rendering a mangled one.
 func cleanProcName(s string) string {
 	if !utf8.ValidString(s) {
 		return ""
@@ -107,7 +108,7 @@ func cleanProcName(s string) string {
 		if n >= procNameMaxRunes {
 			break
 		}
-		if r < 0x20 || r == 0x7f {
+		if textsafe.IsUnsafeSingleLine(r) {
 			continue
 		}
 		b.WriteRune(r)

@@ -242,10 +242,12 @@ type storedSessionEntry struct {
 type storedText string
 
 func (t *storedText) UnmarshalJSON(raw []byte) error {
-	if !scalarJSONString(raw) {
+	s, ok := scalarJSONString(raw)
+	if !ok {
 		return errStoredText
 	}
-	return json.Unmarshal(raw, (*string)(t))
+	*t = storedText(s)
+	return nil
 }
 
 var errStoredText = errors.New("not a string of Unicode scalar values")

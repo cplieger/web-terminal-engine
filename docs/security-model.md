@@ -44,7 +44,7 @@ In caches, the engine sets `Cache-Control: no-store` on the whole session surfac
 - Every other REST response carries the id in its URL. That includes the responses no handler writes, which are the router's 404, its 405 and its path-cleaning redirect.
 - A refusal from your `WithCreateGate` middleware carries the header too.
 
-A `Cache-Control` header your own outer middleware already set stays as it is. That is how you state a stricter policy, or deliberately cache one of these routes. The JSON bodies are the exception and always say `no-store`, because the id is in the body.
+A `Cache-Control` header your own outer middleware set is replaced, so none of these routes can be cached by mistake. A middleware you pass through `WithCreateGate` runs after the engine sets the header, so a refusal it writes can state its own value.
 
 ## Recording attach attempts
 

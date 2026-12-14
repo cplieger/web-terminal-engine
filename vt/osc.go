@@ -27,20 +27,20 @@ func (s *Screen) decodeTitle(data string) string {
 
 // encodeTitle applies the XTSMTITLE query-mode to a title reported by
 // XTWINOPS 20/21: when query-hex (mode 1) is active the label is hex-encoded
-// (xterm); otherwise it is reported through stripControlRunes.
+// (xterm); otherwise it is reported through stripUnsafeRunes.
 // The report is injected into the PTY as input, so echoing an attacker-set
 // title verbatim would let an embedded CR/LF inject a command line.
 func (s *Screen) encodeTitle(title string) string {
 	if s.titleQueryHex {
 		return hex.EncodeToString([]byte(title))
 	}
-	return stripControlRunes(title)
+	return stripUnsafeRunes(title)
 }
 
-// stripControlRunes drops every rune textsafe.IsUnsafeSingleLine refuses from a
+// stripUnsafeRunes drops every rune textsafe.IsUnsafeSingleLine refuses from a
 // string that will be echoed back into the PTY as input. Invalid UTF-8 becomes
 // U+FFFD.
-func stripControlRunes(t string) string {
+func stripUnsafeRunes(t string) string {
 	return strings.Map(func(r rune) rune {
 		if textsafe.IsUnsafeSingleLine(r) {
 			return -1
@@ -461,10 +461,10 @@ func (s *Screen) handleOsc52(data string) {
 			targets = "s0"
 		}
 		enc := base64.StdEncoding.EncodeToString(s.selectionData)
-		// Strip control runes from the echoed target list: the reply is injected
+		// Strip unsafe runes from the echoed target list: the reply is injected
 		// into the PTY as input, so a CR/LF in an attacker-set target would
 		// inject a command line (same hardening as encodeTitle / XTGETTCAP).
-		s.response = fmt.Appendf(s.response, "\x1b]52;%s;%s\x1b\\", stripControlRunes(targets), enc)
+		s.response = fmt.Appendf(s.response, "\x1b]52;%s;%s\x1b\\", stripUnsafeRunes(targets), enc)
 		return
 	}
 	// A base64 payload sets the selection (and pushes it to the browser

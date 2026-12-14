@@ -308,7 +308,7 @@ func TestOSC52QueryEchoesTarget(t *testing.T) {
 // PTY as input, so a CR/LF smuggled into an attacker-set target must not survive
 // into the reply, where it would inject a command line (same hardening as the
 // XTWINOPS title report). The existing TestOSC52QueryEchoesTarget uses a
-// control-free target ("p"), so it does not exercise stripControlRunes here.
+// control-free target ("p"), so it does not exercise stripUnsafeRunes here.
 func TestOSC52QueryStripsControlRunesFromTarget(t *testing.T) {
 	s := New(2, 10)
 	s.AllowScreenReport = true
@@ -500,7 +500,7 @@ func TestTitleModesResetByRIS(t *testing.T) {
 // strip control runes on the query-hex-off (default, non-hex
 // encodeTitle) path. The report is injected into the PTY as input, so a title
 // carrying embedded CR/LF (smuggled in via set-hex mode, which admits arbitrary
-// bytes) must not echo those bytes back. Covers stripControlRunes and the
+// bytes) must not echo those bytes back. Covers stripUnsafeRunes and the
 // non-hex encodeTitle branch for both the icon (WINOP 20) and window (WINOP 21)
 // reports.
 func TestTitleReportStripsControlRunes(t *testing.T) {

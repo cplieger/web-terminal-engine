@@ -7,6 +7,7 @@
 // window block always has `height` rows, so scrollHeight grows only when real
 // history commits.
 
+import { gate } from "@cplieger/ui/link";
 import type {
   GridMessage,
   ScreenMessage,
@@ -852,7 +853,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       flush();
       // Decorative cells inside an open OSC 8 link stay plain spans (see
       // runHasLinkText); every text run of a wrapped URL still carries the full href.
-      const href = run.u && /^https?:\/\//i.test(run.u) ? run.u : null;
+      // `gate` (@cplieger/ui/link) owns which destinations go live; the anchor
+      // takes the URL it checked, so the browser opens what was judged.
+      const href = run.u === undefined ? null : (gate(run.u)?.url.href ?? null);
       const runSpans = out.splice(runStartIdx);
       if (href && runHasLinkText(runSpans)) {
         const a = document.createElement("a");

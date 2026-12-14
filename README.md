@@ -4,7 +4,7 @@
 
 web-terminal-engine puts a real terminal in a web page, with a Go server that runs each program in a PTY and a TypeScript renderer that draws it in the browser.
 
-The server keeps each terminal's screen and scrollback, so a browser that reconnects, reloads or opens a second tab sees the same screen. A host can [restore sessions](docs/session-restore.md) and their [programs](docs/program-resume.md) after a restart. The Go module needs Go 1.27.5 or later and runs on Linux, and depends on `coder/websocket`, `creack/pty`, `golang.org/x/sys`, `cplieger/go/errcode`, `cplieger/go/httpserver/v3` and `cplieger/go/textsafe`. The TypeScript package has no runtime dependencies. web-terminal-engine is licensed under MPL-2.0.
+The server keeps each terminal's screen and scrollback, so a browser that reconnects, reloads or opens a second tab sees the same screen. A host can [restore sessions](docs/session-restore.md) and their [programs](docs/program-resume.md) after a restart. The Go module needs Go 1.27.5 or later and runs on Linux, and depends on `coder/websocket`, `creack/pty`, `golang.org/x/sys`, `cplieger/go/errcode`, `cplieger/go/httpserver/v3` and `cplieger/go/textsafe`. The TypeScript package takes one peer dependency, `@cplieger/ui` 1.3, which judges each terminal link before it goes live. web-terminal-engine is licensed under MPL-2.0.
 
 ## Why use it
 
@@ -24,8 +24,10 @@ Consider [xterm.js](https://github.com/xtermjs/xterm.js) if you want a browser t
 ```sh
 go get github.com/cplieger/web-terminal-engine/v6@latest
 npx jsr add @cplieger/web-terminal-engine
-npm i @cplieger/web-terminal-engine
+npm i @cplieger/web-terminal-engine @cplieger/ui@~1.3.0-dev.106
 ```
+
+The npm package requires `@cplieger/ui` at 1.3.0-dev.106 or later in 1.3 as a peer. npm 7 and later installs a missing peer itself; name it in your own `package.json` so your page and the engine share one copy.
 
 ## Usage
 

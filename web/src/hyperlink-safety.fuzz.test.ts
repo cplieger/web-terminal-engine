@@ -1,11 +1,10 @@
-// The OSC 8 hyperlink scheme allow-list, a SECURITY invariant: OSC 8 lets an
-// application attach any URI to a run, and a `javascript:`, `data:`, `vbscript:`
-// or `file:` href is a script-injection or local-file vector, so only http/https
-// may become a live anchor. Adversarial URIs (case, whitespace, control chars,
-// embedded NULs, nested schemes) drive the REAL renderer and the invariant is
-// two-sided: a dangerous scheme yields zero anchors with the text still rendered,
-// a safe http(s) URI exactly one anchor with the verbatim href. Spec: xterm
-// ctlseqs OSC 8 and https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda.
+// The OSC 8 scheme allow-list, a SECURITY invariant: OSC 8 attaches any URI to
+// a run, and a `javascript:`, `data:`, `vbscript:` or `file:` href is a script or
+// local-file vector, so only http/https may go live (@cplieger/ui/link's rule).
+// Adversarial URIs drive the REAL renderer, and the invariant is two-sided: a
+// dangerous scheme yields no anchor with the text still rendered, a safe one
+// exactly one anchor whose href is the URI as the URL Standard serializes it.
+// Spec: xterm ctlseqs OSC 8 and https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fc from "fast-check";
@@ -98,7 +97,7 @@ const DANGEROUS_SEEDS: readonly string[] = [
   "java\tscript:alert(1)", // tab inside the scheme
   "file:///etc/passwd",
   "ftp://host/file",
-  "mailto:a@b.example", // safe but non-http(s): render is http(s)-only by policy
+  "mailto:a@b.example", // safe but non-http(s): the link rule admits only http(s) here
   "://missing-scheme",
   "\u0000javascript:x", // leading NUL
   "https\u0000://evil", // NUL breaking the scheme
@@ -129,12 +128,15 @@ const dangerousUri = fc
   .tuple(dangerousScheme, fc.string({ maxLength: 40 }))
   .map(([scheme, tail]) => scheme + tail);
 
-// Safe-scheme generator: an http(s):// prefix (mixed case, exercising the /i
-// flag) + a URL-ish tail. By construction every value is a live http(s) link
-// and MUST anchor.
+// Safe-scheme generator: an http(s):// prefix in mixed case, a host, and an
+// optional URL-ish path. By construction every value is a parseable http(s)
+// URL with no user info and MUST anchor.
 const safeScheme = fc.constantFrom("http://", "https://", "HTTP://", "HTTPS://", "HtTpS://");
-const urlTail = fc.stringMatching(/^[a-z0-9/?=_.-]{0,40}$/);
-const safeUri = fc.tuple(safeScheme, urlTail).map(([scheme, tail]) => scheme + tail);
+const host = fc.stringMatching(/^[a-z][a-zA-Z0-9]{0,19}(\.[a-z]{2,6})?$/);
+const urlTail = fc.stringMatching(/^(\/[a-z0-9?=_.-]{0,20}){0,2}$/);
+const safeUri = fc
+  .tuple(safeScheme, host, urlTail)
+  .map(([scheme, name, tail]) => scheme + name + tail);
 
 describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
   it("dangerous-scheme URIs never become anchors; the run text still renders", () => {
@@ -157,7 +159,7 @@ describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
     }
   });
 
-  it("safe http(s) URIs render exactly one anchor carrying the verbatim href", () => {
+  it("safe http(s) URIs render exactly one anchor carrying the serialized href", () => {
     fc.assert(
       fc.property(safeUri, (uri) => {
         const row = renderRuns([osc8Run(uri)]);
@@ -167,8 +169,10 @@ describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
         // dangerous-scheme property above).
         expect(anchors.length).toBe(1);
         const a = anchors[0]!;
-        // The OSC 8 target is used verbatim (not rebuilt from the visible text).
-        expect(a.getAttribute("href")).toBe(uri);
+        // The href is the OSC 8 target as the URL Standard serializes it
+        // (lowercased scheme and host, "/" for an empty path), never the
+        // visible text.
+        expect(a.getAttribute("href")).toBe(new URL(uri).href);
         // And it resolves to an http(s) URL — a genuinely clickable link.
         expect(a.href.toLowerCase()).toMatch(/^https?:\/\//);
         expect(a.textContent).toContain(LINK_TEXT);

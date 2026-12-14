@@ -1,9 +1,11 @@
 // OSC 8 hyperlink rendering: a run carrying an OSC 8 URI is painted as an <a>.
 // Spec: xterm ctlseqs OSC 8 (`OSC 8 ; params ; URI ST`), the URI in the sequence
 // is what the link points at; anchors open safely (target=_blank, rel=noopener
-// against reverse-tabnabbing); only http/https URIs are linkified, and the
-// adversarial scheme sweep lives in hyperlink-safety.fuzz.test.ts. Expectations
-// derive from the OSC 8 spec, not from reading render.ts.
+// against reverse-tabnabbing). Which URIs go live is @cplieger/ui/link's rule
+// (its docs/content/link.md): a refused URI renders as plain text, an admitted
+// one carries the checked URL's `href`. The adversarial scheme sweep lives in
+// hyperlink-safety.fuzz.test.ts. Expectations derive from those two documents,
+// not from reading render.ts.
 
 import { describe, it, expect, beforeEach } from "vitest";
 import type { Renderer } from "./render.js";
@@ -82,9 +84,9 @@ describe("OSC 8 hyperlink rendering", () => {
     const anchors = output.querySelectorAll("a.term-link");
     expect(anchors.length).toBeGreaterThanOrEqual(1);
     const a = anchors[0] as HTMLAnchorElement;
-    // The OSC 8 target is carried verbatim on the attribute (spec: the URI in
-    // the sequence is authoritative), and resolves to the absolute URL.
-    expect(a.getAttribute("href")).toBe("http://example.com");
+    // The attribute is the URL the link rule checked, in the URL Standard's
+    // serialization, so the empty path becomes "/".
+    expect(a.getAttribute("href")).toBe("http://example.com/");
     expect(a.href).toBe("http://example.com/");
     // Opened safely: a new context with no window.opener handle back, and
     // no Referer leak of the terminal URL to an attacker-controlled OSC 8 URI.
@@ -165,9 +167,9 @@ describe("OSC 8 hyperlink rendering", () => {
   });
 
   it("does not linkify a non-http(s) OSC 8 scheme (renders as inert text)", async () => {
-    // render.ts uses a conservative http/https-only allow-list, so even a
-    // benign non-http scheme like mailto: is NOT turned into a live anchor —
-    // the text renders inert. (Dangerous schemes are swept in the fuzz file.)
+    // The link rule admits only http: and https: unless a caller opts into
+    // mailto:, so even a benign mailto: is not a live anchor and the text
+    // renders inert. (Dangerous schemes are swept in the fuzz file.)
     const runs: WireRun[] = [{ t: "mail me", f: -1, b: -1, a: 0, uc: -1, u: "mailto:a@b.example" }];
     const msg = frame({ 0: runs }, [0, 0]);
     await flushFrame(msg);
@@ -236,5 +238,49 @@ describe("OSC 8 hyperlink rendering", () => {
     expect(output.textContent).toContain("│");
     const anchoredText = anchors.map((a) => a.textContent ?? "").join("");
     expect(anchoredText).toBe("docs");
+  });
+
+  // Each destination below reads as one place and opens another, or names a
+  // scheme other than http(s), so the link rule refuses it.
+  it.each([
+    ["a user name before the host", "https://github.com@evil.example"],
+    ["an empty user info before the host", "https://@evil.example/"],
+    ["a tab inside the host", "https://git\thub.com/"],
+    ["a newline inside the host", "https://exam\nple.com/"],
+    ["a backslash authority", "https:\\\\evil.example/"],
+    ["a non-http scheme", "javascript:alert(1)"],
+  ])("renders an OSC 8 link with %s as plain text", async (_name, uri) => {
+    const runs: WireRun[] = [
+      { t: "before ", f: -1, b: -1, a: 0, uc: -1 },
+      { t: "github.com", f: -1, b: -1, a: 0, uc: -1, u: uri },
+    ];
+    await flushFrame(frame({ 0: runs }, [0, 0]));
+
+    expect(output.querySelectorAll("a").length).toBe(0);
+    expect(output.textContent).toContain("before github.com");
+  });
+
+  // An ordinary absolute URL is already in the URL Standard's serialization,
+  // so the checked href equals the URI the program sent.
+  it.each(["https://example.com/path", "http://host:8080/"])(
+    "keeps %s a live link with that href",
+    async (uri) => {
+      await flushFrame(frame({ 0: [{ t: "open", f: -1, b: -1, a: 0, uc: -1, u: uri }] }, [0, 0]));
+
+      const anchors = [...output.querySelectorAll("a.term-link")] as HTMLAnchorElement[];
+      expect(anchors.length).toBe(1);
+      expect(anchors[0]?.getAttribute("href")).toBe(uri);
+      expect(anchors[0]?.textContent).toBe("open");
+    },
+  );
+
+  // @cplieger/ui link.md: the gate reads `//host/x` as `https:`.
+  it("opens a scheme-relative OSC 8 link over https", async () => {
+    const runs: WireRun[] = [{ t: "open", f: -1, b: -1, a: 0, uc: -1, u: "//example.com/x" }];
+    await flushFrame(frame({ 0: runs }, [0, 0]));
+
+    const anchors = [...output.querySelectorAll("a.term-link")] as HTMLAnchorElement[];
+    expect(anchors.length).toBe(1);
+    expect(anchors[0]?.getAttribute("href")).toBe("https://example.com/x");
   });
 });

@@ -35,13 +35,16 @@ type Screen struct {
 	program         programStatus
 	decModeState    map[int]bool
 	savedModeValues map[int]bool
-	Title           string
-	iconTitle       string
-	hyperlink       string
+	// Title is the window title a program set with OSC 0 or 2, without any
+	// rune textsafe.IsUnsafeSingleLine refuses.
+	Title     string
+	iconTitle string
+	hyperlink string
 	// Notification holds the last OSC 9 desktop-notification message (ESC ] 9 ;
-	// <text>), stripped of control bytes and length-clamped. The engine stays
-	// generic and does not interpret the text; a consumer's status classifier
-	// maps it (see NotificationSeq for edge detection).
+	// <text>), without any rune textsafe.IsUnsafeSingleLine refuses, and
+	// length-clamped. The engine stays generic and does not interpret the
+	// text; a consumer's status classifier maps it (see NotificationSeq for
+	// edge detection).
 	Notification string
 	tabStops     []bool
 	// Drained holds the main-screen lines scrolled off since the last

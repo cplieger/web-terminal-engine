@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
@@ -407,6 +408,7 @@ func TestSessionManagerSetTitleREST(t *testing.T) {
 // client-derived title truncates at maxClientTitleRunes, a user-pinned name at
 // the tighter maxPinnedTitleRunes, and control characters (< 0x20) and DEL (0x7f)
 // are stripped either way so a title cannot inject newlines/control into the UI.
+// TestSessionTitlesDropUnsafeRunes covers the rest of the set.
 func TestSanitizeTitle(t *testing.T) {
 	// Truncation is per-bound: the same 600-rune input reduces to each cap.
 	if got := sanitizeTitle(strings.Repeat("a", 600), maxClientTitleRunes); len([]rune(got)) != maxClientTitleRunes {
@@ -428,6 +430,49 @@ func TestSanitizeTitle(t *testing.T) {
 	if got := sanitizeTitle(strings.Repeat("a\n", 200), maxPinnedTitleRunes); got != strings.Repeat("a", maxPinnedTitleRunes) {
 		t.Fatalf("sanitizeTitle(control-heavy) = %q, want %d a's", got, maxPinnedTitleRunes)
 	}
+}
+
+// TestSessionTitlesDropUnsafeRunes: a client title and a pinned title come back
+// without C1 controls, bidi controls or the line and paragraph separators, and
+// the unsafe runes they drop do not count against the title's rune cap.
+func TestSessionTitlesDropUnsafeRunes(t *testing.T) {
+	const unsafe = "\u0085\u009b\u202e\u2066\u2069\u061c\u200f\u2028\u2029"
+	cases := []struct{ name, in, want string }{
+		{"right-to-left override", "fix\u202e build", "fix build"},
+		{"line separator", "tail\u2028log", "taillog"},
+		{"paragraph separator", "tail\u2029log", "taillog"},
+		{"C1 CSI and NEL", "a\u009b31mb\u0085c", "a31mbc"},
+		{"isolates and marks", "\u2066a\u2069\u061cb\u200e\u200fc", "abc"},
+		{"ordinary non-ASCII kept", "caf\u00e9 \u00a0\u4e2d", "caf\u00e9 \u00a0\u4e2d"},
+	}
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	ids := createSessions(t, m, 2)
+	client, pinned := ids[0], ids[1]
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if !m.SetSessionTitle(client, c.in) || !m.SetSessionPinnedTitle(pinned, c.in) {
+				t.Fatal("setting a title on a live session returned false")
+			}
+			if got := listedInfo(t, m, client).Title; got != c.want {
+				t.Errorf("client title = %q, want %q", got, c.want)
+			}
+			if got := listedInfo(t, m, pinned).PinnedTitle; got != c.want {
+				t.Errorf("pinned title = %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("the cap counts the runes kept", func(t *testing.T) {
+		in := strings.Repeat("a"+unsafe, 600)
+		m.SetSessionTitle(client, in)
+		m.SetSessionPinnedTitle(pinned, in)
+		if got, want := listedInfo(t, m, client).Title, strings.Repeat("a", 512); got != want {
+			t.Errorf("client title = %d runes %q..., want 512 a's", utf8.RuneCountInString(got), got[:min(len(got), 16)])
+		}
+		if got, want := listedInfo(t, m, pinned).PinnedTitle, strings.Repeat("a", 128); got != want {
+			t.Errorf("pinned title = %d runes %q..., want 128 a's", utf8.RuneCountInString(got), got[:min(len(got), 16)])
+		}
+	})
 }
 
 // TestWebSocketUnknownSessionClosesDefinitively pins the unknown-session WS

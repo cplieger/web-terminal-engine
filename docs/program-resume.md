@@ -22,7 +22,7 @@ A report is ignored when it has no effect at all, and rejected when the engine v
 2. The first `time` value is a whole number of seconds since the Unix epoch, within 60 seconds of the server's clock. Otherwise the report is ignored.
 3. Every pair before the `mac` is `key=value`, with a lowercase key and a value from `A-Z`, `a-z`, `0-9` and `_.,+/=-`. No key repeats. Otherwise the report is rejected.
 4. The report has a `pid`, and exactly one of `argv` and `clear`. `clear` is `1`. A `need` value names only keys the engine knows. Otherwise the report is rejected.
-5. Each `argv` element and the `cwd` are standard base64 of UTF-8 text with no control character. Padding is optional, and correct when present. The first element is an absolute path, or a bare name that does not start with `-`. The `cwd` is an absolute path. Otherwise the report is rejected.
+5. Each `argv` element and the `cwd` are standard base64 of UTF-8 text with no control character. Bidirectional-text controls and the line and paragraph separators are accepted, unlike in a [title](sessions.md#titles), because a file name can hold them. Padding is optional, and correct when present. The first element is an absolute path, or a bare name that does not start with `-`. The `cwd` is an absolute path. Otherwise the report is rejected.
 
 Unknown keys are skipped. A body of `?` is ignored. A report whose `time` is earlier than the last report the session accepted, from any `pid`, is ignored and changes nothing, because every `pid` names the session's one record. A report with the same `time` is applied, so the check stops a replay only once a later second has been accepted.
 

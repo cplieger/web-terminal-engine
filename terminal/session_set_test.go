@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -235,6 +237,66 @@ func TestParseSessionSet_acceptsEscapedText(t *testing.T) {
 	}
 }
 
+// TestParseSessionSet_cleansPinnedTitles: a stored pinned title is read as
+// SetSessionPinnedTitle would store it, never a reason to refuse the set.
+func TestParseSessionSet_cleansPinnedTitles(t *testing.T) {
+	cases := []struct{ name, stored, want string }{
+		{"a C0 control", `fix\u0007 build`, "fix build"},
+		{"a bidi override", "fix\u202e build", "fix build"},
+		{"a line separator", `tail\u2028log`, "taillog"},
+		{"a C1 control", "a\u0085b", "ab"},
+		{"over 128 runes", strings.Repeat("t", 200), strings.Repeat("t", 128)},
+		{"nothing kept", "\u202e\u2028", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := `{"version":1,"sessions":[{"alias":"a","pinnedTitle":"` + c.stored + `"}],` +
+				`"layout":{"left":0,"selected":"left","handle":0.5,"open":false}}`
+			for name, parse := range map[string]func([]byte) (SessionSet, error){"trusted": ParseSessionSet, "untrusted": ParseUntrustedSessionSet} {
+				got, err := parse([]byte(in))
+				if err != nil {
+					t.Fatalf("%s parse = %v, want nil", name, err)
+				}
+				if got.Sessions[0].PinnedTitle != c.want {
+					t.Errorf("%s pinned title = %q, want %q", name, got.Sessions[0].PinnedTitle, c.want)
+				}
+			}
+		})
+	}
+}
+
+// TestRestoreSessionSet_unsafeRunesInAStoredTitle: a set saved while a pinned
+// title could hold a bidi control, a line separator or a C1 control restores
+// every tab, each title without them.
+func TestRestoreSessionSet_unsafeRunesInAStoredTitle(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "session-set-unclean-pinned-titles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := ParseSessionSet(data)
+	if err != nil {
+		t.Fatalf("ParseSessionSet = %v, want nil", err)
+	}
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	res, err := m.RestoreSessionSet(t.Context(), &set, func(_ context.Context, _ int, e SessionSetEntry) (CreateSpec, bool) {
+		return specFor(e), true
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionSet = %v, want nil", err)
+	}
+	if len(res.Restored) != 4 || res.Skipped != 0 || res.Failed != 0 {
+		t.Fatalf("result = %d restored, %d skipped, %d failed; want 4, 0, 0", len(res.Restored), res.Skipped, res.Failed)
+	}
+	ids := restoredIDs(res)
+	for i, want := range []struct{ alias, title string }{{"build", "fix build"}, {"logs", "taillog"}, {"mixed", "abc"}, {"plain", "plain"}} {
+		got := listedInfo(t, m, ids[i])
+		if got.Alias != want.alias || got.PinnedTitle != want.title || got.Title != want.title {
+			t.Errorf("entry %d = alias %q pin %q title %q, want %q, %q, %q", i, got.Alias, got.PinnedTitle, got.Title, want.alias, want.title, want.title)
+		}
+	}
+}
+
 func TestParseSessionSet_refuses(t *testing.T) {
 	entries := func(n int) string {
 		parts := make([]string, n)
@@ -263,7 +325,6 @@ func TestParseSessionSet_refuses(t *testing.T) {
 		{"handle above 1", set(entries(2), `{"left":0,"right":1,"selected":"left","handle":1.5,"open":true}`)},
 		{"a NaN token", set(entries(2), `{"left":0,"right":1,"selected":"left","handle":NaN,"open":true}`)},
 		{"trailing data", set(entries(1), closedLeft) + `{}`},
-		{"an unsanitized title", set(`{"alias":"a","pinnedTitle":"fix\u0007 build"}`, closedLeft)},
 		{"an oversize resume token", set(`{"alias":"a","resume":"`+strings.Repeat("r", MaxResumeTokenBytes+1)+`"}`, closedLeft)},
 		{"invalid UTF-8 in a resume token", set("{\"alias\":\"a\",\"resume\":\"r\xffr\"}", closedLeft)},
 		{"invalid UTF-8 in a pinned title", set("{\"alias\":\"a\",\"pinnedTitle\":\"fix\xff\"}", closedLeft)},

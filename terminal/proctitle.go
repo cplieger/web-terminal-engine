@@ -39,8 +39,13 @@ func (h *Handler) commandBase() string {
 	if len(h.command) == 0 {
 		return ""
 	}
-	return filepath.Base(h.command[0])
+	return sanitizeTitle(filepath.Base(h.command[0]), procNameMaxRunes)
 }
+
+// procNameMaxRunes bounds an automatic title. A basename longer than this is
+// not a tab label anyone reads, and the bound keeps a hostile argv out of every
+// SSE frame at full length.
+const procNameMaxRunes = 64
 
 // probeAutoTitle gathers this sweep's automatic-title inputs, holding h.mu only
 // to snapshot the pty and root pid, so a slow procfs stalls only the sweep.

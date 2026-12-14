@@ -205,7 +205,8 @@ func fitSessionSet(set *SessionSet) {
 // read and checked only when the set's UID is this process's user id
 // (ownUID); otherwise RestoreSessionSet would never hand them over, so they are
 // dropped unread and a record no one may resume cannot cost the tabs. A
-// record past its Expires is dropped.
+// record past its Expires is dropped. A pinned title is cleaned as
+// SetSessionPinnedTitle would store it.
 func ParseSessionSet(data []byte) (SessionSet, error) {
 	return parseSessionSet(data, true)
 }
@@ -292,7 +293,10 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 	now := time.Now()
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
-		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: string(e.PinnedTitle), Resume: string(e.Resume), Exited: e.Exited}
+		// Cleaned, not refused, so a title rule that grows never costs a
+		// stored set its tabs.
+		pinned := sanitizeTitle(string(e.PinnedTitle), maxPinnedTitleRunes)
+		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: pinned, Resume: string(e.Resume), Exited: e.Exited}
 		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
 			continue
 		}
@@ -340,8 +344,6 @@ func invalidEntries(entries []SessionSetEntry) string {
 // invalid names the first rule e breaks on its own, or "".
 func (e *SessionSetEntry) invalid() string {
 	switch r := e.ProgramResume; {
-	case e.PinnedTitle != sanitizeTitle(e.PinnedTitle, maxPinnedTitleRunes):
-		return "pinned title is not sanitized"
 	case len(e.Resume) > MaxResumeTokenBytes:
 		return fmt.Sprintf("resume token longer than %d bytes", MaxResumeTokenBytes)
 	case r != nil && !vt.ValidProgramResumeCommand(r.Argv, r.Cwd):

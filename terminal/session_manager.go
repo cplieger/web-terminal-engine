@@ -1426,9 +1426,9 @@ func (m *SessionManager) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 // handleSetTitle sets a session's client-derived automatic title from a JSON body
 // {"title": "..."}. The body is capped at 4 KiB; a body that cannot be decoded
-// is 400, an unknown session id is 404, success is 204. The title is sanitized
-// (bounded to maxClientTitleRunes, control/DEL stripped) before storage since it
-// is shown as a tab label.
+// is 400, an unknown session id is 404, success is 204. The title goes through
+// sanitizeTitle at maxClientTitleRunes before storage, since it is shown as a
+// tab label.
 func (m *SessionManager) handleSetTitle(w http.ResponseWriter, r *http.Request) {
 	title, ok := m.decodeTitleBody(w, r)
 	if !ok {
@@ -1640,10 +1640,10 @@ const (
 )
 
 // sanitizeTitle bounds and cleans a client-supplied title for use as a tab
-// label: it truncates to at most maxRunes runes and drops control characters
-// (rune < 0x20) and DEL (0x7f) so a title cannot inject newlines or control
-// sequences into the UI or logs (CWE-117). The cap counts retained runes, so the
-// returned string is always at most maxRunes runes and control-free.
+// label: it drops every rune textsafe.IsUnsafeSingleLine refuses, so a title
+// cannot inject a line break, a control sequence or bidi reordering into the
+// UI or logs (CWE-117), and keeps at most maxRunes of the rest. Invalid UTF-8
+// becomes U+FFFD.
 func sanitizeTitle(s string, maxRunes int) string {
 	var b strings.Builder
 	n := 0
@@ -1651,7 +1651,7 @@ func sanitizeTitle(s string, maxRunes int) string {
 		if n >= maxRunes {
 			break
 		}
-		if r < 0x20 || r == 0x7f {
+		if textsafe.IsUnsafeSingleLine(r) {
 			continue
 		}
 		b.WriteRune(r)

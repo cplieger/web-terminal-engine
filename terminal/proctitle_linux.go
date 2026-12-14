@@ -11,10 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/textsafe"
 	"golang.org/x/sys/unix"
 )
 
@@ -89,32 +87,14 @@ func processName(pid int) string {
 	return ""
 }
 
-// procNameMaxRunes bounds a process-derived label. A basename longer than this is
-// not a tab label anyone reads, and the bound keeps a hostile argv out of every
-// SSE frame at full length.
-const procNameMaxRunes = 64
-
-// cleanProcName drops every rune textsafe.IsUnsafeSingleLine refuses, rejects
-// invalid UTF-8 outright, and bounds the length. Returning "" on invalid input
-// is deliberate: the ladder treats empty as "no name available" and falls to
-// the next rung, which is a better outcome than rendering a mangled one.
+// cleanProcName is sanitizeTitle at procNameMaxRunes, except that invalid
+// UTF-8 returns "": processName's caller then falls to the cwd rung rather
+// than rendering a mangled name.
 func cleanProcName(s string) string {
 	if !utf8.ValidString(s) {
 		return ""
 	}
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if n >= procNameMaxRunes {
-			break
-		}
-		if textsafe.IsUnsafeSingleLine(r) {
-			continue
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
+	return sanitizeTitle(s, procNameMaxRunes)
 }
 
 // readArgv0 extracts argv[0] from a NUL-separated procfs cmdline. Returns "" for
@@ -153,7 +133,7 @@ func processCwdBase(pid int) string {
 	}
 	// filepath.Base("/") is "/", which is the right label for a session at the
 	// filesystem root rather than an empty one.
-	return filepath.Base(cwd)
+	return sanitizeTitle(filepath.Base(cwd), procNameMaxRunes)
 }
 
 // procPath builds a procfs path for a pid. Plain concatenation rather than

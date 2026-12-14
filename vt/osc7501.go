@@ -4,7 +4,10 @@ import (
 	"encoding/base64"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/cplieger/go/textsafe"
 )
 
 // OSC 7501 program status limits, from the Program Status Protocol rev 0.4
@@ -291,7 +294,7 @@ type programFields struct {
 // "=" is skipped; a value over its key's limit discards; an id, in the value
 // set or not, is the report's id and record judges the last one; any other
 // value outside the value set is skipped; a msg or title that is not base64 of
-// control-free text within its cap discards; an unknown key is skipped.
+// text isProgramText accepts discards; an unknown key is skipped.
 func parseProgramReport(data string) (id string, rec programRecord, ok bool) {
 	if len(data) > programStatusMaxReport {
 		return "", programRecord{}, false
@@ -395,14 +398,15 @@ func overProgramLimit(key, v string) bool {
 
 // isProgramText reports whether a msg or title value is empty, or standard
 // base64 (padding optional) decoding to UTF-8 within the key's decoded cap
-// with no control character; any other key passes. v is in the value set, so
-// it holds none of the CR and LF the decoder would skip.
+// with no rune the key refuses: a msg no control character, a title none of
+// the tab-title set (textsafe.IsUnsafeSingleLine); any other key passes. v is
+// in the value set, so it holds none of the CR and LF the decoder would skip.
 func isProgramText(key, v string) bool {
-	maxDecoded := programStatusMaxMsgText
+	maxDecoded, refused := programStatusMaxMsgText, unicode.IsControl
 	switch key {
 	case "msg":
 	case "title":
-		maxDecoded = programStatusMaxTitleText
+		maxDecoded, refused = programStatusMaxTitleText, textsafe.IsUnsafeSingleLine
 	default:
 		return true
 	}
@@ -418,7 +422,7 @@ func isProgramText(key, v string) bool {
 		return false
 	}
 	for _, r := range string(b) {
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+		if refused(r) {
 			return false
 		}
 	}

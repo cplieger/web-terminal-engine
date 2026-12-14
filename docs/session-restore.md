@@ -36,10 +36,11 @@ Marshal the set with `encoding/json` and store it. A set that holds records is a
 - `uid` is absent or not negative.
 - There are at most 512 sessions.
 - Each alias is empty or valid, and no two are equal.
-- Each pinned title is already clean, as `SetSessionPinnedTitle` would store it.
 - Each resume token is at most 1024 bytes.
 - Each record's `argv` elements and `cwd` are JSON strings of valid UTF-8, with no `null` and no unpaired surrogate escape. Each record has 1 to 256 `argv` elements and at most 4091 bytes in all, with no control character. Its first element is an absolute path or a bare name that does not start with `-`, and its `cwd` is empty or an absolute path.
 - The layout's indices are in range and distinct, and its shape follows the [pane layout rules](sessions.md#pane-layout).
+
+The characters a valid UTF-8 pinned title holds are not a reason to refuse the set. `ParseSessionSet` cleans each one as `SetSessionPinnedTitle` would store it, as [Titles](sessions.md#titles) describes, so a set saved by a release that kept more characters in a title restores every tab, each title without them.
 
 The record rules apply only to a set whose `uid` is the server's user id, which a process whose real and effective ids differ does not have. In any other set, including one with no `uid`, no record would be handed to `plan`, so `ParseSessionSet` drops every record unread, and a record nobody may resume cannot cost the tabs. `ParseUntrustedSessionSet(data)` does the same for bytes whose records the host does not trust, for example a file another account could have written; it keeps the tabs, their names and the layout. The `uid` check compares numbers, and the same number can name another account on another machine, so a backup restored on another host, or any set whose account you cannot verify, passes it. Read such a set with `ParseUntrustedSessionSet`, or remove its records before the server starts.
 

@@ -11,10 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
-	"unicode/utf8"
 
-	"github.com/cplieger/go/textsafe"
 	"golang.org/x/sys/unix"
 )
 
@@ -80,41 +77,13 @@ func foregroundPGID(ptmx *os.File) (int, error) {
 // sanitized (CWE-117) and must be valid UTF-8.
 func processName(pid int) string {
 	if argv0 := readArgv0(procPath(pid, "cmdline")); argv0 != "" {
-		return cleanProcName(filepath.Base(argv0))
+		return cleanAutoTitle(filepath.Base(argv0))
 	}
 	// comm is a single line, already a bare name (kernel-truncated to 15 bytes).
 	if comm, err := os.ReadFile(procPath(pid, "comm")); err == nil { // #nosec G304 -- procPath(int, literal)
-		return cleanProcName(string(bytes.TrimSpace(comm)))
+		return cleanAutoTitle(string(bytes.TrimSpace(comm)))
 	}
 	return ""
-}
-
-// procNameMaxRunes bounds a process-derived label. A basename longer than this is
-// not a tab label anyone reads, and the bound keeps a hostile argv out of every
-// SSE frame at full length.
-const procNameMaxRunes = 64
-
-// cleanProcName drops every rune textsafe.IsUnsafeSingleLine refuses, rejects
-// invalid UTF-8 outright, and bounds the length. Returning "" on invalid input
-// is deliberate: the ladder treats empty as "no name available" and falls to
-// the next rung, which is a better outcome than rendering a mangled one.
-func cleanProcName(s string) string {
-	if !utf8.ValidString(s) {
-		return ""
-	}
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if n >= procNameMaxRunes {
-			break
-		}
-		if textsafe.IsUnsafeSingleLine(r) {
-			continue
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
 }
 
 // readArgv0 extracts argv[0] from a NUL-separated procfs cmdline. Returns "" for
@@ -153,7 +122,7 @@ func processCwdBase(pid int) string {
 	}
 	// filepath.Base("/") is "/", which is the right label for a session at the
 	// filesystem root rather than an empty one.
-	return filepath.Base(cwd)
+	return cleanAutoTitle(filepath.Base(cwd))
 }
 
 // procPath builds a procfs path for a pid. Plain concatenation rather than

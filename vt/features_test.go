@@ -496,13 +496,34 @@ func TestTitleModesResetByRIS(t *testing.T) {
 	}
 }
 
+// TestWindowTitleDropsUnsafeRunes: the window title a program sets, which a
+// tab shows when no name is pinned, holds no control, bidi control or line or
+// paragraph separator, whether the payload is raw or hex (set-hex).
+func TestWindowTitleDropsUnsafeRunes(t *testing.T) {
+	cases := []struct{ name, seq, want string }{
+		{"bidi override, OSC 2", "\x1b]2;fix\u202e build\x07", "fix build"},
+		{"bidi isolate and mark, OSC 0", "\x1b]0;\u2066a\u2069\u200fb\x07", "ab"},
+		{"line and paragraph separators, OSC 2", "\x1b]2;a\u2028b\u2029c\x07", "abc"},
+		{"ordinary non-ASCII kept, OSC 2", "\x1b]2;caf\u00e9\u00a0\u4e2d\x07", "caf\u00e9\u00a0\u4e2d"},
+		{"set-hex CR, LF and C1", "\x1b[>0t\x1b]2;610d0ac29b62\x07", "ab"},
+		{"set-hex bidi override", "\x1b[>0t\x1b]2;61e280ae62\x07", "ab"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := New(2, 10)
+			s.Write([]byte(c.seq))
+			if s.Title != c.want {
+				t.Errorf("Title = %q, want %q", s.Title, c.want)
+			}
+		})
+	}
+}
+
 // TestTitleReportStripsControlRunes verifies XTWINOPS 20/21 title/icon reports
-// strip control runes on the query-hex-off (default, non-hex
-// encodeTitle) path. The report is injected into the PTY as input, so a title
-// carrying embedded CR/LF (smuggled in via set-hex mode, which admits arbitrary
-// bytes) must not echo those bytes back. Covers stripUnsafeRunes and the
-// non-hex encodeTitle branch for both the icon (WINOP 20) and window (WINOP 21)
-// reports.
+// carry no unsafe rune on the query-hex-off (default, non-hex) path. The report
+// is injected into the PTY as input, so a title carrying embedded CR/LF
+// (smuggled in via set-hex mode, which admits arbitrary bytes) must not echo
+// those bytes back, for both the icon (WINOP 20) and window (WINOP 21) reports.
 func TestTitleReportStripsControlRunes(t *testing.T) {
 	cases := []struct {
 		name, setSeq, report, want string

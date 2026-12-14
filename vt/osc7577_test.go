@@ -167,6 +167,10 @@ func TestParseProgramResumeVerdicts(t *testing.T) {
 		{"257 elements", signed("pid=7:time=" + now + ":argv=" + argvOf(257)), ProgramResumeRejected, 7},
 		{"empty cwd", signed("pid=7:time=" + now + ":argv=" + b64("prog") + ":cwd="), ProgramResumeRejected, 7},
 		{"cwd with a control", signed("pid=7:time=" + now + ":argv=" + b64("prog") + ":cwd=" + b64("/a\tb")), ProgramResumeRejected, 7},
+		// A file name may hold any of these, so a tab title's rule does not apply.
+		{"bidi override in an element", signed("pid=7:time=" + now + ":argv=" + b64("prog") + "," + b64("a\u202eb")), ProgramResumeAccepted, 7},
+		{"line separator in an element", signed("pid=7:time=" + now + ":argv=" + b64("prog") + "," + b64("a\u2028b")), ProgramResumeAccepted, 7},
+		{"bidi isolate in cwd", signed("pid=7:time=" + now + ":argv=" + b64("prog") + ":cwd=" + b64("/a\u2066b")), ProgramResumeAccepted, 7},
 		{"relative cwd on a clear", signed("pid=7:time=" + now + ":clear=1:cwd=" + b64("x")), ProgramResumeRejected, 7},
 	}
 	for _, c := range cases {
@@ -214,6 +218,7 @@ func TestValidProgramResumeCommand(t *testing.T) {
 		{"relative cwd", []string{"prog"}, "home", false},
 		{"control in an element", []string{"prog", "a\x1bb"}, "", false},
 		{"DEL in cwd", []string{"prog"}, "/a\x7f", false},
+		{"bidi override in an element", []string{"/bin/prog", "a\u202eb"}, "/a\u2028b", true},
 		{"too many elements", slices.Repeat([]string{"prog"}, programResumeMaxArgs+1), "", false},
 		{"too many bytes", []string{"prog", strings.Repeat("a", programResumeMaxCommand)}, "", false},
 		{"bytes at the cap", []string{"prog", strings.Repeat("a", programResumeMaxCommand-len("prog")-1)}, "/", true},

@@ -45,6 +45,7 @@ func TestOSC7501RootReport(t *testing.T) {
 		{"app", "state=working:app=build-tool", ProgramStatus{State: ProgramStateWorking, App: "build-tool", Progress: -1}},
 		{"app outside its alphabet is absent", "state=working:app=a,b", ProgramStatus{State: ProgramStateWorking, Progress: -1}},
 		{"msg and title accepted", "state=done:msg=" + b64("Built 3 targets") + ":title=" + b64("Build"), ProgramStatus{State: ProgramStateDone, Progress: -1}},
+		{"title with non-ASCII text accepted", "state=done:title=" + b64("caf\u00e9 \u00a0\u4e2d"), ProgramStatus{State: ProgramStateDone, Progress: -1}},
 		{"unpadded base64", "state=done:msg=" + strings.TrimRight(b64("ab"), "="), ProgramStatus{State: ProgramStateDone, Progress: -1}},
 	}
 	for _, c := range cases {
@@ -102,6 +103,12 @@ func TestOSC7501DiscardRules(t *testing.T) {
 		{"msg over 2048 bytes decoded", "state=done:msg=" + strings.TrimRight(b64(strings.Repeat("a", 2049)), "=")},
 		{"title over 256 bytes encoded", "state=done:title=" + strings.Repeat("QUFB", 65)},
 		{"title at 193 bytes decoded", "state=done:title=" + b64(strings.Repeat("a", 193))},
+		{"title decoding to a C1 control", "state=done:title=" + b64("a\u0085b")},
+		{"title decoding to a bidi override", "state=done:title=" + b64("a\u202eb")},
+		{"title decoding to a bidi isolate", "state=done:title=" + b64("a\u2066b")},
+		{"title decoding to a bidi mark", "state=done:title=" + b64("a\u200fb")},
+		{"title decoding to a line separator", "state=done:title=" + b64("a\u2028b")},
+		{"title decoding to a paragraph separator", "state=done:title=" + b64("a\u2029b")},
 		{"payload over the OSC cap", "state=done:pad=" + strings.Repeat("a", maxOSCLen)},
 	}
 	for _, c := range cases {

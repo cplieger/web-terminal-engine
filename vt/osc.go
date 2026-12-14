@@ -15,14 +15,16 @@ import (
 // payload: when set-hex (mode 0) is active the payload is a hex-encoded byte
 // string (xterm), decoded here; otherwise it is used verbatim. Invalid hex
 // falls back to the raw string so a malformed sequence can't blank the title.
+// Either way the title goes through stripUnsafeRunes, so a stored title is fit
+// for a tab label.
 func (s *Screen) decodeTitle(data string) string {
 	if !s.titleSetHex {
-		return data
+		return stripUnsafeRunes(data)
 	}
 	if b, err := hex.DecodeString(data); err == nil {
-		return string(b)
+		return stripUnsafeRunes(string(b))
 	}
-	return data
+	return stripUnsafeRunes(data)
 }
 
 // encodeTitle applies the XTSMTITLE query-mode to a title reported by
@@ -38,8 +40,8 @@ func (s *Screen) encodeTitle(title string) string {
 }
 
 // stripUnsafeRunes drops every rune textsafe.IsUnsafeSingleLine refuses from a
-// string that will be echoed back into the PTY as input. Invalid UTF-8 becomes
-// U+FFFD.
+// title or from a string that will be echoed back into the PTY as input.
+// Invalid UTF-8 becomes U+FFFD.
 func stripUnsafeRunes(t string) string {
 	return strings.Map(func(r rune) rune {
 		if textsafe.IsUnsafeSingleLine(r) {

@@ -273,4 +273,14 @@ describe("OSC 8 hyperlink rendering", () => {
       expect(anchors[0]?.textContent).toBe("open");
     },
   );
+
+  // @cplieger/ui link.md: the gate reads `//host/x` as `https:`.
+  it("opens a scheme-relative OSC 8 link over https", async () => {
+    const runs: WireRun[] = [{ t: "open", f: -1, b: -1, a: 0, uc: -1, u: "//example.com/x" }];
+    await flushFrame(frame({ 0: runs }, [0, 0]));
+
+    const anchors = [...output.querySelectorAll("a.term-link")] as HTMLAnchorElement[];
+    expect(anchors.length).toBe(1);
+    expect(anchors[0]?.getAttribute("href")).toBe("https://example.com/x");
+  });
 });

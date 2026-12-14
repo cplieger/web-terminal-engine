@@ -3,16 +3,18 @@
 [![npm](https://img.shields.io/npm/v/@cplieger/web-terminal-engine)](https://www.npmjs.com/package/@cplieger/web-terminal-engine)
 [![JSR](https://jsr.io/badges/@cplieger/web-terminal-engine)](https://jsr.io/@cplieger/web-terminal-engine)
 
-> Browser virtual terminal renderer for the [`cplieger/web-terminal-engine`](https://github.com/cplieger/web-terminal-engine) Go module: DOM-based VT500 screen with OSC 8 hyperlink support, scrollback, keyboard mapper, mouse encoder, and binary wire decoder. Zero runtime dependencies.
+> Browser virtual terminal renderer for the [`cplieger/web-terminal-engine`](https://github.com/cplieger/web-terminal-engine) Go module: DOM-based VT500 screen with OSC 8 hyperlink support, scrollback, keyboard mapper, mouse encoder, and binary wire decoder. Its one peer dependency is `@cplieger/ui`, whose link check decides which hyperlinks go live.
 
 The browser half of the web-terminal-engine cross-language terminal library. Pairs with the Go server-side packages (`vt`, `terminal`) over a versioned WebSocket protocol; see the [project README](https://github.com/cplieger/web-terminal-engine#readme) for the full story.
 
 ## Install
 
 ```sh
-npx jsr add @cplieger/web-terminal-engine   # JSR (preferred)
-npm i @cplieger/web-terminal-engine          # NPM
+npx jsr add @cplieger/web-terminal-engine                         # JSR (preferred)
+npm i @cplieger/web-terminal-engine @cplieger/ui@~1.3.0-dev.106    # NPM
 ```
+
+`@cplieger/ui` is a required peer at 1.3.0-dev.106 or later in 1.3. The renderer imports its `@cplieger/ui/link` export, so a bundler or import map must resolve that specifier.
 
 ## Usage
 

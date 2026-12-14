@@ -204,7 +204,7 @@ The server resolves each session's `title` from four sources, in this order:
 3. A title the client asked the server to remember with `PUT /api/sessions/{id}/title`.
 4. The foreground process or the working directory.
 
-Every source is cleaned the same way before it becomes a label. The engine drops control characters (C0, DEL and C1), the bidirectional-text controls (U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069), and the line and paragraph separators U+2028 and U+2029, so no title can break a line or reorder the text around it. It then keeps at most 128 characters of a pinned name, 512 of a client title and 64 of a process, directory or command name. A pinned title that keeps no visible text is refused with `session_title_empty`.
+Every source is cleaned the same way before it becomes a label. The engine drops control characters (C0, DEL and C1), the bidirectional-text controls (U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069), and the line and paragraph separators U+2028 and U+2029, so no title can break a line or reorder the text around it. It then keeps at most 128 characters of a pinned name, 512 of a client title and 64 of a process, directory or command name. `PUT /api/sessions/{id}/pinned-title` refuses a title that keeps no visible text with `session_title_empty`. A title set any other way, a restored one included, is stored as cleaned, and one that keeps no characters at all pins nothing.
 
 Every attached client shows the same label without computing it again. `pinnedTitle` travels beside it, so a client can tell a chosen name from an inferred one.
 

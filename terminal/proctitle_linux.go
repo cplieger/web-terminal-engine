@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -77,13 +78,23 @@ func foregroundPGID(ptmx *os.File) (int, error) {
 // sanitized (CWE-117) and must be valid UTF-8.
 func processName(pid int) string {
 	if argv0 := readArgv0(procPath(pid, "cmdline")); argv0 != "" {
-		return cleanAutoTitle(filepath.Base(argv0))
+		return cleanProcName(filepath.Base(argv0))
 	}
 	// comm is a single line, already a bare name (kernel-truncated to 15 bytes).
 	if comm, err := os.ReadFile(procPath(pid, "comm")); err == nil { // #nosec G304 -- procPath(int, literal)
-		return cleanAutoTitle(string(bytes.TrimSpace(comm)))
+		return cleanProcName(string(bytes.TrimSpace(comm)))
 	}
 	return ""
+}
+
+// cleanProcName is sanitizeTitle at procNameMaxRunes, except that invalid
+// UTF-8 returns "": processName's caller then falls to the cwd rung rather
+// than rendering a mangled name.
+func cleanProcName(s string) string {
+	if !utf8.ValidString(s) {
+		return ""
+	}
+	return sanitizeTitle(s, procNameMaxRunes)
 }
 
 // readArgv0 extracts argv[0] from a NUL-separated procfs cmdline. Returns "" for
@@ -122,7 +133,7 @@ func processCwdBase(pid int) string {
 	}
 	// filepath.Base("/") is "/", which is the right label for a session at the
 	// filesystem root rather than an empty one.
-	return cleanAutoTitle(filepath.Base(cwd))
+	return sanitizeTitle(filepath.Base(cwd), procNameMaxRunes)
 }
 
 // procPath builds a procfs path for a pid. Plain concatenation rather than

@@ -6,10 +6,7 @@ package terminal
 // rung off Linux). A pipeline whose leader exited (`sleep 1 | grep x`) rests
 // at the cwd: finding another member would scan all of procfs every sweep.
 
-import (
-	"path/filepath"
-	"unicode/utf8"
-)
+import "path/filepath"
 
 // autoTitleProbe is one sweep's worth of automatic-title inputs, gathered by
 // probeAutoTitle outside every lock. The manager folds it into the confirmation
@@ -42,24 +39,13 @@ func (h *Handler) commandBase() string {
 	if len(h.command) == 0 {
 		return ""
 	}
-	return cleanAutoTitle(filepath.Base(h.command[0]))
+	return sanitizeTitle(filepath.Base(h.command[0]), procNameMaxRunes)
 }
 
 // procNameMaxRunes bounds an automatic title. A basename longer than this is
 // not a tab label anyone reads, and the bound keeps a hostile argv out of every
 // SSE frame at full length.
 const procNameMaxRunes = 64
-
-// cleanAutoTitle is sanitizeTitle at procNameMaxRunes for a process, directory
-// or command name, except that invalid UTF-8 returns "": the ladder treats
-// empty as "no name available" and falls to the next rung, which is a better
-// outcome than rendering a mangled one.
-func cleanAutoTitle(s string) string {
-	if !utf8.ValidString(s) {
-		return ""
-	}
-	return sanitizeTitle(s, procNameMaxRunes)
-}
 
 // probeAutoTitle gathers this sweep's automatic-title inputs, holding h.mu only
 // to snapshot the pty and root pid, so a slow procfs stalls only the sweep.

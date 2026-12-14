@@ -472,6 +472,7 @@ func TestCommandBase(t *testing.T) {
 		"bare name":      {[]string{"cat"}, "cat"},
 		"trailing slash": {[]string{"/bin/"}, "bin"},
 		"empty command":  {nil, ""},
+		"invalid utf8":   {[]string{"/usr/bin/r\xe9sum\xe9"}, "r\ufffdsum\ufffd"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

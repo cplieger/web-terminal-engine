@@ -1426,9 +1426,9 @@ func (m *SessionManager) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 // handleSetTitle sets a session's client-derived automatic title from a JSON body
 // {"title": "..."}. The body is capped at 4 KiB; a body that cannot be decoded
-// is 400, an unknown session id is 404, success is 204. The title is sanitized
-// (bounded to maxClientTitleRunes, control/DEL stripped) before storage since it
-// is shown as a tab label.
+// is 400, an unknown session id is 404, success is 204. The title goes through
+// sanitizeTitle at maxClientTitleRunes before storage, since it is shown as a
+// tab label.
 func (m *SessionManager) handleSetTitle(w http.ResponseWriter, r *http.Request) {
 	title, ok := m.decodeTitleBody(w, r)
 	if !ok {

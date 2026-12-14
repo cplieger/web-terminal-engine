@@ -132,6 +132,28 @@ func TestProcessCwdBaseDropsUnsafeRunes(t *testing.T) {
 	}
 }
 
+// TestProcessCwdBaseInvalidUTF8: the cwd is the last rung on Linux, so a
+// directory name that is not UTF-8 still labels the tab, each bad byte shown
+// as U+FFFD, rather than leaving the label blank or stale.
+func TestProcessCwdBaseInvalidUTF8(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "r\xe9sum\xe9")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	if got, want := processCwdBase(cmd.Process.Pid), "r\ufffdsum\ufffd"; got != want {
+		t.Errorf("processCwdBase = %q, want %q", got, want)
+	}
+}
+
 // TestProbeForegroundShellAtRest is the resting case, which is what a generic
 // terminal shows most of the time: nothing is running, so the probe reports no
 // process name and offers the working directory as the label.
@@ -408,12 +430,11 @@ func TestAutoTitleLadderThroughManager(t *testing.T) {
 	awaitTitle(t, filepath.Base(wd))
 }
 
-// TestCleanAutoTitle pins the sanitizer on the automatic-title rungs fed by
-// untrusted input: argv[0] is chosen by whoever started the process and a
-// directory name by whoever created it, so a hostile name must not reach a tab
-// label, an SSE frame, or a log line intact (CWE-117). Invalid UTF-8 returns EMPTY rather than a mangled
-// name, so the ladder falls to the next rung instead of rendering garbage.
-func TestCleanAutoTitle(t *testing.T) {
+// TestCleanProcName pins the sanitizer on the process-name rung: argv[0] is
+// chosen by whoever started the process, so a hostile name must not reach a
+// tab label, an SSE frame, or a log line intact (CWE-117). Invalid UTF-8
+// returns EMPTY rather than a mangled name, so the ladder falls to the cwd.
+func TestCleanProcName(t *testing.T) {
 	long := strings.Repeat("n", procNameMaxRunes+40)
 	cases := map[string]struct {
 		in   string
@@ -434,8 +455,8 @@ func TestCleanAutoTitle(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := cleanAutoTitle(tc.in); got != tc.want {
-				t.Errorf("cleanAutoTitle(%q) = %q, want %q", tc.in, got, tc.want)
+			if got := cleanProcName(tc.in); got != tc.want {
+				t.Errorf("cleanProcName(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}

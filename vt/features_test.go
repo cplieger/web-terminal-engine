@@ -520,10 +520,9 @@ func TestWindowTitleDropsUnsafeRunes(t *testing.T) {
 }
 
 // TestTitleReportStripsControlRunes verifies XTWINOPS 20/21 title/icon reports
-// carry no unsafe rune on the query-hex-off (default, non-hex) path. The report
-// is injected into the PTY as input, so a title carrying embedded CR/LF
-// (smuggled in via set-hex mode, which admits arbitrary bytes) must not echo
-// those bytes back, for both the icon (WINOP 20) and window (WINOP 21) reports.
+// carry no unsafe rune on the query-hex-off (default, non-hex) path, for both
+// the icon (WINOP 20) and window (WINOP 21) reports, whatever bytes a set-hex
+// title carried. The report is injected into the PTY as input.
 func TestTitleReportStripsControlRunes(t *testing.T) {
 	cases := []struct {
 		name, setSeq, report, want string
@@ -600,5 +599,17 @@ func TestTitleReportStripsControlRunes(t *testing.T) {
 				t.Errorf("%s report = %q, want %q (control runes stripped)", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTitleReportStripsAssignedTitle: Screen.Title is exported and writable,
+// so a host can store a title no OSC payload could carry; the report, which is
+// PTY input, still holds no CR, LF or bidi control.
+func TestTitleReportStripsAssignedTitle(t *testing.T) {
+	s := New(2, 10)
+	s.Title = "a\r\nb\u202ec"
+	s.Write([]byte("\x1b[21t"))
+	if got, want := string(s.response), "\x1b]labc\x1b\\"; got != want {
+		t.Errorf("WINOP 21 report = %q, want %q", got, want)
 	}
 }

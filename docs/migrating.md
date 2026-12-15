@@ -1,0 +1,132 @@
+# Migrating
+
+To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/migrating.md`; the lines it adds are the sections to apply.
+
+Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
+
+## `@cplieger/ui` is a required peer, and terminal links pass its link gate
+
+The npm package now has a required peer, `@cplieger/ui` at `~1.3.0-dev.106`, and the renderer imports `gate` from `@cplieger/ui/link`. A link, whether a program set it with OSC 8 or the server found a bare URL, becomes a live anchor only when that gate admits it: an `http:` or `https:` URL with no user info, no control or bidirectional-text character, no backslash, that parses. Any other link renders as plain text. A scheme-relative link (`//host/x`) opens over `https:`, and the anchor's `href` is the normalized URL, so `http://example.com` becomes `http://example.com/`.
+
+1. In `package.json`, raise the engine and add the peer in the same change:
+
+   ```json
+   "@cplieger/web-terminal-engine": "^6.6.0-dev.69",
+   "@cplieger/ui": "~1.3.0-dev.106"
+   ```
+
+2. A page that loads its modules through an import map adds an entry for the link module, pointing at wherever the page serves the compiled `./link` export of `@cplieger/ui`:
+
+   ```json
+   "@cplieger/ui/link": "/vendor/cplieger-ui/content/link/link.js"
+   ```
+
+   A bundler resolves the specifier from the dependency, and a JSR install needs no edit, because the package's `jsr.json` maps it.
+
+3. A test that asserts a link's `href`, OSC 8 or automatic, expects the normalized URL, and expects plain text for a link the gate refuses.
+
+## Session routes always send `Cache-Control: no-store`
+
+The session REST routes now replace a `Cache-Control` header that an outer middleware set with `no-store`. Before, an outer value stayed on every response but the JSON bodies, so a host could state a stricter policy or cache one of these routes ([Security for embedders](security-model.md)). The status stream is unchanged.
+
+1. A host that set `Cache-Control` on these routes from an outer middleware sets it on a refusal its `WithCreateGate` middleware writes instead, which runs after the engine sets the header. No other response on these routes can carry another value.
+
+## Scrollback re-wraps on a width change
+
+When the width changes, the server now re-wraps the retained history and sends a `supersede` frame that replaces the rows a client holds ([When the width changes](scrollback.md#when-the-width-changes)). `ServerMessage` gains `SupersedeMessage` (`type: "supersede"`), the `Renderer` interface gains a required `handleSupersede(msg)`, and `createConnection` applies the frame to its renderer itself before it passes the frame to `onMessage`. In the Go module, `vt.(*Screen).DrainScrollback` returns `[]vt.HistoryRow`, `Screen.Drained` is a `[]vt.HistoryRow`, and `DrainedWrapped` is gone, replaced by each row's `Wrapped` field.
+
+1. An object passed as `renderer` to `createConnection` that `createRenderer` did not make, such as a test fake, adds the method:
+
+   ```ts
+   handleSupersede(msg: SupersedeMessage): void {}
+   ```
+
+2. An `onMessage` switch that is exhaustive over `ServerMessage["type"]` adds a case that does nothing, because the connection has already applied the frame:
+
+   ```ts
+   case "supersede":
+     break;
+   ```
+
+3. Go code that reads `vt` directly takes rows instead of runs: after `rows := screen.DrainScrollback()`, read `row.Runs` where it read the old `[]vt.WireRun`, and `row.Wrapped` where it read `screen.DrainedWrapped()[i]`. Code that reads `screen.Drained` changes the same way.
+
+## Session-route bodies are decoded strictly
+
+A REST body on the session routes that holds invalid UTF-8, an unpaired surrogate escape, a repeated or unknown member, or anything after the JSON object is refused with `400 session_body_invalid`. A `null` body counts as an empty body and is refused too. `PUT /api/sessions/{id}/title` with `null`, which used to clear the client-set title, is now refused, and `PUT /api/sessions/{id}/pinned-title` with `null`, which was refused as an empty title, is now refused with `session_body_invalid`.
+
+1. A client sends one JSON object per request, with only the members the route documents ([The REST routes](sessions.md#the-rest-routes)), and nothing after it.
+2. A client that clears the client-set title by sending a `null` body sends an empty title instead:
+
+   ```json
+   {"title": ""}
+   ```
+
+## Session-route refusals use a JSON error envelope
+
+Every refusal on the session REST routes, their router's 404 and 405, the status stream and the WebSocket route's cross-origin refusal used to be plain text. Each is now a JSON body:
+
+```json
+{"code": "session_unknown", "message": "…", "remediation": "…", "request_id": "…"}
+```
+
+The npm package exports the code list as `@cplieger/web-terminal-engine/error-codes.json`: `refusals` holds each code with its HTTP status, and `endReasons` the session end reasons. The Go module adds `terminal.CodeSpecs()`, `terminal.ErrorResponder`, `terminal.WithErrors` and `terminal.ErrorCodeRestoring` ([Refusals](sessions.md#refusals)).
+
+1. A client that shows or matches the refusal text parses the JSON body and keys on `code`, using the `refusals` list in `error-codes.json`, with a fallback for a code it does not know.
+
+## A session that fails to start is listed as `ended`
+
+`POST /api/sessions` now starts the process at the first client's size, or at 80x24 after 5 seconds. A session whose process fails to start, or whose input queued before the start passes 64 KiB, stays listed with status `ended` and an `endReason` code: `start_failed` or `input_overflow`. The Go module adds `terminal.StatusEnded`, `terminal.EndReasonStartFailed` and `terminal.EndReasonInputOverflow`; the npm package adds `"ended"` to `KnownStatus`, an optional `SessionInfo.endReason`, and `KnownEndReason`. The session's sockets close with code 4001 and the end-reason code as the close reason, and `ConnectionCallbacks.onProcessExit` now receives that close as `{ code, reason }`. The close codes are exported as `PROCESS_EXITED_CLOSE_CODE` (4001) and `SESSION_UNKNOWN_CLOSE_CODE` (4004).
+
+1. Handle the `ended` status wherever statuses are mapped: a `Record<KnownStatus, …>` gains an `ended` entry, and a Go switch over the `terminal.Status*` values gains `case terminal.StatusEnded:`.
+2. Word each `endReason` for the user, `start_failed` and `input_overflow`, with a fallback for any other string. The code itself is not text to show.
+3. To show why a socket ended, take the close argument:
+
+   ```ts
+   onProcessExit: (close) => {
+     if (close.code === PROCESS_EXITED_CLOSE_CODE && close.reason !== "") showEnded(close.reason);
+   },
+   ```
+
+## OSC 52 copies reach 1 MiB, and a refused copy sends a frame
+
+The wire protocol moved from revision 4 to revision 5 (`terminal.WireProtocolVersion`, `WIRE_PROTOCOL_VERSION`, and `protocolVersion` in `wire-compatibility.json`); both halves still accept revision 3. A copy over 65,535 bytes travels in a new frame that only a revision 5 client decodes, and a copy over 1 MiB of base64 (`vt.MaxOSC52Len`) sends a `ClipboardRefusedMessage` (`type: "clipboardRefused"`), which carries no text ([Wire protocol](wire-protocol.md#clipboard-6-and-clipboardlong-9)).
+
+1. Raise the Go module and the npm package in the same change, because long copies and the refusal need both halves.
+2. `onMessage` handles `"clipboardRefused"` and tells the user the copy was too large, in the page's own words; an exhaustive switch needs the case either way.
+3. A test or release check that pins the revision number expects `5`.
+
+## Touch input under mouse tracking
+
+Under mouse tracking, a one-finger swipe now sends wheel reports, a fast lift coasts, and a two-finger drag scrolls the history ([Touch](rendering.md#touch)). The server now admits 500 best-effort input payloads a second per socket, up from 125. `createTerminalEngine` wires the new members itself.
+
+1. Give the terminal element a `touch-action` that disallows double-tap zoom, or every tap's mouse events wait about 300 ms:
+
+   ```css
+   touch-action: pan-x pan-y;
+   ```
+
+2. End a touch gesture when focus moves to another control:
+
+   ```ts
+   document.addEventListener("focusin", () => engine.mouse.interruptGesture?.(), true);
+   ```
+
+3. Only a page that composes the parts itself instead of calling `createTerminalEngine`: pass the new members to `createMouseController`, give it a `modes` that has `subscribe` (as `createModeState()` does), and pass the scroll controller to `createConnection` as `scroll`:
+
+   ```ts
+   sendReportBatch: (data) => connection.sendEphemeralOnly(data),
+   layoutRevision: () => renderer.layoutRevision(),
+   scrollHistory: (deltaPx) => scroll.scrollBy(deltaPx),
+   ```
+
+4. Raise the Go module with the npm package: against an older server's limit of 125 payloads a second, a fast swipe can lose steps.
+
+## Go session structs gained fields
+
+`terminal.SessionInfo`, `SessionSet`, `SessionSetEntry`, `CreateSpec` and `RestoreResult` gained fields, so an unkeyed composite literal of any of them no longer compiles.
+
+1. Write each such literal with keys:
+
+   ```go
+   spec := terminal.CreateSpec{Build: build, Alias: "main"}
+   ```

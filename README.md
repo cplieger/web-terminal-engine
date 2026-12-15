@@ -141,6 +141,7 @@ The engine reads these sequences and does nothing with them:
 - [Wire protocol and compatibility](docs/wire-protocol.md) covers frames, revisions and the manifest.
 - [Unsupported VT features](docs/non-goals.md) lists what the engine leaves out and why.
 - [Environment variable names](docs/environment-variables.md) lists the setting names servers share.
+- [Migrating](docs/migrating.md) lists, newest first, each edit a consumer makes when it raises the engine.
 
 ## Credits
 

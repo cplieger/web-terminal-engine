@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
@@ -583,8 +584,8 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 		{"negative maxLines", 100, -1},
 		{"maxLines above the page size", 100, historyPageSize + 1},
 		{"negative fromAbs", -1, 10},
-		{"fromAbs at the safe-integer ceiling overflows the window", maxSafeInteger, 10},
-		{"fromAbs just above the subtraction bound", maxSafeInteger - 9, 10},
+		{"fromAbs at the safe-integer ceiling overflows the window", jsonx.MaxSafeInteger, 10},
+		{"fromAbs just above the subtraction bound", jsonx.MaxSafeInteger - 9, 10},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -616,11 +617,11 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 		state := &clientState{}
 		state.session.Store(&sessionState{})
 
-		// fromAbs + maxLines == maxSafeInteger exactly: the largest legal
+		// fromAbs + maxLines == jsonx.MaxSafeInteger exactly: the largest legal
 		// request. It serves nothing (far above committed) but must be
 		// ANSWERED, which is what distinguishes the boundary from an overflow.
 		h.historyControl(server, state, &controlMsg{
-			Type: ctlTypeHistory, FromAbs: maxSafeInteger - 10, MaxLines: 10,
+			Type: ctlTypeHistory, FromAbs: jsonx.MaxSafeInteger - 10, MaxLines: 10,
 		})
 		if frames := readServerFrames(t, client, 200*time.Millisecond); len(frames) != 1 {
 			t.Errorf("got %d frames at the exact boundary; want 1 (empty reply)", len(frames))

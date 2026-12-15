@@ -2,6 +2,11 @@
 // this file adds the end-to-end harness's deltas.
 import baseConfig from "./eslint.config.base.mjs";
 
+// By the maintainer's ruling, web-terminal is exempt from the fleet's web UI
+// rules until the web-terminal refactor, so the @cplieger/ui/eslint blocks
+// the synced base adds are dropped here.
+const base = baseConfig.filter((c) => c.name !== "cplieger/ui-recommended");
+
 // The harness sits outside every tsconfig. Set on the base's own entry: a later
 // entry naming projectService left every tsconfig file "not found by the project
 // service" (typescript-eslint 8).
@@ -24,7 +29,7 @@ const withHarness = (config) => {
 };
 
 export default [
-  ...baseConfig.map(withHarness),
+  ...base.map(withHarness),
   { ignores: ["e2e/render-bench.mjs"] },
   {
     files: ["e2e/**/*.ts"],

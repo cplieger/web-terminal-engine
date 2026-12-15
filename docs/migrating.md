@@ -6,7 +6,7 @@ Each section below names one change a consumer has to act on, newest first, and 
 
 ## `@cplieger/ui` is a required peer, and terminal links pass its link gate
 
-The npm package now has a required peer, `@cplieger/ui` at `~1.3.0-dev.106`, and the renderer imports `gate` from `@cplieger/ui/link`. An OSC 8 link becomes a live anchor only when that gate admits it: an `http:` or `https:` URL with no user info, no control or bidirectional-text character, no backslash, that parses. Any other link renders as plain text. A scheme-relative link (`//host/x`) opens over `https:`, and the anchor's `href` is the normalized URL, so `http://example.com` becomes `http://example.com/`.
+The npm package now has a required peer, `@cplieger/ui` at `~1.3.0-dev.106`, and the renderer imports `gate` from `@cplieger/ui/link`. A link, whether a program set it with OSC 8 or the server found a bare URL, becomes a live anchor only when that gate admits it: an `http:` or `https:` URL with no user info, no control or bidirectional-text character, no backslash, that parses. Any other link renders as plain text. A scheme-relative link (`//host/x`) opens over `https:`, and the anchor's `href` is the normalized URL, so `http://example.com` becomes `http://example.com/`.
 
 1. In `package.json`, raise the engine and add the peer in the same change:
 
@@ -23,7 +23,13 @@ The npm package now has a required peer, `@cplieger/ui` at `~1.3.0-dev.106`, and
 
    A bundler resolves the specifier from the dependency, and a JSR install needs no edit, because the package's `jsr.json` maps it.
 
-3. A test that asserts an OSC 8 anchor's `href` expects the normalized URL, and expects plain text for a link the gate refuses.
+3. A test that asserts a link's `href`, OSC 8 or automatic, expects the normalized URL, and expects plain text for a link the gate refuses.
+
+## Session routes always send `Cache-Control: no-store`
+
+The session REST routes now replace a `Cache-Control` header that an outer middleware set with `no-store`. Before, an outer value stayed on every response but the JSON bodies, so a host could state a stricter policy or cache one of these routes ([Security for embedders](security-model.md)). The status stream is unchanged.
+
+1. A host that set `Cache-Control` on these routes from an outer middleware sets it on a refusal its `WithCreateGate` middleware writes instead, which runs after the engine sets the header. No other response on these routes can carry another value.
 
 ## Scrollback re-wraps on a width change
 
@@ -46,10 +52,14 @@ When the width changes, the server now re-wraps the retained history and sends a
 
 ## Session-route bodies are decoded strictly
 
-A REST body on the session routes that holds invalid UTF-8, an unpaired surrogate escape, a repeated or unknown member, or anything after the JSON object is refused with `400 session_body_invalid`. A `null` body counts as an empty body, so `PUT /api/sessions/{id}/pinned-title` with `null` is now refused with `session_body_invalid`, where it used to be refused as an empty title.
+A REST body on the session routes that holds invalid UTF-8, an unpaired surrogate escape, a repeated or unknown member, or anything after the JSON object is refused with `400 session_body_invalid`. A `null` body counts as an empty body and is refused too. `PUT /api/sessions/{id}/title` with `null`, which used to clear the client-set title, is now refused, and `PUT /api/sessions/{id}/pinned-title` with `null`, which was refused as an empty title, is now refused with `session_body_invalid`.
 
 1. A client sends one JSON object per request, with only the members the route documents ([The REST routes](sessions.md#the-rest-routes)), and nothing after it.
-2. A client that clears a pinned title by sending a `null` body sends `DELETE /api/sessions/{id}/pinned-title` instead.
+2. A client that clears the client-set title by sending a `null` body sends an empty title instead:
+
+   ```json
+   {"title": ""}
+   ```
 
 ## Session-route refusals use a JSON error envelope
 
@@ -62,23 +72,10 @@ Every refusal on the session REST routes, their router's 404 and 405, the status
 The npm package exports the code list as `@cplieger/web-terminal-engine/error-codes.json`: `refusals` holds each code with its HTTP status, and `endReasons` the session end reasons. The Go module adds `terminal.CodeSpecs()`, `terminal.ErrorResponder`, `terminal.WithErrors` and `terminal.ErrorCodeRestoring` ([Refusals](sessions.md#refusals)).
 
 1. A client that shows or matches the refusal text parses the JSON body and keys on `code`, using the `refusals` list in `error-codes.json`, with a fallback for a code it does not know.
-2. A Go server with its own `httpwire` error catalog may add the engine's codes to it and route the manager's refusals through it, so every refusal comes from one catalog:
-
-   ```go
-   catalog, err := httpwire.NewCatalog(httpwire.PlainSpecs(terminal.CodeSpecs()), app)
-   if err != nil {
-       return err
-   }
-   manager := terminal.NewSessionManager(factory, terminal.WithErrors(terminal.ErrorResponder(catalog.Responder())))
-   ```
-
-   Here `app` is the server's own specs and `factory` the handler factory it already passes.
-
-   Without `WithErrors`, the manager writes the envelope itself, so this edit is optional.
 
 ## A session that fails to start is listed as `ended`
 
-`POST /api/sessions` now starts the process at the first client's size, or at 80x24 after 5 seconds. A session whose process fails to start, or that overflows its input, stays listed with status `ended` and an `endReason` code: `start_failed` or `input_overflow`. The Go module adds `terminal.StatusEnded`, `terminal.EndReasonStartFailed` and `terminal.EndReasonInputOverflow`; the npm package adds `"ended"` to `KnownStatus`, an optional `SessionInfo.endReason`, and `KnownEndReason`. The session's sockets close with code 4001 and the end-reason code as the close reason, and `ConnectionCallbacks.onProcessExit` now receives that close as `{ code, reason }`. The close codes are exported as `PROCESS_EXITED_CLOSE_CODE` (4001) and `SESSION_UNKNOWN_CLOSE_CODE` (4004).
+`POST /api/sessions` now starts the process at the first client's size, or at 80x24 after 5 seconds. A session whose process fails to start, or whose input queued before the start passes 64 KiB, stays listed with status `ended` and an `endReason` code: `start_failed` or `input_overflow`. The Go module adds `terminal.StatusEnded`, `terminal.EndReasonStartFailed` and `terminal.EndReasonInputOverflow`; the npm package adds `"ended"` to `KnownStatus`, an optional `SessionInfo.endReason`, and `KnownEndReason`. The session's sockets close with code 4001 and the end-reason code as the close reason, and `ConnectionCallbacks.onProcessExit` now receives that close as `{ code, reason }`. The close codes are exported as `PROCESS_EXITED_CLOSE_CODE` (4001) and `SESSION_UNKNOWN_CLOSE_CODE` (4004).
 
 1. Handle the `ended` status wherever statuses are mapped: a `Record<KnownStatus, …>` gains an `ended` entry, and a Go switch over the `terminal.Status*` values gains `case terminal.StatusEnded:`.
 2. Word each `endReason` for the user, `start_failed` and `input_overflow`, with a fallback for any other string. The code itself is not text to show.

@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 	"github.com/creack/pty"
@@ -2349,12 +2350,6 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	return d
 }
 
-// maxSafeInteger is JavaScript's exact-integer ceiling (2^53 − 1). Absolute
-// line indices cross the wire as JSON numbers, so a value above this cannot be
-// represented exactly on the client and is rejected rather than silently
-// rounded.
-const maxSafeInteger int64 = 1<<53 - 1
-
 // shrinkToBudget returns how many leading lines, plus the scroll header, fit
 // pageByteBudget, always at least one (capRowRuns guarantees a row fits). It
 // keeps a PREFIX by necessity: shrinking from the low end would move the
@@ -2395,14 +2390,17 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 		return
 	}
 	// Validation order is normative: maxLines FIRST, then fromAbs against the
-	// SUBTRACTION form of the safe-integer bound. The addition form
-	// (fromAbs+maxLines <= maxSafeInteger) is itself the overflow it exists to
-	// reject, so `end` below is exact in both languages.
+	// SUBTRACTION form of the safe-integer bound. Absolute line indices cross
+	// the wire as JSON numbers, so a value above jsonx.MaxSafeInteger cannot be
+	// represented exactly in the browser and is rejected rather than silently
+	// rounded. The addition form (fromAbs+maxLines <= jsonx.MaxSafeInteger) is
+	// itself the overflow it exists to reject, so `end` below is exact in both
+	// languages.
 	if c.MaxLines < 1 || c.MaxLines > historyPageSize {
 		h.cfg.logger.Debug("terminal: history maxLines out of range", "max_lines", c.MaxLines)
 		return
 	}
-	if c.FromAbs < 0 || c.FromAbs > maxSafeInteger-c.MaxLines {
+	if c.FromAbs < 0 || c.FromAbs > jsonx.MaxSafeInteger-c.MaxLines {
 		h.cfg.logger.Debug("terminal: history fromAbs out of range", "from_abs", c.FromAbs)
 		return
 	}

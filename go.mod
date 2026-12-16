@@ -14,7 +14,7 @@ require (
 
 require (
 	github.com/cplieger/go/filesafe v1.3.0-dev.7 // indirect
-	github.com/cplieger/go/health/v2 v2.1.0-dev.10 // indirect
+	github.com/cplieger/go/health/v2 v2.1.0-dev.11 // indirect
 	github.com/cplieger/go/slogx v1.2.0-dev.6 // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.13 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.2 // indirect

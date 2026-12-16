@@ -17,6 +17,7 @@ import tseslint from "typescript-eslint";
 // Every block added is named UI_PRESET: an exempt repo drops them with
 // `base.filter((c) => c.name !== "cplieger/ui-recommended")`, and an app that
 // needs a narrower scope maps them to its own `files` and `ignores`.
+const UI_PACKAGE = "@cplieger/ui";
 const UI_PRESET = "cplieger/ui-recommended";
 
 function listsUi() {
@@ -30,7 +31,7 @@ function listsUi() {
     throw err;
   }
   return ["dependencies", "devDependencies", "peerDependencies"].some(
-    (key) => manifest[key]?.["@cplieger/ui"] !== undefined,
+    (key) => manifest[key]?.[UI_PACKAGE] !== undefined,
   );
 }
 
@@ -40,7 +41,9 @@ async function uiPreset() {
   }
   let plugin;
   try {
-    plugin = (await import("@cplieger/ui/eslint")).default;
+    // Built at run time: knip reads a literal specifier as a dependency even
+    // where listsUi() skips this import, and fails a project without ui.
+    plugin = (await import(`${UI_PACKAGE}/eslint`)).default;
   } catch (err) {
     throw new Error(
       `package.json lists @cplieger/ui, but @cplieger/ui/eslint did not load (${err.message}); run npm ci, or move ui to a version that ships it`,

@@ -14,6 +14,9 @@ import { createMouseController } from "./mouse.js";
 import { COMPAT_MOUSE_MS, COMPAT_MOUSE_PX } from "./touch-gesture.js";
 
 const CELL_H = 16;
+// These generated DOM replays take about 2 s a property on a loaded host; SLOW
+// leaves room for runner contention and for shrinking a counterexample.
+const SLOW = { timeout: 30_000 } as const;
 
 type Mode = "off" | "cells" | "pixels";
 
@@ -1036,7 +1039,7 @@ function replay(
 
 let replayClock = 1000;
 
-describe("the mouse controller over generated touch input", () => {
+describe("the mouse controller over generated touch input", SLOW, () => {
   it("sends wheel reports only under tracking, none while a finger from before a reset is down, and none to a terminal no touch reached", () => {
     fc.assert(
       fc.property(sequences, ({ history, caps, bystander, commands }) => {
@@ -1153,7 +1156,7 @@ const crossTaps = fc.record({
   lands: fc.array(fc.constantFrom<0 | 1 | 2>(0, 1, 2), { minLength: 15, maxLength: 15 }),
 });
 
-describe("tap events across two terminals of one page", () => {
+describe("tap events across two terminals of one page", SLOW, () => {
   it("reach their own tap's terminal, or none when they cannot be told apart or land elsewhere", () => {
     fc.assert(
       fc.property(crossTaps, ({ caps, taps, order, lands }) => {

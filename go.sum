@@ -1,5 +1,5 @@
-github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
-github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
+github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
+github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/cplieger/go/errcode v1.0.0-dev.8 h1:chbbBNjlxfmWL07r5aVcKo8qQ5X/3d/TT/AqlT/iD7Y=
 github.com/cplieger/go/errcode v1.0.0-dev.8/go.mod h1:RezPOptxHU/rAkhOyG/Jh58C0NTfK82oJQMzaRlJny8=
 github.com/cplieger/go/filesafe v1.3.0-dev.8 h1:h0c24+gdW+jAwX3iFQYy4GMG1bJG+YS+V0zjNo/wPdU=

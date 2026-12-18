@@ -3,7 +3,7 @@ module github.com/cplieger/web-terminal-engine/v6
 go 1.27.5
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/cplieger/go/errcode v1.0.0-dev.8
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.55
 	github.com/cplieger/go/jsonx v1.2.0-dev.10

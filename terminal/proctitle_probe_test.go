@@ -496,7 +496,7 @@ func TestReadArgv0(t *testing.T) {
 
 // TestProbeAutoTitle_silentWhenTheProbeSucceeds pins the once-per-session notice
 // against its ordinary case. The line exists so an operator on a procfs-less or
-// hidepid-restricted host can tell "this platform cannot" from "this build is
+// hidepid-restricted host can tell "this host cannot" from "this build is
 // broken" — both of which look like a tab named after the command. Emitting it on
 // a host where the probe works destroys exactly that signal.
 func TestProbeAutoTitle_silentWhenTheProbeSucceeds(t *testing.T) {

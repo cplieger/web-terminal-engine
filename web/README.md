@@ -214,7 +214,7 @@ It is generated from `WIRE_COMPATIBILITY` (there is no second copy of the number
 
 ## Browser-only
 
-This package depends on `document`, `HTMLElement`, `MessageChannel`, and other DOM APIs, so it only runs in browser-like environments. The companion Go server runs anywhere Go does.
+This package depends on `document`, `HTMLElement`, `MessageChannel`, and other DOM APIs, so it only runs in browser-like environments. The companion Go server builds and runs on Linux only.
 
 ## License
 

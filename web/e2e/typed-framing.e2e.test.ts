@@ -4,7 +4,8 @@
 // sent as binary input AFTER the upgrade: a working latch delivers all 16 bytes to
 // the PTY (the ledger, read off the inputAck on the echo frames, advances by 16
 // and cat echoes the JSON); the sentinel path would answer a pong and advance
-// nothing. Needs `npx playwright install chromium` and a Go toolchain.
+// nothing. Needs `npx playwright install chromium` and a Go toolchain on Linux,
+// the only system the Go test server builds for; elsewhere the test skips.
 import { test, expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as path from "node:path";
@@ -41,6 +42,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 let server: ChildProcess | null = null;
 let baseURL = "";
 let bundle = "";
+
+test.skip(process.platform !== "linux", "the Go test server builds for Linux only");
 
 test.beforeAll(async () => {
   bundle = await bundleEngine();

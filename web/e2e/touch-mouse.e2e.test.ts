@@ -4,8 +4,8 @@
 // read, so the oracle is what the program read and the rows under the finger
 // are replaced mid-gesture. A finger moving up reports wheel down (65), as touch
 // terminals do (Termux TerminalView.doScroll, xterm.js
-// MouseService._handleTouchScrollAsWheel). Needs Go, Chromium and a host the
-// fixture's build tags cover.
+// MouseService._handleTouchScrollAsWheel). Needs Chromium and a Go toolchain on
+// Linux, the only system the Go programs build for; elsewhere the test skips.
 import { test, expect, devices, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
@@ -27,9 +27,7 @@ let serverBinary = "";
 let tmpRoot = "";
 const servers: ChildProcess[] = [];
 
-// Node's names for the GOOS values internal/e2etestprogram builds for.
-const fixtureHosts = ["linux", "android", "darwin", "freebsd", "netbsd", "openbsd", "sunos"];
-test.skip(!fixtureHosts.includes(process.platform), "the fixture program has no build here");
+test.skip(process.platform !== "linux", "the Go test programs build for Linux only");
 
 test.use({ ...devices["Pixel 7"] });
 

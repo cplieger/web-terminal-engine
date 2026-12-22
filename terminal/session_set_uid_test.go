@@ -82,7 +82,7 @@ func TestRestoreSessionSet_recordOfAnotherUser(t *testing.T) {
 		{name: "saved as root, restored as 1000", uid: new(0), procUID: 1000},
 		{name: "saved as 1000, restored as root", uid: new(1000), procUID: 0},
 		{name: "no user saved", procUID: 1000},
-		{name: "restored with an id that reads negative", uid: new(0), procUID: math.MinInt32},
+		{name: "restored with an id that reads negative", uid: new(math.MinInt32), procUID: math.MinInt32},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			withProcessUID(t, tt.procUID)

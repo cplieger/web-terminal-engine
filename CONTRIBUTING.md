@@ -18,7 +18,7 @@ The [shared rules](https://github.com/cplieger/.github/blob/main/CONTRIBUTING.md
 
 - Run `bash scripts/esctest.sh` after a change to `vt/`. It clones the esctest2 VT conformance suite at a pinned commit into the gitignored `.esctest2/` folder and needs `git`, `python3` and network access. CI skips this gate.
 - Run `npm run test:e2e` in `web/` after a change to rendering, scrolling, keyboard encoding or client-to-server framing, and after you regenerate a `render-golden/` fixture. CI does not run this Playwright suite.
-- The suite needs Chromium, installed once with `npx playwright install chromium`, and a Go toolchain on Linux, because the framing test starts `go run ./internal/e2etestserver` from the repository root.
+- The suite needs Chromium, installed once with `npx playwright install chromium`, and a Go toolchain on Linux, because the framing and touch tests build the repository's Go test programs from its root. On another system those two tests skip.
 
 ## Releases
 

@@ -66,7 +66,9 @@ func TestOwnerSize(t *testing.T) {
 	t.Run("a sizeless or fenced socket is no candidate", func(t *testing.T) {
 		r := newClientRegistry(slog.Default())
 		r.Add(new(websocket.Conn))
-		r.clients[new(websocket.Conn)] = &clientState{cols: 80}
+		sized := newClientState(nil)
+		sized.cols = 80
+		r.clients[new(websocket.Conn)] = sized
 		_, fenced := sizedSender(r, "", 60, 20)
 		fenced.fenced.Store(true)
 		if _, _, ok := r.OwnerSize(); ok {

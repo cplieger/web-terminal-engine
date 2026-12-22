@@ -23,7 +23,7 @@ func TestResolveSession_GCsIdleSession(t *testing.T) {
 	r.sessions["idle"] = ledger(time.Now().Add(-61*time.Minute), 7)
 
 	// Resolving an unknown session id triggers the opportunistic GC sweep.
-	r.ResolveSession(&clientState{}, "fresh")
+	r.ResolveSession(newClientState(nil), "fresh")
 
 	r.mu.Lock()
 	_, present := r.sessions["idle"]
@@ -39,7 +39,7 @@ func TestResolveSession_retainsRecentSession(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	r.sessions["recent"] = ledger(time.Now().Add(-1*time.Minute), 3)
 
-	r.ResolveSession(&clientState{}, "fresh")
+	r.ResolveSession(newClientState(nil), "fresh")
 
 	r.mu.Lock()
 	_, present := r.sessions["recent"]
@@ -104,7 +104,7 @@ func TestResolveSession_GCLogsOnlyWhenSessionHadBytes(t *testing.T) {
 	// received > 0 -> the GC must log.
 	r := newClientRegistry(slog.Default())
 	r.sessions["had-bytes"] = ledger(time.Now().Add(-61*time.Minute), 5)
-	r.ResolveSession(&clientState{}, "fresh1")
+	r.ResolveSession(newClientState(nil), "fresh1")
 	if !strings.Contains(buf.String(), logMsg) {
 		t.Errorf("GC of idle session with received>0 did not emit %q", logMsg)
 	}
@@ -113,7 +113,7 @@ func TestResolveSession_GCLogsOnlyWhenSessionHadBytes(t *testing.T) {
 	buf.Reset()
 	r2 := newClientRegistry(slog.Default())
 	r2.sessions["no-bytes"] = ledger(time.Now().Add(-61*time.Minute), 0)
-	r2.ResolveSession(&clientState{}, "fresh2")
+	r2.ResolveSession(newClientState(nil), "fresh2")
 	if strings.Contains(buf.String(), logMsg) {
 		t.Errorf("GC of idle session with received==0 emitted %q; want silent", logMsg)
 	}
@@ -141,7 +141,7 @@ func applyN(t *testing.T, r *clientRegistry, state *clientState, n int) {
 // the PTY whole, advances the ledger by its length, and refreshes lastSeen.
 func TestApplyInput_writesAndCountsForTheOwner(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	st := &clientState{}
+	st := newClientState(nil)
 	r.ResolveSession(st, "sid")
 	sess := st.session.Load()
 	r.mu.Lock()
@@ -176,7 +176,7 @@ func (errWriter) Write([]byte) (int, error) { return 0, errors.New("pty closed")
 // received out of the client's outbox.
 func TestApplyInput_failedWriteIsNotCounted(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	st := &clientState{}
+	st := newClientState(nil)
 	r.ResolveSession(st, "sid")
 
 	applied, err := r.ApplyInput(st, errWriter{}, []byte("hello"))
@@ -193,7 +193,7 @@ func TestApplyInput_failedWriteIsNotCounted(t *testing.T) {
 // and that its input is counted on no ledger.
 func TestApplyInput_beforeResumeWritesWithoutALedger(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	st := &clientState{}
+	st := newClientState(nil)
 
 	var pty bytes.Buffer
 	applied, err := r.ApplyInput(st, &pty, []byte("ls\n"))
@@ -214,7 +214,7 @@ func TestApplyInput_beforeResumeWritesWithoutALedger(t *testing.T) {
 // new owner's ack covers exactly what the first one applied.
 func TestResolveSession_transfersTheLedgerAndFencesThePriorOwner(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	a, b := &clientState{}, &clientState{}
+	a, b := newClientState(nil), newClientState(nil)
 
 	if _, _, displaced := r.ResolveSession(a, "sid#page"); displaced != nil {
 		t.Fatalf("first resume displaced %p, want nil (the ledger had no owner)", displaced)
@@ -257,7 +257,7 @@ func TestResolveSession_transfersTheLedgerAndFencesThePriorOwner(t *testing.T) {
 // another key gave the first one up: a later resume there fences no one.
 func TestResolveSession_doesNotFenceASocketThatMovedLedgers(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	a, b := &clientState{}, &clientState{}
+	a, b := newClientState(nil), newClientState(nil)
 
 	r.ResolveSession(a, "k1")
 	if _, _, displaced := r.ResolveSession(a, "k1"); displaced != nil || a.fenced.Load() {
@@ -278,7 +278,7 @@ func TestResolveSession_doesNotFenceASocketThatMovedLedgers(t *testing.T) {
 // it displaces nobody, fences nobody, and its input stays refused.
 func TestResolveSession_aFencedSocketDoesNotTakeTheLedgerBack(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	a, b := &clientState{}, &clientState{}
+	a, b := newClientState(nil), newClientState(nil)
 	r.ResolveSession(a, "sid#page")
 	applyN(t, r, a, 4)
 	if _, _, displaced := r.ResolveSession(b, "sid#page"); displaced != a {
@@ -306,7 +306,7 @@ func TestResolveSession_aFencedSocketDoesNotTakeTheLedgerBack(t *testing.T) {
 // that takeover, so it must not become the new ledger's owner either.
 func TestResolveSession_aTakeoverDuringAMoveEndsTheMovingSocket(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	a, b := &clientState{}, &clientState{}
+	a, b := newClientState(nil), newClientState(nil)
 	r.ResolveSession(a, "k1")
 
 	var takeoverDisplaced *clientState
@@ -326,7 +326,7 @@ func TestResolveSession_aTakeoverDuringAMoveEndsTheMovingSocket(t *testing.T) {
 	if applied, err := r.ApplyInput(a, io.Discard, []byte("x")); err != nil || applied {
 		t.Errorf("ApplyInput(A) after the takeover = (applied %v, err %v), want (false, nil)", applied, err)
 	}
-	if _, _, displaced := r.ResolveSession(&clientState{}, "k2"); displaced != nil {
+	if _, _, displaced := r.ResolveSession(newClientState(nil), "k2"); displaced != nil {
 		t.Errorf("a fresh resume on k2 displaced %p, want nil (fenced A must not own k2)", displaced)
 	}
 	if b.fenced.Load() {
@@ -344,7 +344,7 @@ func TestRemove_releasesTheLedger(t *testing.T) {
 	r.ResolveSession(a, "sid")
 	r.Remove(ws)
 
-	if _, _, displaced := r.ResolveSession(&clientState{}, "sid"); displaced != nil {
+	if _, _, displaced := r.ResolveSession(newClientState(nil), "sid"); displaced != nil {
 		t.Errorf("resume after the owner departed displaced %p, want nil", displaced)
 	}
 }
@@ -364,7 +364,7 @@ func TestRegistry_ConcurrentResolveApplySnapshot(t *testing.T) {
 	for g := range goroutines {
 		wg.Go(func() {
 			for i := range iters {
-				state := &clientState{}
+				state := newClientState(nil)
 				sessionID := SessionID("session-" + string(rune('A'+g)) + "-" + string(rune('0'+i%10)))
 				_, _, _ = r.ResolveSession(state, sessionID)
 				_, _ = r.ApplyInput(state, io.Discard, payload)
@@ -389,7 +389,7 @@ func TestRegistry_ConcurrentResolveSharedSession(t *testing.T) {
 	for range goroutines {
 		wg.Go(func() {
 			for i := range iters {
-				state := &clientState{}
+				state := newClientState(nil)
 				sid := SessionID("shared-session")
 				if i%3 == 0 {
 					sid = "alt-session"
@@ -426,7 +426,7 @@ func TestResolveSession_evictsOldestWhenOverCap(t *testing.T) {
 
 	// Resolving a new, unknown session id pushes the count to maxResumeSessions+1 and
 	// triggers the cap eviction.
-	r.ResolveSession(&clientState{}, "newcomer")
+	r.ResolveSession(newClientState(nil), "newcomer")
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -478,7 +478,7 @@ func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 	r.sessions["sid"].lastSeen = time.Now().Add(-30 * time.Minute)
 	r.mu.Unlock()
 
-	r.ResolveSession(&clientState{}, "other") // opportunistic GC sweep
+	r.ResolveSession(newClientState(nil), "other") // opportunistic GC sweep
 
 	r.mu.Lock()
 	_, present := r.sessions["sid"]
@@ -491,7 +491,7 @@ func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 	r.mu.Lock()
 	r.sessions["sid"].lastSeen = time.Now().Add(-61 * time.Minute)
 	r.mu.Unlock()
-	r.ResolveSession(&clientState{}, "other2")
+	r.ResolveSession(newClientState(nil), "other2")
 	r.mu.Lock()
 	_, present = r.sessions["sid"]
 	r.mu.Unlock()
@@ -509,7 +509,7 @@ func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 func TestResolveSession_createdFlagAndLastSeenRefresh(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 
-	_, created, _ := r.ResolveSession(&clientState{}, "sid")
+	_, created, _ := r.ResolveSession(newClientState(nil), "sid")
 	if !created {
 		t.Errorf("first ResolveSession(sid): created=false, want true (key miss)")
 	}
@@ -520,7 +520,7 @@ func TestResolveSession_createdFlagAndLastSeenRefresh(t *testing.T) {
 	r.sessions["sid"].lastSeen = time.Now().Add(-59 * time.Minute)
 	r.mu.Unlock()
 
-	_, created, _ = r.ResolveSession(&clientState{}, "sid")
+	_, created, _ = r.ResolveSession(newClientState(nil), "sid")
 	if created {
 		t.Errorf("second ResolveSession(sid): created=true, want false (key hit)")
 	}
@@ -547,7 +547,7 @@ func TestGCSkipsAttachedSessions(t *testing.T) {
 	state.session.Store(attachedSess)
 
 	// Resolving an unknown session id triggers the opportunistic GC sweep.
-	r.ResolveSession(&clientState{}, "fresh")
+	r.ResolveSession(newClientState(nil), "fresh")
 
 	r.mu.Lock()
 	_, attachedPresent := r.sessions["attached"]
@@ -583,7 +583,7 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 		r.sessions[SessionID(fmt.Sprintf("filler-%d", i))] = &sessionState{lastSeen: time.Now()}
 	}
 
-	r.ResolveSession(&clientState{}, "overflow") // cap+1 → eviction
+	r.ResolveSession(newClientState(nil), "overflow") // cap+1 → eviction
 
 	r.mu.Lock()
 	_, attachedPresent := r.sessions["attached-oldest"]
@@ -703,7 +703,7 @@ func TestResolveSession_retainsExactlyTheCap(t *testing.T) {
 		t.Fatalf("setup: %d sessions, want maxResumeSessions-1 = %d", len(r.sessions), maxResumeSessions-1)
 	}
 
-	r.ResolveSession(&clientState{}, "newcomer")
+	r.ResolveSession(newClientState(nil), "newcomer")
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -25,7 +25,7 @@ The memory cost depends on what the session printed. Measured on this ring, a fu
 
 ## Demand-paged scrollback
 
-With paging, a deep server history stays reachable without the browser holding all of it. The server announces the capability when the client resumes, limits how much each reconnect replays, and answers `history` requests for the ranges the client asks for. The client keeps a resident tail of the newest lines, plus a cache of the pages a reader actually visited.
+With paging, a deep server history stays reachable without the browser holding all of it. The server announces the capability when the client resumes, limits how much each reconnect replays, and answers `history` requests for the ranges the client asks for. Each socket may send 4 `history` requests in a row, then one every 1.5 seconds, and the server drops a request past that limit without an answer. The client keeps a resident tail of the newest lines, plus a cache of the pages a reader actually visited.
 
 `createTerminalEngine` wires paging for you. If you compose the parts by hand, wire all of it, because a half-wired setup fails without an error:
 

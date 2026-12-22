@@ -254,11 +254,11 @@ func TestStartAfterShutdown_spawnsNothing(t *testing.T) {
 	starts := map[string]func(h *Handler) error{
 		"StartEager": (*Handler).StartEager,
 		"resize": func(h *Handler) error {
-			h.handleResize(&clientState{}, 80, 24)
+			h.handleResize(newClientState(nil), 80, 24)
 			return nil
 		},
 		"binary input": func(h *Handler) error {
-			h.handleBinaryFrame(nil, &clientState{}, []byte("x"), false, true, nil)
+			h.handleBinaryFrame(nil, newClientState(nil), []byte("x"), false, true, nil)
 			return nil
 		},
 	}

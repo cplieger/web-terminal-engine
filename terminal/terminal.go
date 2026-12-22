@@ -34,6 +34,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/go/ratelimit"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 	"github.com/creack/pty"
@@ -123,7 +124,7 @@ const (
 	// historyBurst/historyRefill are the per-socket history token bucket, a
 	// floor against bursts and socket churn, not an aggregate abuse bound. The
 	// client paces itself at one token per 2 s, so a healthy client stays under.
-	historyBurst  = 4.0
+	historyBurst  = 4
 	historyRefill = 1500 * time.Millisecond
 	// historyWriteTimeout matches the resume batch, not live dispatch: a page
 	// reply holds writeMu, which dispatchFrame's fan-out waits on. The client's
@@ -351,14 +352,17 @@ type sessionState struct {
 }
 
 // clientState tracks per-WS-connection state. session is atomic so the input
-// path can test for an attached ledger without taking clientRegistry.mu.
+// path can test for an attached ledger without taking clientRegistry.mu. Build
+// it with newClientState: its throttles have no usable zero value.
 type clientState struct {
 	// ws is set once by clientRegistry.Add, so a superseding resume can close it.
-	ws        *websocket.Conn
-	session   atomic.Pointer[sessionState]
-	resume    tokenBucket
-	history   tokenBucket
-	ephemeral tokenBucket
+	ws      *websocket.Conn
+	session atomic.Pointer[sessionState]
+	// The throttles take no lock: the socket's serial read loop is their only
+	// caller.
+	resume    *ratelimit.Bucket
+	history   *ratelimit.Bucket
+	ephemeral *ratelimit.Bucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
 	// count so input into a silent app is still acknowledged. Atomic because
@@ -396,6 +400,16 @@ type clientState struct {
 	// supersedeFrames: the socket's latest resume declared it decodes
 	// supersede frames.
 	supersedeFrames atomic.Bool
+}
+
+// newClientState returns the state of a new socket, its throttles full.
+func newClientState(ws *websocket.Conn) *clientState {
+	return &clientState{
+		ws:        ws,
+		resume:    ratelimit.NewBucket(resumeRefillEvery, resumeBurst),
+		history:   ratelimit.NewBucket(historyRefill, historyBurst),
+		ephemeral: ratelimit.NewBucket(ephemeralRefill, ephemeralBurst),
+	}
 }
 
 // resumeBurst / resumeRefillEvery parameterize the per-socket resume
@@ -2300,7 +2314,7 @@ type controlDisposition struct {
 
 // resumeControl is handleControl's resume case: the wire-version gate, the
 // v4 framing latch, the per-socket spam throttle, and the handleResume
-// dispatch. Extracted verbatim (gocognit) — behavior is handleControl's.
+// dispatch.
 func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *controlMsg, d controlDisposition, onResumeServed func()) controlDisposition {
 	d.known = true
 	if c.ProtocolVersion != 0 && c.ProtocolVersion < minSupportedClientWireVersion {
@@ -2324,7 +2338,7 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	if c.SessionID == "" {
 		return d
 	}
-	if !state.resume.take(resumeBurst, resumeRefillEvery) {
+	if !state.resume.Take(time.Now()) {
 		// An over-limit resume is dropped with no resumeAck, indistinguishable
 		// from network loss; the v4 framing latch above stays armed.
 		h.cfg.logger.Warn("terminal: resume throttled",
@@ -2404,7 +2418,7 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 		h.cfg.logger.Debug("terminal: history fromAbs out of range", "from_abs", c.FromAbs)
 		return
 	}
-	if !state.history.take(historyBurst, historyRefill) {
+	if !state.history.Take(time.Now()) {
 		h.cfg.logger.Warn("terminal: history throttled")
 		return
 	}

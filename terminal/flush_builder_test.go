@@ -328,7 +328,7 @@ func TestBuild_announcesOnlyToSocketsBehind(t *testing.T) {
 	screen := vt.New(3, 20)
 	screen.Title = "shell"
 	b := &flushFrameBuilder{}
-	told, fresh := &clientState{}, &clientState{}
+	told, fresh := newClientState(nil), newClientState(nil)
 	toldConn, freshConn := &websocket.Conn{}, &websocket.Conn{}
 	only := map[*websocket.Conn]*clientState{toldConn: told}
 	both := map[*websocket.Conn]*clientState{toldConn: told, freshConn: fresh}
@@ -371,7 +371,7 @@ func TestBuild_announcesOnlyToSocketsBehind(t *testing.T) {
 func TestAnnounceTo_gridLeadsModes(t *testing.T) {
 	screen := vt.New(10, 40)
 	b := &flushFrameBuilder{}
-	st := &clientState{}
+	st := newClientState(nil)
 	st.gridFrames.Store(true)
 	frame := b.Build(screen, true, noClients, map[*websocket.Conn]*clientState{{}: st}, 0)
 	if frame == nil {

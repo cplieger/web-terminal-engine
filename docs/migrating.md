@@ -4,6 +4,14 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## The Go module requires httpserver v3.0.0-dev.59 and jsonx/v2
+
+The Go module now requires `github.com/cplieger/go/httpserver/v3` v3.0.0-dev.59 and `github.com/cplieger/go/jsonx/v2` v2.0.0-dev.2, and no longer requires `github.com/cplieger/go/jsonx`. When you take this release, Go selects that httpserver or a later one for your whole build. A session route's refused body still answers 400 `session_body_invalid` with the same messages.
+
+1. Raise `github.com/cplieger/go/httpserver/v3` to v3.0.0-dev.59 or later in the same change, and make your own code build against it: apply the sections of httpserver's [migrating guide](https://github.com/cplieger/go/blob/dev/httpserver/docs/migrating.md) between your old pin and the new one, oldest first. `ErrTrailingData` and `ErrUnknownField` are gone, and `DecodeJSONInto` reports why it refused a body with `*httpserver.DecodeRefusalError`.
+2. If your code checks an httpserver error against a `jsonx` value, move that check to the refusal's `Reason()`, and move your jsonx imports to `github.com/cplieger/go/jsonx/v2` ([jsonx's migrating guide](https://github.com/cplieger/go/blob/dev/jsonx/docs/migrating.md)).
+3. A dependency of yours that still names `httpserver.ErrTrailingData` or `httpserver.ErrUnknownField` stops your build until it takes httpserver v3.0.0-dev.59 too, so take its release that does first, or in the same change.
+
 ## `@cplieger/ui` is a required peer, and terminal links pass its link gate
 
 The npm package now has a required peer, `@cplieger/ui` at `~1.3.0-dev.106`, and the renderer imports `gate` from `@cplieger/ui/link`. A link, whether a program set it with OSC 8 or the server found a bare URL, becomes a live anchor only when that gate admits it: an `http:` or `https:` URL with no user info, no control or bidirectional-text character, no backslash, that parses. Any other link renders as plain text. A scheme-relative link (`//host/x`) opens over `https:`, and the anchor's `href` is the normalized URL, so `http://example.com` becomes `http://example.com/`.

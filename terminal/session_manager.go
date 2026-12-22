@@ -25,7 +25,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -1526,19 +1525,24 @@ func (m *SessionManager) decodeSessionBody(w http.ResponseWriter, r *http.Reques
 
 // bodyRefusal is the fixed message for a DecodeJSONInto error.
 func bodyRefusal(err error) string {
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return "body too large"
-	case errors.Is(err, io.EOF):
+	}
+	if errors.Is(err, io.EOF) {
 		return "empty body"
-	case errors.Is(err, httpserver.ErrTrailingData):
+	}
+	refusal, ok := errors.AsType[*httpserver.DecodeRefusalError](err)
+	if !ok {
+		return "invalid body"
+	}
+	switch refusal.Reason() {
+	case httpserver.DecodeTrailingData:
 		return "unexpected data after the body"
-	case errors.Is(err, httpserver.ErrUnknownField):
+	case httpserver.DecodeUnknownMember:
 		return "body has an unknown member"
-	case errors.Is(err, jsonx.ErrDuplicateKey):
+	case httpserver.DecodeRepeatedMember:
 		return "body repeats a member"
-	case errors.Is(err, jsonx.ErrInvalidUTF8):
+	case httpserver.DecodeInvalidText:
 		return "body holds invalid UTF-8 or a lone surrogate"
 	default:
 		return "invalid body"

@@ -63,13 +63,15 @@ func TestSessionBodiesRefuseWhatTheyCannotRepresent(t *testing.T) {
 			{"a lone surrogate", rt.text[1], textRefusal},
 			{"a second value", rt.valid + rt.valid, "unexpected data after the body"},
 			{"trailing garbage", rt.valid + " tail", "unexpected data after the body"},
+			{"malformed JSON", "{", "invalid body"},
+			{"nesting deeper than 64 levels", strings.Repeat("[", 65) + strings.Repeat("]", 65), "invalid body"},
 			{"an empty body", "", "empty body"},
 			{"a null body", "null", "empty body"},
 			{"an oversized body", rt.valid + strings.Repeat(" ", rt.limit), "body too large"},
 		} {
 			status, env := put(rt.path, tc.body)
-			if status != http.StatusBadRequest || env["code"] != string(codeSessionBodyInvalid) || env["message"] != tc.want {
-				t.Errorf("%s with %s: %d %v, want 400 %s %q", rt.name, tc.variant, status, env, codeSessionBodyInvalid, tc.want)
+			if status != http.StatusBadRequest || env["code"] != "session_body_invalid" || env["message"] != tc.want {
+				t.Errorf("%s with %s: %d %v, want 400 session_body_invalid %q", rt.name, tc.variant, status, env, tc.want)
 			}
 		}
 	}

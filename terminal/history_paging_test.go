@@ -10,13 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
 // row builds a single-run row of plain text (local helper; the golden test's
 // own `row` lives in wire_golden_test.go and is not shared to keep each file
 // readable on its own).
+
+// maxSafeInteger is the largest integer an I-JSON number carries exactly,
+// 2^53-1 (RFC 7493 section 2.2).
+const maxSafeInteger = 1<<53 - 1
+
 func plainRow(text string) []vt.WireRun {
 	return []vt.WireRun{{T: text, F: -1, B: -1, Uc: -1}}
 }
@@ -584,8 +588,8 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 		{"negative maxLines", 100, -1},
 		{"maxLines above the page size", 100, historyPageSize + 1},
 		{"negative fromAbs", -1, 10},
-		{"fromAbs at the safe-integer ceiling overflows the window", jsonx.MaxSafeInteger, 10},
-		{"fromAbs just above the subtraction bound", jsonx.MaxSafeInteger - 9, 10},
+		{"fromAbs at the safe-integer ceiling overflows the window", maxSafeInteger, 10},
+		{"fromAbs just above the subtraction bound", maxSafeInteger - 9, 10},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,11 +621,11 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 		state := &clientState{}
 		state.session.Store(&sessionState{})
 
-		// fromAbs + maxLines == jsonx.MaxSafeInteger exactly: the largest legal
+		// fromAbs + maxLines == maxSafeInteger exactly: the largest legal
 		// request. It serves nothing (far above committed) but must be
 		// ANSWERED, which is what distinguishes the boundary from an overflow.
 		h.historyControl(server, state, &controlMsg{
-			Type: ctlTypeHistory, FromAbs: jsonx.MaxSafeInteger - 10, MaxLines: 10,
+			Type: ctlTypeHistory, FromAbs: maxSafeInteger - 10, MaxLines: 10,
 		})
 		if frames := readServerFrames(t, client, 200*time.Millisecond); len(frames) != 1 {
 			t.Errorf("got %d frames at the exact boundary; want 1 (empty reply)", len(frames))

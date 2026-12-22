@@ -1,5 +1,3 @@
-//go:build linux
-
 package terminal
 
 // The marker reap domain needs only procfs and pidfd: no capability, writable
@@ -224,7 +222,7 @@ func reapAlive(pid int, marker string) bool {
 // whether the kernel accepted the signal.
 //
 // Signalling goes through a pidfd, never a bare kill(pid), for the reason
-// containment_linux.go's termLive states: a pid read from an enumeration can
+// containment_cgroup.go's termLive states: a pid read from an enumeration can
 // exit and be recycled before the signal lands, and this package refuses to ship
 // that defect in either boundary.
 func reapTerm(pid int) bool { return reapSignal(pid, unix.SIGTERM) }

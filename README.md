@@ -13,7 +13,7 @@ web-terminal-engine is built for Go servers that host terminals people come back
 - A reconnect resends only the lines the browser missed.
 - One server runs many sessions, with a REST API, a status stream and a shared tab order and pane layout.
 - The status stream carries a program's DECPS (Play Sound) notes, so a page can play a tone from a tab that is not on screen.
-- On Linux, a closed session's processes are stopped, even ones that called `setsid()`.
+- A closed session's processes are stopped, even ones that called `setsid()`, within the [limits](docs/sessions.md#session-reaping) the docs list.
 - The DOM renderer holds your place in scrollback, and a helper turns toolbar buttons into keys.
 - You can upgrade the Go and TypeScript halves separately.
 
@@ -27,7 +27,7 @@ npx jsr add @cplieger/web-terminal-engine
 npm i @cplieger/web-terminal-engine @cplieger/ui@~1.3.0-dev.106
 ```
 
-The npm package requires `@cplieger/ui` at 1.3.0-dev.106 or later in 1.3 as a peer. npm 7 and later installs a missing peer itself; name it in your own `package.json` so your page and the engine share one copy.
+The Go module builds and runs on Linux only. The npm package requires `@cplieger/ui` at 1.3.0-dev.106 or later in 1.3 as a peer. npm 7 and later installs a missing peer itself; name it in your own `package.json` so your page and the engine share one copy.
 
 ## Usage
 

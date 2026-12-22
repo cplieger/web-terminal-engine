@@ -16,8 +16,8 @@ import (
 // migrates in. It sets no memory ceiling, which would OOM-kill a live session.
 // reap.go is the default boundary without cgroups.
 
-// errContainmentUnsupported is returned by NewContainment on any platform or host
-// that cannot support the feature. Consumers should log it once and continue
+// errContainmentUnsupported is returned by NewContainment on a host with no
+// writable cgroup v2 root of its own. Consumers should log it once and continue
 // without containment rather than failing to start.
 var errContainmentUnsupported = errors.New("terminal: per-session containment unsupported on this host")
 

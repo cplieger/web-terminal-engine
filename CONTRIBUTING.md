@@ -12,13 +12,13 @@ The [shared rules](https://github.com/cplieger/.github/blob/main/CONTRIBUTING.md
 - Raise both floors in one change with their tests, the frozen fixtures, the pinned decoder and the floor stated in `README.md` and `docs/wire-protocol.md`. The review then shows which peers stop working.
 - `@cplieger/ui` is a required peer of the npm package, at a tilde range on one ui minor (`~1.3.0-dev.106`), because ui removes or renames exports in a minor release. The `peerDependencies` range, the `devDependencies` range and the `imports` entry in `web/jsr.json` carry the same range. That entry is an `npm:` specifier, because ui's dev builds are on npm only, so a `jsr:` range on one resolves nothing on JSR. Raising its floor within the minor is a fix; moving to a new ui minor makes every embedder install that minor, so its release note says so.
 - An importable file outside `src/`, such as `wire-compatibility.json`, goes in `files` and `exports` in `web/package.json` and in `publish.include` in `web/jsr.json`. JSR `exports` lists modules only.
-- Start every test file in `terminal/` with `//go:build unix`, or a narrower constraint such as `linux`. Windows CI compiles every test file that has no constraint, one Unix-only file fails the whole package there, and a PTY cannot be started on Windows.
+- The Go module builds for Linux only. No file carries an operating-system build constraint, and no code checks `GOOS`.
 
 ## Checks
 
 - Run `bash scripts/esctest.sh` after a change to `vt/`. It clones the esctest2 VT conformance suite at a pinned commit into the gitignored `.esctest2/` folder and needs `git`, `python3` and network access. CI skips this gate.
 - Run `npm run test:e2e` in `web/` after a change to rendering, scrolling, keyboard encoding or client-to-server framing, and after you regenerate a `render-golden/` fixture. CI does not run this Playwright suite.
-- The suite needs Chromium, installed once with `npx playwright install chromium`, and a Go toolchain, because the framing test starts `go run ./internal/e2etestserver` from the repository root.
+- The suite needs Chromium, installed once with `npx playwright install chromium`, and a Go toolchain on Linux, because the framing and touch tests build the repository's Go test programs from its root. On another system those two tests skip.
 
 ## Releases
 

@@ -1,5 +1,3 @@
-//go:build unix
-
 package terminal
 
 import (
@@ -349,8 +347,8 @@ const queueCapLines = 32
 
 // writeNumberedLines sends n frames of 2 KiB, each one numbered line and three
 // padding lines, and returns the got= lines numberedLinesCmd prints for them.
-// Each line is 512 bytes because macOS's canonical tty drops a line's bytes
-// past MAX_CANON, 1024.
+// Each line is 512 bytes, well inside a canonical tty's line limit, so the
+// tty passes every byte.
 func writeNumberedLines(t *testing.T, ws *websocket.Conn, n int) []string {
 	t.Helper()
 	const line = 512

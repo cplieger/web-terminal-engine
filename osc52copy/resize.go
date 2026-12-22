@@ -1,5 +1,3 @@
-//go:build unix
-
 package osc52copy
 
 import (

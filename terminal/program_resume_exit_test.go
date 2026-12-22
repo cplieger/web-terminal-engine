@@ -1,5 +1,3 @@
-//go:build linux
-
 package terminal
 
 import (
@@ -36,8 +34,8 @@ func TestSessionSetSave_lateLatchGrantsNoGrace(t *testing.T) {
 	}
 }
 
-// dropHeadProbe makes Close unable to probe h's first process, as off Linux
-// or when pidfd_open failed.
+// dropHeadProbe makes Close unable to probe h's first process, as when
+// pidfd_open failed.
 func dropHeadProbe(h *Handler) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

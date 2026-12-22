@@ -241,7 +241,7 @@ const autoTitleConfirm = 500 * time.Millisecond
 func (*SessionManager) confirmAutoTitle(s *session, in *statusRaw, tr *statusTracker) {
 	p := in.autoProbe
 	if !p.ok {
-		return // no information this sweep (OSC-titled, exited, unsupported platform)
+		return // no information this sweep (OSC-titled, exited, or no probe result)
 	}
 	if p.procName != "" {
 		if tr.candidatePGID != p.pgid {

@@ -405,7 +405,7 @@ func TestResumeControl_warnsOnlyAboveTheServerVersion(t *testing.T) {
 			defer cleanup()
 
 			payload := mustJSON(t, controlMsg{Type: ctlTypeResume, SessionID: "sid", ProtocolVersion: tc.version})
-			h.handleControl(ws, &clientState{}, payload, nil)
+			h.handleControl(ws, newClientState(nil), payload, nil)
 
 			if got := strings.Contains(buf.String(), warning); got != tc.wantWarn {
 				t.Errorf("protocolVersion %d warned = %v, want %v (server is at %d); log: %s",

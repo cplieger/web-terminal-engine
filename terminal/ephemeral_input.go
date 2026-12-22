@@ -16,7 +16,7 @@ const (
 	// more than the other half beside a swipe, such as a fast physical wheel during
 	// a held drag, can find the bucket empty, and a refused release then leaves
 	// its button down in the program.
-	ephemeralBurst  = 240.0
+	ephemeralBurst  = 240
 	ephemeralRefill = 2 * time.Millisecond
 )
 
@@ -36,7 +36,7 @@ func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 		h.cfg.logger.Debug("terminal: ephemeral input payload out of range", "bytes", len(c.Data))
 		return
 	}
-	if !state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
+	if !state.ephemeral.Take(time.Now()) {
 		h.cfg.logger.Warn("terminal: ephemeral input throttled")
 		return
 	}

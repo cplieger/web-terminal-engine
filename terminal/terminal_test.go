@@ -226,7 +226,7 @@ func TestUnrecognizedControlTypeIsLogSafe(t *testing.T) {
 
 	unsafeRunes := []rune{'\u009b', '\u202e', '\u2028'}
 	hostile := "x" + string(unsafeRunes) + strings.Repeat("A", 4096)
-	d := h.handleControl(nil, &clientState{}, mustJSON(t, controlMsg{Type: hostile}), nil)
+	d := h.handleControl(nil, newClientState(nil), mustJSON(t, controlMsg{Type: hostile}), nil)
 	if !d.parsed || d.known {
 		t.Fatalf("disposition parsed=%v known=%v, want parsed and unknown", d.parsed, d.known)
 	}
@@ -464,7 +464,7 @@ func TestHandleControl_resizeStartsProcess(t *testing.T) {
 	defer h.Close()
 
 	payload := mustJSON(t, controlMsg{Type: ctlTypeResize, Cols: 100, Rows: 40})
-	h.handleControl(nil, &clientState{}, payload, nil)
+	h.handleControl(nil, newClientState(nil), payload, nil)
 
 	if !h.started.Load() {
 		t.Fatalf("handleControl(valid resize): process not started")
@@ -484,7 +484,7 @@ func TestHandleControl_unknownTypeDoesNotStart(t *testing.T) {
 	defer h.Close()
 
 	payload := mustJSON(t, controlMsg{Type: "bogus"})
-	h.handleControl(nil, &clientState{}, payload, nil)
+	h.handleControl(nil, newClientState(nil), payload, nil)
 
 	if h.started.Load() {
 		t.Errorf("handleControl(unknown type): process started; only a resize may start it")
@@ -500,7 +500,7 @@ func TestHandleControl_resumeResolvesSession(t *testing.T) {
 	ws, cleanup := serverSideConn(t)
 	defer cleanup()
 
-	state := &clientState{}
+	state := newClientState(nil)
 	payload := mustJSON(t, controlMsg{Type: ctlTypeResume, SessionID: "sid"})
 	resumeServed := false
 	h.handleControl(ws, state, payload, func() { resumeServed = true })
@@ -1190,7 +1190,7 @@ func TestHandleResume_commitsScrolledLinesToHistory(t *testing.T) {
 	if before := h.scrollback.Committed(); before != 0 {
 		t.Fatalf("precondition: committed=%d, want 0 before resume", before)
 	}
-	h.handleResume(server, &clientState{}, "sid", -1, 0, nil)
+	h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
 
 	if got := h.scrollback.Committed(); got == 0 {
 		t.Errorf("handleResume committed %d lines to history; want > 0 (scrolled lines must be retained)", got)
@@ -1209,7 +1209,7 @@ func TestHandleResume_replayStartsAfterHaveThrough(t *testing.T) {
 
 	h.scrollback.Append(historyOf([][]vt.WireRun{makeLine("L0"), makeLine("L1"), makeLine("L2")}...))
 
-	h.handleResume(server, &clientState{}, "sid", 0, 0, nil) // client already holds index 0
+	h.handleResume(server, newClientState(nil), "sid", 0, 0, nil) // client already holds index 0
 
 	frames := readServerFrames(t, client, 300*time.Millisecond)
 	var scroll []byte
@@ -1246,7 +1246,7 @@ func TestHandleResume_replayChunkBoundaryEmitsSingleFrame(t *testing.T) {
 	}
 	h.scrollback.Append(historyOf(lines...))
 
-	h.handleResume(server, &clientState{}, "sid", -1, 0, nil) // -1 ⇒ replay everything from index 0
+	h.handleResume(server, newClientState(nil), "sid", -1, 0, nil) // -1 ⇒ replay everything from index 0
 
 	types := countFramesByType(readServerFrames(t, client, 300*time.Millisecond))
 	if types[wireMsgScroll] != 1 {
@@ -1270,7 +1270,7 @@ func TestHandleResume_replayChunksCarryAscendingAbsoluteIndices(t *testing.T) {
 	}
 	h.scrollback.Append(historyOf(lines...))
 
-	h.handleResume(server, &clientState{}, "sid", -1, 0, nil) // replay all from index 0
+	h.handleResume(server, newClientState(nil), "sid", -1, 0, nil) // replay all from index 0
 
 	var firstIdxs []uint64
 	for _, f := range readServerFrames(t, client, 300*time.Millisecond) {
@@ -1409,7 +1409,7 @@ func TestHandleResume_frameOrderByAltState(t *testing.T) {
 			// The window frame must carry this live alt state in both arms.
 			h.screen.InAltScreen = tc.inAlt
 
-			h.handleResume(server, &clientState{}, "sid", -1, 0, nil) // -1 ⇒ client holds nothing, replay all
+			h.handleResume(server, newClientState(nil), "sid", -1, 0, nil) // -1 ⇒ client holds nothing, replay all
 
 			frames := readServerFrames(t, client, 300*time.Millisecond)
 
@@ -1636,7 +1636,7 @@ func TestHandleResume_ledgerLostFlag(t *testing.T) {
 			if tc.preSeedSession {
 				h.registry.sessions["sid"] = ledger(time.Now(), 120)
 			}
-			h.handleResume(server, &clientState{}, "sid", -1, tc.sentBytes, nil)
+			h.handleResume(server, newClientState(nil), "sid", -1, tc.sentBytes, nil)
 
 			var resumeAck []byte
 			for _, f := range readServerFrames(t, client, 300*time.Millisecond) {
@@ -2202,7 +2202,7 @@ func TestHandleResume_carriesTheCurrentTitle(t *testing.T) {
 
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
-	h.handleResume(server, &clientState{}, "sid", -1, 0, nil)
+	h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
 
 	var titles []string
 	for _, f := range readServerFrames(t, client, 400*time.Millisecond) {

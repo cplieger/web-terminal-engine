@@ -472,7 +472,7 @@ func TestResumeControlRecordsTheSupersedeDeclaration(t *testing.T) {
 	defer h.Close()
 	ws, cleanup := serverSideConn(t)
 	defer cleanup()
-	state := &clientState{}
+	state := newClientState(nil)
 	for _, declare := range []bool{true, false} {
 		payload := mustJSON(t, map[string]any{"type": ctlTypeResume, "sessionId": "sid", "supersedeFrames": declare})
 		h.handleControl(ws, state, payload, nil)

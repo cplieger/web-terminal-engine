@@ -34,6 +34,8 @@ The replay starts at the largest of `haveThrough + 1`, the oldest retained line,
 
 The server answers with a resumeAck frame ([resumeAck (2)](#resumeack-2)), then, when declared, the grid, then the modes and the title. Then it sends the screen frame and the replay as scroll frames. On the main screen the screen frame goes first, and on the alternate screen the replay does.
 
+Each socket may resume 10 times in a row, then once every 2 seconds. The server drops a resume past that limit without an answer, so it looks like a lost message, and the socket stays open.
+
 ## Byte layout
 
 Every server-to-client frame starts with the same header. Integers are fixed-width, and frames carry no length-prefixed dictionary keys and no repeated string identifiers, so they stay small over slow links. This section describes what the encoder and decoder do. Where it disagrees with them, this section is wrong.

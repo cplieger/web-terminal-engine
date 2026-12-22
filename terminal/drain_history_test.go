@@ -71,7 +71,7 @@ func TestDrainedLinesAfterAltExitAreRetained(t *testing.T) {
 		h := suspendedHandler(t)
 		server, cleanup := serverSideConn(t)
 		defer cleanup()
-		h.handleResume(server, &clientState{}, "sid", -1, 0, nil)
+		h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
 		if got := h.scrollback.Committed(); got != 18 {
 			t.Errorf("committed after resume = %d, want 18", got)
 		}

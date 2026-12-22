@@ -7,6 +7,7 @@ require (
 	github.com/cplieger/go/errcode v1.0.0-dev.9
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.60
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2
+	github.com/cplieger/go/ratelimit v1.0.0-dev.1
 	github.com/cplieger/go/textsafe v1.2.0-dev.3
 	github.com/creack/pty v1.1.24
 	golang.org/x/sys v0.51.0

@@ -54,7 +54,7 @@ func newClientRegistry(logger *slog.Logger) *clientRegistry {
 
 // Add registers a new WebSocket connection and returns its state.
 func (r *clientRegistry) Add(ws *websocket.Conn) *clientState {
-	state := &clientState{ws: ws}
+	state := newClientState(ws)
 	r.mu.Lock()
 	r.seq++
 	state.attachSeq = r.seq

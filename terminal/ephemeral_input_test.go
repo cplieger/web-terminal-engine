@@ -37,7 +37,7 @@ func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func(
 	t.Cleanup(func() { _ = sink.Close() })
 	h.ptmx = sink
 	h.started.Store(true)
-	state = &clientState{}
+	state = newClientState(nil)
 	h.registry.ResolveSession(state, "ephemeral-session")
 	return h, state, func() string {
 		if _, seekErr := sink.Seek(0, io.SeekStart); seekErr != nil {
@@ -132,7 +132,9 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		// A stationary clock, so no refill window passes before the write.
 		synctest.Test(t, func(t *testing.T) {
 			h, state, drain := ephemeralFixture(t)
-			state.ephemeral = tokenBucket{last: time.Now()}
+			for range ephemeralBurst {
+				state.ephemeral.Take(time.Now())
+			}
 			h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 			if got := drain(); got != "" {
 				t.Errorf("bytes written with an empty token bucket = %q, want none", got)
@@ -144,7 +146,7 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		// Ephemeral input bypasses the ledger, and with it the owner check, so a
 		// socket a resume superseded must be refused here too.
 		h, state, drain := ephemeralFixture(t)
-		h.registry.ResolveSession(&clientState{}, "ephemeral-session")
+		h.registry.ResolveSession(newClientState(nil), "ephemeral-session")
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); got != "" {
 			t.Errorf("bytes written by a fenced socket = %q, want none", got)
@@ -157,24 +159,6 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); got != "" {
 			t.Errorf("bytes written before the process started = %q, want none (a mouse report must not boot it)", got)
-		}
-	})
-}
-
-// TestEphemeralBucket_boundsAFlood pins the bucket itself: a full bucket
-// serves ephemeralBurst reports back to back and then refuses, which is what
-// bounds an uncounted write path the reliable path's outbox does not bound.
-// The bubble's clock stands still, so no refill can land mid-burst.
-func TestEphemeralBucket_boundsAFlood(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		state := &clientState{}
-		for i := range int(ephemeralBurst) {
-			if !state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
-				t.Fatalf("ephemeral bucket refused report %d of the %d-report burst", i+1, int(ephemeralBurst))
-			}
-		}
-		if state.ephemeral.take(ephemeralBurst, ephemeralRefill) {
-			t.Errorf("ephemeral bucket granted a %dth report, want a refusal past the burst", int(ephemeralBurst)+1)
 		}
 	})
 }

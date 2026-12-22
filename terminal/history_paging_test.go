@@ -376,7 +376,7 @@ func TestResumeAck_historyPagingBit(t *testing.T) {
 			server, client, cleanup := dualConn(t)
 			defer cleanup()
 
-			h.handleResume(server, &clientState{}, "sid", -1, 0, nil)
+			h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
 			frames := readServerFrames(t, client, 300*time.Millisecond)
 
 			var ack []byte
@@ -475,7 +475,7 @@ func TestHandleResume_boundedReplay(t *testing.T) {
 				bound := tc.replayMax
 				replayMax = &bound
 			}
-			h.handleResume(server, &clientState{}, "sid", tc.haveThrough, 0, replayMax)
+			h.handleResume(server, newClientState(nil), "sid", tc.haveThrough, 0, replayMax)
 			frames := readServerFrames(t, client, 400*time.Millisecond)
 
 			total := 0
@@ -542,7 +542,7 @@ func TestHistoryControl_servesIntersection(t *testing.T) {
 
 			server, client, cleanup := dualConn(t)
 			defer cleanup()
-			state := &clientState{}
+			state := newClientState(nil)
 			state.session.Store(&sessionState{})
 
 			h.historyControl(server, state, &controlMsg{
@@ -597,7 +597,7 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 
 			server, client, cleanup := dualConn(t)
 			defer cleanup()
-			state := &clientState{}
+			state := newClientState(nil)
 			state.session.Store(&sessionState{})
 
 			h.historyControl(server, state, &controlMsg{
@@ -616,7 +616,7 @@ func TestHistoryControl_rejectsBadRequests(t *testing.T) {
 
 		server, client, cleanup := dualConn(t)
 		defer cleanup()
-		state := &clientState{}
+		state := newClientState(nil)
 		state.session.Store(&sessionState{})
 
 		// fromAbs + maxLines == maxSafeInteger exactly: the largest legal
@@ -643,7 +643,7 @@ func TestHistoryControl_gates(t *testing.T) {
 
 		server, client, cleanup := dualConn(t)
 		defer cleanup()
-		h.historyControl(server, &clientState{}, &controlMsg{ // no session attached
+		h.historyControl(server, newClientState(nil), &controlMsg{ // no session attached
 			Type: ctlTypeHistory, FromAbs: 10, MaxLines: 10,
 		})
 		if frames := readServerFrames(t, client, 200*time.Millisecond); len(frames) != 0 {
@@ -658,7 +658,7 @@ func TestHistoryControl_gates(t *testing.T) {
 
 		server, client, cleanup := dualConn(t)
 		defer cleanup()
-		state := &clientState{}
+		state := newClientState(nil)
 		state.session.Store(&sessionState{})
 		h.historyControl(server, state, &controlMsg{
 			Type: ctlTypeHistory, FromAbs: 10, MaxLines: 10,
@@ -667,34 +667,6 @@ func TestHistoryControl_gates(t *testing.T) {
 			t.Errorf("got %d frames from a shallow-ring server; want none", len(frames))
 		}
 	})
-}
-
-// TestHistoryBucket pins the bucket: it starts full (so a fresh socket can
-// burst), serves exactly historyBurst back-to-back requests, refuses the next,
-// and refills over time. The gate exists to suppress accidental bursts and keep
-// one socket from monopolizing the handler, not to meter a healthy client —
-// which paces itself more slowly than this refills.
-func TestHistoryBucket(t *testing.T) {
-	st := &clientState{}
-
-	for i := range int(historyBurst) {
-		if !st.history.take(historyBurst, historyRefill) {
-			t.Fatalf("token %d/%d refused; the bucket must start full", i+1, int(historyBurst))
-		}
-	}
-	if st.history.take(historyBurst, historyRefill) {
-		t.Errorf("token %d granted; want refusal past the burst", int(historyBurst)+1)
-	}
-
-	// Backdate the last refill by exactly one refill period: one token accrues,
-	// so exactly one more request is served and the next is refused again.
-	st.history.last = time.Now().Add(-historyRefill)
-	if !st.history.take(historyBurst, historyRefill) {
-		t.Error("no token after one refill period; the bucket does not refill")
-	}
-	if st.history.take(historyBurst, historyRefill) {
-		t.Error("two tokens after one refill period; the refill over-credits")
-	}
 }
 
 // TestHistoryControl_throttled pins the bucket's effect on the wire: past the
@@ -707,20 +679,28 @@ func TestHistoryControl_throttled(t *testing.T) {
 
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
-	state := &clientState{}
+	state := newClientState(nil)
 	state.session.Store(&sessionState{})
 	req := &controlMsg{Type: ctlTypeHistory, FromAbs: 10, MaxLines: 10}
 
-	for range int(historyBurst) {
+	frames := framePump(t, client)
+	for range historyBurst + 1 {
 		h.historyControl(server, state, req)
 	}
-	if frames := readServerFrames(t, client, 300*time.Millisecond); len(frames) != int(historyBurst) {
-		t.Fatalf("served %d of %d burst requests", len(frames), int(historyBurst))
+	h.handlePing(server) // the pong marks the end of what the requests produced
+	served := 0
+	for {
+		f := awaitFrame(frames, func([]byte) bool { return true }, 5*time.Second)
+		if f == nil {
+			t.Fatal("no pong after the history requests")
+		}
+		if f[0] == wireMsgPong {
+			break
+		}
+		served++
 	}
-
-	h.historyControl(server, state, req)
-	if frames := readServerFrames(t, client, 200*time.Millisecond); len(frames) != 0 {
-		t.Errorf("got %d frames past the burst; want none (throttled)", len(frames))
+	if served != historyBurst {
+		t.Errorf("served %d replies to %d requests; want the burst of %d and the next one throttled", served, historyBurst+1, historyBurst)
 	}
 }
 
@@ -736,7 +716,7 @@ func TestHandleControl_routesHistory(t *testing.T) {
 
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
-	state := &clientState{}
+	state := newClientState(nil)
 	state.session.Store(&sessionState{})
 
 	payload, err := json.Marshal(controlMsg{Type: ctlTypeHistory, FromAbs: 20, MaxLines: 5})
@@ -774,7 +754,7 @@ func TestResumeControl_absentHaveThroughReplaysFromTheStart(t *testing.T) {
 	defer cleanup()
 
 	payload := mustJSON(t, controlMsg{Type: ctlTypeResume, SessionID: "cold"}) // no haveThrough
-	h.handleControl(server, &clientState{}, payload, nil)
+	h.handleControl(server, newClientState(nil), payload, nil)
 
 	total, first, seen := 0, uint64(0), false
 	for _, f := range readServerFrames(t, client, 400*time.Millisecond) {

@@ -2,9 +2,9 @@ package terminal
 
 // The automatic session title is effectiveTitle's last rung. Like tmux, it is
 // the foreground group leader's name when that is not the session's root
-// process, else the root's cwd basename, else the command's basename (the only
-// rung off Linux). A pipeline whose leader exited (`sleep 1 | grep x`) rests
-// at the cwd: finding another member would scan all of procfs every sweep.
+// process, else the root's cwd basename, else the command's basename. A
+// pipeline whose leader exited (`sleep 1 | grep x`) rests at the cwd: finding
+// another member would scan all of procfs every sweep.
 
 import "path/filepath"
 
@@ -18,7 +18,7 @@ type autoTitleProbe struct {
 	err error
 	// procName is the foreground process-group leader's name, or "" when the
 	// session's own shell is in the foreground, when the leader is gone, or when
-	// the platform cannot tell. Non-empty means "something is running".
+	// its /proc entry could not be read. Non-empty means "something is running".
 	procName string
 	// cwdBase is the root process's cwd basename, so it tracks the shell's cd;
 	// "" when unreadable or skipped because a foreground process outranks it.
@@ -76,5 +76,5 @@ func (h *Handler) probeAutoTitle() autoTitleProbe {
 	return p
 }
 
-// probeForeground, per build tag, resolves the pty's foreground group and the
-// session's cwd, returning a zero autoTitleProbe on any failure.
+// probeForeground resolves the pty's foreground group and the session's cwd,
+// returning a zero autoTitleProbe on any failure.

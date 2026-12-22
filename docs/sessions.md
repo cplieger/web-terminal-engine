@@ -228,7 +228,7 @@ With `WithProgramResume(true)`, the first process also gets the session's `OSC75
 
 ### Session reaping
 
-On Linux, a closed session does not leave processes behind. A child that calls `setsid()` leaves its process group and its session, so neither `kill(-pgid)` nor the `SIGHUP` from closing the PTY reaches it. A process moved to init has no ancestry left to follow. Some agent runtimes do exactly this, and some never exit on end of input.
+When a session closes, the engine stops the processes it started, even ones that left its process group, within the limits below. A child that calls `setsid()` leaves its process group and its session, so neither `kill(-pgid)` nor the `SIGHUP` from closing the PTY reaches it. A process moved to init has no ancestry left to follow. Some agent runtimes do exactly this, and some never exit on end of input.
 
 The engine spawns every session with one unguessable environment variable, `WT_SESSION_REAP`. `execve` copies it into every descendant, and it survives both `setsid()` and the move to init. At session end the engine finds every process that still carries it and stops them in four steps. It waits, sends `SIGTERM`, waits again, then sends `SIGKILL`. It logs one `session reap reclaimed escaped processes` line with `survivors`, `term_reclaimed`, `kill_forced` and `resident_bytes`, and only when it had to reclaim something.
 
@@ -252,4 +252,4 @@ The engine waits on the processes it spawns, and nothing else. A server running 
 
 ### Platforms
 
-The server runs on Linux. Its code builds on other Unix-like systems, but nothing tests it there: session reaping does nothing outside Linux, `NewContainment` returns an error, and the process-based title falls back to the command's name.
+The Go module builds and runs on Linux only.

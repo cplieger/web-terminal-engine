@@ -1,5 +1,3 @@
-//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd || solaris
-
 // Command e2etestprogram is the program the Playwright touch tests run under
 // e2etestserver: it prints numbered history lines, turns on the requested
 // screen and mouse modes, appends every byte it reads to a log file, and after

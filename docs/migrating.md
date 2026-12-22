@@ -4,6 +4,12 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## The Go module builds for Linux only
+
+The Go module now builds only for Linux: the code that let it compile on other systems is gone, along with its tests. Nothing changes on Linux. The npm package, which runs in the browser, is unchanged.
+
+1. Build the server for Linux (`GOOS=linux`) and run it on Linux.
+
 ## The Go module requires httpserver v3.0.0-dev.59 and jsonx/v2
 
 The Go module now requires `github.com/cplieger/go/httpserver/v3` v3.0.0-dev.59 and `github.com/cplieger/go/jsonx/v2` v2.0.0-dev.2, and no longer requires `github.com/cplieger/go/jsonx`. When you take this release, Go selects that httpserver or a later one for your whole build. A session route's refused body still answers 400 `session_body_invalid` with the same messages.

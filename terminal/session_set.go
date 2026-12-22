@@ -31,15 +31,16 @@ type SessionSet struct {
 	Version  int               `json:"version"` // SessionSetVersion
 }
 
-// processUID is the effective user id this process accepts reports under;
-// -1 on Windows.
+// processUID is the effective user id this process accepts reports under.
 var processUID = os.Geteuid
 
 var processRealUID = os.Getuid
 
-// ownUID is the user a record runs as, nil when that is unknown: on Windows,
-// or when the real and effective ids differ, since a shell the host spawns
-// may reset its effective id to the real one (dash does by default).
+// ownUID is the user a record runs as, nil when that is unknown: when the
+// real and effective ids differ, since a shell the host spawns may reset its
+// effective id to the real one (dash does by default), or when the id reads
+// negative, as one above MaxInt32 does in a 32-bit build, which
+// ParseSessionSet would refuse.
 func ownUID() *int {
 	if uid := processUID(); uid >= 0 && uid == processRealUID() {
 		return &uid

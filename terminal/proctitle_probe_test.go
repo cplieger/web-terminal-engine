@@ -1,5 +1,3 @@
-//go:build linux
-
 package terminal
 
 // Linux discovery tests for the automatic session title. These run against real
@@ -132,7 +130,7 @@ func TestProcessCwdBaseDropsUnsafeRunes(t *testing.T) {
 	}
 }
 
-// TestProcessCwdBaseInvalidUTF8: the cwd is the last rung on Linux, so a
+// TestProcessCwdBaseInvalidUTF8: the cwd is the rung before the command's name, so a
 // directory name that is not UTF-8 still labels the tab, each bad byte shown
 // as U+FFFD, rather than leaving the label blank or stale.
 func TestProcessCwdBaseInvalidUTF8(t *testing.T) {

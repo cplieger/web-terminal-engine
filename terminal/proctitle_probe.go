@@ -1,5 +1,3 @@
-//go:build linux
-
 package terminal
 
 // TIOCGPGRP gives the foreground group, as tmux's tcgetpgrp does, since

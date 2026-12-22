@@ -1,5 +1,3 @@
-//go:build linux
-
 package terminal
 
 // These tests use real processes, not a fake /proc: the claim is what the

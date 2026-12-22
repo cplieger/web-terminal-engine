@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 )
@@ -72,19 +73,19 @@ func TestRestoreSessionSet_recordOfAnotherUser(t *testing.T) {
 	withProcessUID(t, 1000)
 	rec := ProgramResume{Argv: []string{"prog", "--session", "s-1"}, Cwd: "/srv"}
 	for _, tt := range []struct {
-		uid      *int
-		name     string
-		resumes  bool
-		platform int
+		uid     *int
+		name    string
+		resumes bool
+		procUID int
 	}{
-		{name: "the same user", uid: new(1000), platform: 1000, resumes: true},
-		{name: "saved as root, restored as 1000", uid: new(0), platform: 1000},
-		{name: "saved as 1000, restored as root", uid: new(1000), platform: 0},
-		{name: "no user saved", platform: 1000},
-		{name: "no user on this platform", uid: new(0), platform: -1},
+		{name: "the same user", uid: new(1000), procUID: 1000, resumes: true},
+		{name: "saved as root, restored as 1000", uid: new(0), procUID: 1000},
+		{name: "saved as 1000, restored as root", uid: new(1000), procUID: 0},
+		{name: "no user saved", procUID: 1000},
+		{name: "restored with an id that reads negative", uid: new(0), procUID: math.MinInt32},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			withProcessUID(t, tt.platform)
+			withProcessUID(t, tt.procUID)
 			m := NewSessionManager(catFactory)
 			t.Cleanup(func() { shutdownManager(t, m) })
 			set := SessionSet{
@@ -124,8 +125,8 @@ func TestRestoreSessionSet_recordOfAnotherUser(t *testing.T) {
 	}
 }
 
-// The capture names the process effective user id, and a platform with no
-// user id stores no uid.
+// The capture names the process effective user id, and an id that reads
+// negative, as one above MaxInt32 does in a 32-bit build, stores no uid.
 func TestCaptureSessionSet_namesTheUser(t *testing.T) {
 	withProcessUID(t, 1000)
 	list := []SessionInfo{{ID: "id-0", Alias: "alias-0"}}
@@ -141,9 +142,9 @@ func TestCaptureSessionSet_namesTheUser(t *testing.T) {
 	if err != nil || back.UID == nil || *back.UID != 1000 {
 		t.Fatalf("ParseSessionSet(%s) uid = %v, %v; want 1000", data, back.UID, err)
 	}
-	withProcessUID(t, -1)
+	withProcessUID(t, math.MinInt32)
 	if set := captureSessionSet(list, []bool{false}, PaneLayout{}, nil); set.UID != nil {
-		t.Errorf("captured uid = %d with no user id, want none", *set.UID)
+		t.Errorf("captured uid = %d with a negative user id, want none", *set.UID)
 	}
 	if _, err := ParseSessionSet([]byte(`{"version":1,"uid":-1,"sessions":[],"layout":{"selected":"left","handle":0.5}}`)); !errors.Is(err, ErrInvalidSessionSet) {
 		t.Errorf("ParseSessionSet with uid -1 = %v, want ErrInvalidSessionSet", err)

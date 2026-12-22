@@ -8,7 +8,7 @@ Each section below names one change a consumer has to act on, newest first, and 
 
 The Go module now builds only for Linux: the code that let it compile on other systems is gone, along with its tests. Nothing changes on Linux. The npm package, which runs in the browser, is unchanged.
 
-1. Build the server for Linux (`GOOS=linux`) and run it on Linux.
+1. Build your server for Linux (`GOOS=linux` when you build on another system), and run it, and every test that starts a session, on Linux.
 
 ## The Go module requires httpserver v3.0.0-dev.59 and jsonx/v2
 

@@ -75,6 +75,3 @@ func (h *Handler) probeAutoTitle() autoTitleProbe {
 	}
 	return p
 }
-
-// probeForeground resolves the pty's foreground group and the session's cwd,
-// returning a zero autoTitleProbe on any failure.

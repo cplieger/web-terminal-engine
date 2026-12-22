@@ -2,8 +2,8 @@ package terminal
 
 // Tests for the session title model: effectiveTitle's precedence, the user-pinned
 // name (REST + precedence + status-stream push), and the server-derived automatic
-// title's confirmation window. The Linux discovery half is in
-// proctitle_linux_test.go.
+// title's confirmation window. The discovery half is in
+// proctitle_probe_test.go.
 
 import (
 	"net/http"
@@ -253,7 +253,7 @@ func TestConfirmAutoTitleWindow(t *testing.T) {
 
 	t.Run("no probe holds the current title", func(t *testing.T) {
 		s, tr := newCase("vim")
-		m.confirmAutoTitle(s, &statusRaw{}, tr) // ok=false: OSC-titled, exited, or unsupported
+		m.confirmAutoTitle(s, &statusRaw{}, tr) // ok=false: OSC-titled, exited, or no probe result
 		if s.autoTitle != "vim" {
 			t.Errorf("autoTitle = %q, want the held %q when no probe ran", s.autoTitle, "vim")
 		}
@@ -459,7 +459,7 @@ func TestDiffStatusesEmitsPinnedTitleChange(t *testing.T) {
 	}
 }
 
-// TestCommandBase pins the portable last rung, including the degenerate cases the
+// TestCommandBase pins the command-name last rung, including the degenerate cases the
 // ladder must not panic on.
 func TestCommandBase(t *testing.T) {
 	cases := map[string]struct {

@@ -22,9 +22,9 @@ import (
 // because an id is a capability. A stored set that holds records is as
 // sensitive as a shell startup file: keep it readable by its owner only.
 type SessionSet struct {
-	// UID is this process's user id at capture (ownUID), nil where it has
-	// none, which stores no record. RestoreSessionSet hands plan no record
-	// unless it is this process's.
+	// UID is this process's user id at capture (ownUID); nil when ownUID
+	// knows none, and then the set stores no record. RestoreSessionSet hands
+	// plan no record unless it is this process's.
 	UID      *int              `json:"uid,omitempty"`
 	Sessions []SessionSetEntry `json:"sessions"`
 	Layout   SessionSetLayout  `json:"layout"`

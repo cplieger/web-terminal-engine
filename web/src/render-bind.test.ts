@@ -173,14 +173,9 @@ describe("render.bind / rebuild (per-tab store swap)", () => {
     expect(shown).toContain("alt1");
   });
 
-  // The wipe covers content space, not just the rows: the caret, the predicted
-  // cursor, the IME view and the consumer's textarea sit INSIDE the scroll
-  // container with a `top` in content coordinates, so each holds the scrollable
-  // overflow at its last offset. Measured in Chromium on a 4769-row tab: left
-  // behind, they kept an 81081px scroll range over ZERO rows, the viewport
-  // parked at 80281px over nothing, and `stickToBottom` declined to correct it
-  // against the phantom height. Each reset is synchronous inside `bind` because
-  // the browser paints once between the switch and the first flush.
+  // The caret, prediction, IME view and textarea can preserve scrollable overflow
+  // after their rows are removed. Bind must collapse them before the first flush
+  // so the scroll range reflects the new store.
 
   it("hides the caret overlay synchronously in bind, before any frame runs", async () => {
     render.handleScreen({

@@ -139,12 +139,8 @@ function parkViewportAt(abs: number): void {
   vi.spyOn(scroll, "currentScrollTop").mockReturnValue(abs * ROW_PX);
 }
 
-/** Undo parkViewportAt's prototype patch (mocks are restored separately).
- *
- *  RESTORE the saved descriptor, never `delete`. `offsetTop` is defined on
- *  HTMLElement.prototype by the platform, so deleting the patched property
- *  removes the real accessor with it and every later `el.offsetTop` in this file
- *  reads `undefined`. Under the emulator the same line looked like a cleanup. */
+/** Restore the saved offsetTop descriptor. Deleting the patched property
+ *  would remove the native accessor for every later read in this file. */
 function unparkViewport(): void {
   if (nativeOffsetTop) {
     Object.defineProperty(HTMLElement.prototype, "offsetTop", nativeOffsetTop);

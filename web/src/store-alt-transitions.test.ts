@@ -149,9 +149,8 @@ describe("LineStore: the cursor during an alt session", () => {
 
 describe("LineStore: history arriving while the alternate screen is up", () => {
   it("refuses a scroll line AT the frozen main base and keeps the one below it", () => {
-    // At or above the frozen base is the window region alt exit restores;
-    // overwriting it there is the 2026-08 write-ordering race. Strictly below is
-    // main-screen scrollback and safe to store — it surfaces at alt exit.
+    // The frozen main window must survive until alt exit. Only rows strictly below
+    // its base can enter scrollback while that window is protected.
     const s = new LineStore();
     s.applyScreen(screenMsg(100, 3));
     s.applyScreen(screenMsg(0, 5, { altActive: true, changed: [] }));

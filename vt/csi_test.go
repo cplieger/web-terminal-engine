@@ -1164,3 +1164,143 @@ func TestScrollDownCarriesSoftWrapFlag(t *testing.T) {
 		t.Errorf("RenderRowWire(1) after SD 1 = %q, want %q (the wrap flag must move with the row)", got, want)
 	}
 }
+
+// XTMODKEYS (CSI > Pp ; Pv m) must NOT be routed to SGR: a program that emits
+// ESC[>4;1m at init would otherwise set bold+underline on the live style.
+func TestXTMODKEYS_NotTreatedAsSGR(t *testing.T) {
+	s := New(5, 20)
+	s.Write([]byte("\x1b[>4;1m"))
+	if s.style != (Style{}) {
+		t.Errorf("CSI >4;1m mutated style = %+v, want zero (XTMODKEYS is not SGR)", s.style)
+	}
+	if len(s.response) != 0 {
+		t.Errorf("CSI >4;1m produced a response %q, want none", s.response)
+	}
+	// A plain SGR must still work.
+	s.Write([]byte("\x1b[1m"))
+	if !s.style.Bold {
+		t.Errorf("plain CSI 1m did not set bold")
+	}
+}
+
+// XTQMODKEYS (CSI ? Pp m) is likewise not SGR.
+func TestXTQMODKEYS_NotTreatedAsSGR(t *testing.T) {
+	s := New(5, 20)
+	s.Write([]byte("\x1b[?4m"))
+	if s.style != (Style{}) {
+		t.Errorf("CSI ?4m mutated style = %+v, want zero", s.style)
+	}
+}
+
+// CSI ?1049s (XTSAVE) must leave the cursor position and scroll margins unchanged.
+func TestXTSAVERESTORE_NotCursorOrRegion(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[5;5H")) // cursor row 4 col 4
+	s.Write([]byte("\x1b[?1049s"))
+	if row, col := s.CursorPos(); row != 4 || col != 4 {
+		t.Errorf("CSI ?1049s moved cursor to %d,%d, want 4,4 (must not home)", row, col)
+	}
+	if s.scrollTop != 0 || s.scrollBottom != s.Height-1 {
+		t.Errorf("CSI ?...r altered scroll region: top=%d bottom=%d", s.scrollTop, s.scrollBottom)
+	}
+}
+
+// XTVERSION (CSI > q) is answered with a generic name.
+func TestXTVERSION_Answered(t *testing.T) {
+	s := New(5, 20)
+	s.Write([]byte("\x1b[>q"))
+	if got, want := string(s.response), "\x1bP>|web-terminal-engine\x1b\\"; got != want {
+		t.Errorf("CSI >q = %q, want %q", got, want)
+	}
+}
+
+// With default margins, IL and DL move the cursor to column zero.
+func TestILDL_MoveToColumnZero(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[3;10H")) // row 2, col 9
+	s.Write([]byte("\x1b[L"))     // IL
+	if _, col := s.CursorPos(); col != 0 {
+		t.Errorf("IL left column at %d, want 0", col)
+	}
+	s.Write([]byte("\x1b[3;10H"))
+	s.Write([]byte("\x1b[M")) // DL
+	if _, col := s.CursorPos(); col != 0 {
+		t.Errorf("DL left column at %d, want 0", col)
+	}
+}
+
+// VPA respects origin mode (row relative to the scroll region top).
+func TestVPA_OriginModeRelative(t *testing.T) {
+	s := New(12, 20)
+	s.Write([]byte("\x1b[4;9r")) // scroll region rows 3..8 (0-based)
+	s.Write([]byte("\x1b[?6h"))  // origin mode on
+	s.Write([]byte("\x1b[3d"))   // VPA row 3 (1-based) -> region-relative
+	if row, _ := s.CursorPos(); row != 3+2 {
+		t.Errorf("VPA 3 under origin mode -> row %d, want %d (scrollTop+2)", row, 3+2)
+	}
+}
+
+// DECSTBM with an invalid (empty) region is a no-op and does not move the cursor.
+func TestDECSTBM_InvalidRegionNoOp(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[5;5H")) // cursor row 4 col 4
+	s.Write([]byte("\x1b[8;3r")) // invalid: top(7) >= bottom(2)
+	if row, col := s.CursorPos(); row != 4 || col != 4 {
+		t.Errorf("invalid DECSTBM moved cursor to %d,%d, want 4,4", row, col)
+	}
+	if s.scrollTop != 0 || s.scrollBottom != s.Height-1 {
+		t.Errorf("invalid DECSTBM changed region: top=%d bottom=%d", s.scrollTop, s.scrollBottom)
+	}
+}
+
+// From inside the scroll region, CUU stops at the top margin and CUD stops at the
+// bottom margin.
+func TestCursorUpDown_RespectScrollMargins(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[3;8r")) // region rows 2..7 (0-based); homes cursor to 0,0
+	s.Write([]byte("\x1b[6;1H")) // row 5 (inside region)
+	s.Write([]byte("\x1b[100A")) // CUU far
+	if row, _ := s.CursorPos(); row != 2 {
+		t.Errorf("CUU from inside region -> row %d, want 2 (top margin)", row)
+	}
+	s.Write([]byte("\x1b[6;1H")) // back to row 5
+	s.Write([]byte("\x1b[100B")) // CUD far
+	if row, _ := s.CursorPos(); row != 7 {
+		t.Errorf("CUD from inside region -> row %d, want 7 (bottom margin)", row)
+	}
+}
+
+// DECIC inserts blank columns; DECDC deletes columns.
+func TestDECIC_DECDC(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("ABCDE"))
+	s.Write([]byte("\x1b[2G"))  // cursor to col 1 (on 'B')
+	s.Write([]byte("\x1b[2'}")) // DECIC 2
+	if got := s.RowString(0); got != "A  BCDE" {
+		t.Errorf("DECIC: row = %q, want %q", got, "A  BCDE")
+	}
+	s2 := New(2, 10)
+	s2.Write([]byte("ABCDE"))
+	s2.Write([]byte("\x1b[2G"))  // col 1
+	s2.Write([]byte("\x1b[2'~")) // DECDC 2
+	if got := s2.RowString(0); got != "ADE" {
+		t.Errorf("DECDC: row = %q, want %q", got, "ADE")
+	}
+}
+
+// DECSCA-protected cells survive selective erase (DECSEL) but not ordinary EL.
+func TestDECSCA_SelectiveErase(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("\x1b[1\"q")) // DECSCA: protect
+	s.Write([]byte("AB"))
+	s.Write([]byte("\x1b[0\"q")) // DECSCA: unprotect
+	s.Write([]byte("CD"))
+	s.Write([]byte("\x1b[?2K")) // DECSEL: selective erase whole line
+	if got := s.RowString(0); got != "AB" {
+		t.Errorf("DECSEL: row = %q, want %q (protected AB survive, CD erased)", got, "AB")
+	}
+	s.Write([]byte("\x1b[2K")) // plain EL: erases everything, incl. protected
+	if got := s.RowString(0); got != "" {
+		t.Errorf("EL after DECSEL: row = %q, want empty", got)
+	}
+}

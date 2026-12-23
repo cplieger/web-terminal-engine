@@ -4,11 +4,7 @@ import * as fc from "fast-check";
 import { nextBackoffDelay, INITIAL_DELAY_MS, MAX_DELAY_MS, JITTER_MS } from "./reconnect.js";
 
 describe("nextBackoffDelay backoff ladder", () => {
-  // The observable backoff ladder: the base delay doubles on each attempt and
-  // saturates at MAX_DELAY_MS. Expectations are hardcoded — this pins the exact
-  // sequence the reconnect strategy climbs, rather than re-deriving it from
-  // `min(base * 2, cap)` (which would just assert the implementation against a
-  // copy of itself). nextBaseMs does not depend on the jitter RNG.
+  // Hardcoded steps pin the retry ladder, including saturation at its cap.
   const ladder: { base: number; nextBase: number }[] = [
     { base: 500, nextBase: 1000 }, // INITIAL_DELAY_MS: first retry after a clean connection
     { base: 1000, nextBase: 2000 },

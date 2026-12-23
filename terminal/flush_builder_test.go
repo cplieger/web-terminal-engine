@@ -383,14 +383,9 @@ func TestAnnounceTo_gridLeadsModes(t *testing.T) {
 	}
 }
 
-// TestBuild_WrapExtensionResendsFirstURLRow pins the streaming half of the
-// wrapped-URL autolink fix: when a URL's continuation lands on the next row in
-// a LATER flush (char-by-char echo of a long URL being typed, or any output
-// burst that straddles a flush tick), the FIRST row's rendered runs change —
-// its autolink stamp extends to the longer match — and diffWindow's
-// runs-equality diff must re-send that row even though its CELLS never
-// changed. If this regresses, the first row keeps a truncated href until an
-// unrelated repaint.
+// TestBuild_WrapExtensionResendsFirstURLRow checks that a later flush
+// extends a wrapped URL's href and resends the first row even when its cells
+// are unchanged. Without that resend, the client keeps a truncated href.
 func TestBuild_WrapExtensionResendsFirstURLRow(t *testing.T) {
 	screen := vt.New(10, 20)
 	// Fill row 0 to the wrap edge with the URL head. No wrap has occurred yet.

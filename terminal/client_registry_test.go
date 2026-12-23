@@ -441,13 +441,10 @@ func TestResolveSession_evictsOldestWhenOverCap(t *testing.T) {
 	}
 }
 
-// TestRemove_stampsLastSeenOnDetach pins the retention semantics the iOS-sleep
-// resume depends on: the 60-minute window measures time since a client last
-// HELD the ledger, not time since the last keystroke. A session whose last
-// input was hours ago (a tab reading agent output) must survive a detach plus a
-// sub-window sleep — before the detach stamp it was reclaimed on the very next
-// key miss, and the returning client got a false ledger-loss / "server
-// restarted" banner.
+// TestRemove_stampsLastSeenOnDetach checks that the 60-minute resume window
+// runs from the last detach, not the last keystroke: a session whose last
+// input was hours ago survives a detach plus a shorter sleep, so the
+// returning client gets no false "server restarted" banner.
 func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
@@ -463,8 +460,7 @@ func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 
 	r.Remove(ws) // the screen goes to sleep and the socket drops
 
-	// The detach stamp is the whole fix: the clock restarts here, so the ledger
-	// now reads as freshly idle rather than two hours stale.
+	// Detaching the final socket restarts the ledger's idle window.
 	r.mu.Lock()
 	aged := time.Since(r.sessions["sid"].lastSeen)
 	r.mu.Unlock()

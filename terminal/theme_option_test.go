@@ -42,11 +42,8 @@ func TestWithThemeReachesTheScreen(t *testing.T) {
 		}
 	})
 
-	// The theme background is also what resolves a DEFAULT background for the
-	// minimum-contrast floor, so a consumer that passes both options gets the
-	// lift computed against the color it actually paints. Both real consumers
-	// pass WithMinimumContrast(4.5) today, so this is the composition that
-	// matters and the one a dropped plumb-through would mis-render.
+	// Minimum contrast uses the theme's default background, so test the lift
+	// against the color the screen actually paints.
 	t.Run("the theme background resolves the contrast floor", func(t *testing.T) {
 		t.Parallel()
 		firstFG := func(t *testing.T, h *Handler) int32 {

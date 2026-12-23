@@ -316,9 +316,7 @@ func writeChecked(t *testing.T, s *Screen, text string) {
 	}
 }
 
-// maxCheckedLen bounds the input writeFuzzed checks after every operation: a
-// check scans the grid, about 5 µs on 24x80, so a 1 MiB OSC 52 mutation
-// written as text would take seconds per exec.
+// maxCheckedLen limits per-byte checks because each check scans the grid.
 const maxCheckedLen = 1 << 14
 
 // writeFuzzed writes arbitrary bytes to s through writeChecked, or, past

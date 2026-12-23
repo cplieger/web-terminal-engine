@@ -1,11 +1,5 @@
-// Four renderer contracts a reader can check without opening render.ts. Row
-// geometry: every overlay resolves a row's top in the SCROLL CONTAINER's space,
-// which is the row's `offsetTop` plus the positioned row container's offset and
-// any wrapper border; the model declares that geometry because the arithmetic IS
-// the subject. The caret's cell ownership: a Wide glyph owns two cells, so the
-// measurement's BOUNDARY and FACE are observable. The alternate screen: one
-// ephemeral grid in, a rebuild from the store out, and a partial repaint touches
-// only its rows. Row order: ascending `data-abs`, gap markers re-derived per flush.
+// The layout fixture makes row offsets, borders, and the scroll origin independently
+// observable. Caret tests vary glyph width and face to expose cell-boundary errors.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createModeState } from "./modes.js";
@@ -271,14 +265,8 @@ function attach(opts: AttachOpts = {}): void {
   termWrap.style.fontFamily = "monospace";
   termWrap.style.padding = opts.padding ?? "0px";
   termWrap.style.lineHeight = `${String(LINE_PX)}px`;
-  // scrollTop belongs to the declared model, like the rects and offsets above
-  // it. A real container with no overflow cannot scroll, so a real browser
-  // clamps `termWrap.scrollTop = 25` straight back to 0 — and the rect-delta
-  // fallback then measures a model row against a live offset of zero, which is
-  // neither the model's answer nor a meaningful one. An own property on this
-  // element (never a prototype patch, so no other element in the page is
-  // affected) keeps the whole coordinate model in one place; it stores 0 by
-  // default, which is what every other test here already assumed.
+  // Stub scrollTop on this container so the browser cannot clamp the model's offset to zero.
+  // The rect fallback needs the offset in the same coordinate model as the rects.
   let scrollTop = 0;
   Object.defineProperty(termWrap, "scrollTop", {
     configurable: true,
@@ -935,10 +923,7 @@ describe("one frame builds a bounded number of rows", () => {
 });
 
 describe("the width cache measures each glyph once per face", () => {
-  // A two-tier cache (a flat array for regular ASCII, a map for everything
-  // else) has one observable: the measurement traffic it suppresses. An 80-cell
-  // row at 60 frames a second is 4800 text-metrics calls a second if a tier
-  // stops hitting, each one a synchronous layout read the browser cannot batch.
+  // Count text measurements to detect cache misses even when the rendered glyphs are identical.
 
   it("measures a repeated ASCII glyph once, however many cells it fills", () => {
     paint({ rows: [row("aaaa")], cursor: [0, 0] });

@@ -4,7 +4,7 @@
 // key is SS3 (ESC O <letter>) in application mode and the bare character in
 // numeric mode (DECKPNM); 0..9 -> SS3 p..y, . -> n, - -> m, + -> k, * -> j,
 // / -> o, Enter -> M. Numpad keys are recognised by KeyboardEvent.code, so every
-// event sets `code`. Content rephrased for licensing compliance.
+// event sets `code`.
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { mapKeyboardEvent as mapKeyboardEventRaw, type KeyboardResult } from "./keyboard.js";

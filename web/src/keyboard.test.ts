@@ -4,8 +4,7 @@
 // xterm-function-keys.html (the xterm-new terminfo column), both at
 // invisible-island.net. Modifier parameter = 1 + bitmask, 1:Shift 2:Alt 4:Ctrl
 // 8:Meta, so Shift=2, Alt=3, Ctrl=5, Ctrl+Shift=6 (the kXX, kXX3, kXX5, kXX6
-// columns). A deviation is recorded as an it.skip asserting the SPEC value, never
-// fixed by editing the expectation. Content rephrased for licensing compliance.
+// columns).
 
 import { describe, it, expect, beforeEach } from "vitest";
 import {

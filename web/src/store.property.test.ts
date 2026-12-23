@@ -44,12 +44,8 @@ describe("LineStore invariants (property)", () => {
   });
 
   it("retained count never exceeds max(cap, screen height) with interleaved screen frames", async () => {
-    // The scroll-only property above never exercises the live-window guard
-    // (win.height stays 0), so scroll bursts above a stale window escaping
-    // the cap slipped past it.
-    // This drives BOTH frame kinds, including bases that jump ahead of and
-    // behind retained content, and asserts the hard bound plus the window's
-    // integrity after every operation.
+    // Interleave screen and scroll frames so jumps and retreats exercise both
+    // the live-window protection and the tail cap after each operation.
     const cap = 50;
     const screenOf = (base: number, height: number): ScreenMessage => ({
       type: "screen",
@@ -175,11 +171,7 @@ describe("LineStore paging invariants (property)", () => {
     return snap(s).map(({ abs }) => abs);
   }
 
-  /**
-   * The first invariant violation, or null. One string per RUN rather than an
-   * expect() per invariant per operation: at 1000 runs the per-op form is >100k
-   * expect() calls and lands on vitest's 2s timeout.
-   */
+  /** Report only the first violation so each generated sequence needs one assertion. */
   function residencyViolation(s: LineStore, label: string, midJump: boolean): string | null {
     const keys = keysOf(s);
     const total = keys.length;
@@ -285,9 +277,7 @@ describe("LineStore paging invariants (property)", () => {
                   ),
                 );
                 next += op.count;
-                // An EMPTY frame is not the batch landing: it applies no line,
-                // so it cannot end the post-jump transient. (The property found
-                // this too — a zero-length scroll after a jump ack.)
+                // An empty scroll frame applies no line and cannot end the post-jump transient.
                 if (op.count > 0) {
                   midJump = false;
                 }

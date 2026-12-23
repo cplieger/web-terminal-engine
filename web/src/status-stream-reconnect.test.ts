@@ -1,8 +1,7 @@
 // The status stream's reconnect decision and its default EventSource adapter. A
-// reconnect needs all three: a permanent close (readyState CLOSED; a transient drop
-// is native EventSource's to retry, and reconnecting would double the streams), a
-// stream the consumer has not closed, and no reconnect already pending (else one
-// drop becomes a storm). The adapter is the factory browsers get.
+// reconnect needs a permanent close (a transient drop is native EventSource's to
+// retry, and reconnecting would double the streams), a stream the consumer has
+// not closed, and no reconnect already pending (else one drop becomes a storm).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 

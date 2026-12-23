@@ -1,8 +1,7 @@
-// Renders web/wire-compatibility.json, the language-neutral wire revision and floor,
-// from WIRE_COMPATIBILITY, so the TypeScript half stays the one source. The file is
-// checked in (wire-manifest.node.test.ts guards drift) because npm and JSR publish
-// the working tree with no build step. It carries no package version: publish sets
-// that after checkout, so an embedded one would stay the 0.1.0 placeholder.
+// Renders web/wire-compatibility.json from WIRE_COMPATIBILITY, so the TypeScript
+// half stays the one source. The file is checked in (wire-manifest.node.test.ts
+// guards drift) because npm and JSR publish the working tree with no build step,
+// and it carries no package version, which publish sets after checkout.
 // web/README.md "Wire compatibility manifest" owns the public contract.
 
 import { WIRE_COMPATIBILITY, type WireCompatibility } from "../wire-compatibility.js";

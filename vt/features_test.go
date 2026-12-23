@@ -2,9 +2,6 @@ package vt
 
 import "testing"
 
-// Tests for the second feature batch: OSC 4 palette, OSC 52 clipboard,
-// mouse mode 1016 (SGR-pixels), DECNKM (?66), and LNM (mode 20).
-
 // --- OSC 4 palette ---
 
 // OSC 4 overrides a palette index; the override reaches the wire color for both
@@ -303,12 +300,8 @@ func TestOSC52QueryEchoesTarget(t *testing.T) {
 	}
 }
 
-// TestOSC52QueryStripsControlRunesFromTarget verifies the OSC 52 query reply
-// strips control runes from the echoed target list. The reply is injected into the
-// PTY as input, so a CR/LF smuggled into an attacker-set target must not survive
-// into the reply, where it would inject a command line (same hardening as the
-// XTWINOPS title report). The existing TestOSC52QueryEchoesTarget uses a
-// control-free target ("p"), so it does not exercise stripUnsafeRunes here.
+// OSC 52 query replies strip controls from the echoed target list because
+// the reply is written to the PTY as input.
 func TestOSC52QueryStripsControlRunesFromTarget(t *testing.T) {
 	s := New(2, 10)
 	s.AllowScreenReport = true
@@ -380,8 +373,7 @@ func TestDecodeBase64Lenient(t *testing.T) {
 
 // --- DECNCSM (?95, no clear on column-mode change) ---
 
-// DECRQM reports the tracked set/reset state of DECNCSM. New() is level 5, so
-// the mode is recognized. (Before this, ?95$p reported 0 "not recognized".)
+// DECRQM reports whether DECNCSM is set or reset at conformance level 5.
 func TestDECNCSMDECRQM(t *testing.T) {
 	s := New(24, 80)
 	s.Write([]byte("\x1b[?95h")) // DECSET DECNCSM

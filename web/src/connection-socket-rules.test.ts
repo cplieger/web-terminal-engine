@@ -282,11 +282,8 @@ function inputSent(sock: MockWS): number[][] {
 }
 
 /**
- * A bounded window for the Blob→ArrayBuffer chain to drain, for assertions that
- * a frame produced NOTHING (real timers required). A positive assertion uses
- * `vi.waitFor`; a negative one cannot (`waitFor` on "nothing happened" passes on
- * its first poll), so the window's failure direction is the safe one: too short
- * is vacuous, never red. 250ms is ~50x the observed conversion cost.
+ * Use real timers to give Blob conversion time to finish before checking for absence.
+ * Polling for absence can pass before conversion finishes.
  */
 async function settleBlobChain(): Promise<void> {
   await new Promise((r) => setTimeout(r, 250));
@@ -979,9 +976,7 @@ describe("connection: binary frame delivery and its failure modes", () => {
     sock.fireMessage(JSON.stringify({ type: "screen" }));
     await settleBlobChain();
 
-    // Server→client text frames were retired in 2026-07 (they were accepted as
-    // unvalidated ServerMessages). Ignoring one is correct; routing it into a
-    // binary decoder makes every stray text frame a logged decode failure.
+    // Ignore server text frames without forwarding them or logging a decode error.
     expect(onMessage).not.toHaveBeenCalled();
     expect(errSpy).not.toHaveBeenCalled();
   });
@@ -1226,13 +1221,8 @@ describe("connection: an unmanaged connection's defaults", () => {
   });
 });
 
-// The lifetime latch, from the side no other suite drives: a ConnectionCallbacks
-// member may call dispose() on the connection that is invoking it, so the
-// connection has to stop where it stands rather than finish the handler it was
-// in. Each case below disposes from inside one callback and asserts the step
-// AFTER that callback never ran. The observables are the injected collaborators
-// (the mode state, the mouse, the renderer's resume seam) and the wire, because
-// those outlive the connection and are where a continued handler would show.
+// A callback may dispose its own connection. Observe the next side effect on
+// the wire or a collaborator to catch a handler that continues after disposal.
 describe("connection: a callback that disposes the connection mid-handler", () => {
   let resyncGesture: ReturnType<typeof vi.fn<() => void>>;
 

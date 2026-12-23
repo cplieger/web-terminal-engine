@@ -11,10 +11,6 @@ import (
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
-// row builds a single-run row of plain text (local helper; the golden test's
-// own `row` lives in wire_golden_test.go and is not shared to keep each file
-// readable on its own).
-
 // maxSafeInteger is the largest integer an I-JSON number carries exactly,
 // 2^53-1 (RFC 7493 section 2.2).
 const maxSafeInteger = 1<<53 - 1
@@ -83,9 +79,8 @@ func TestLinesRange_clampBoundEmpty(t *testing.T) {
 	}
 }
 
-// TestLinesRange_matchesLinesFromWhenUnbounded pins the sibling relationship:
-// with a bound at or above what LinesFrom would return, the two agree exactly.
-// A divergence here means the bounded path drifted from the shipped one.
+// TestLinesRange_matchesLinesFromWhenUnbounded checks that both accessors
+// agree when the bound covers every row LinesFrom would return.
 func TestLinesRange_matchesLinesFromWhenUnbounded(t *testing.T) {
 	h := NewHandler([]string{"true"}, WithScrollbackCapacity(50), WithLogger(nil))
 	fillRing(h, 40)
@@ -252,7 +247,7 @@ func TestEncodedRowSize_matchesEncoder(t *testing.T) {
 // trimmed" marker on the client.
 func TestShrinkToBudget_keepsPrefixAndAtLeastOne(t *testing.T) {
 	small := plainRow("small")
-	huge := oversizedRow(100) // stripped by the ceiling, still ~2 KB
+	huge := oversizedRow(100) // large enough to exercise stripping before budgeting
 
 	t.Run("everything fits", func(t *testing.T) {
 		lines := [][]vt.WireRun{small, small, small}
@@ -413,10 +408,9 @@ func TestPagingDeclaredWhereverReplayTruncates(t *testing.T) {
 				capacity, maxReplayLines)
 		}
 	}
-	// At or below the bound the replay carries the whole ring, so there is nothing
-	// withheld and nothing to page for. Not declaring is then a free choice, and
-	// the handler makes it: a shallow-ring server must not invite the client's
-	// tail flip.
+	// At or below the bound the replay carries the whole ring, so nothing is
+	// withheld and the handler does not declare paging: a shallow ring must not
+	// invite the client's tail flip.
 	for _, capacity := range []int{0, 1, 500, maxReplayLines} {
 		h := NewHandler([]string{"/bin/cat"}, WithScrollbackCapacity(capacity), WithLogger(nil))
 		if h.historyPagingDeclared() {
@@ -439,10 +433,7 @@ func TestHandleResume_boundedReplay(t *testing.T) {
 		wantLines   int
 		wantFirst   uint64
 	}{
-		// The bound is UNCONDITIONAL: a client that asks for nothing still gets
-		// at most maxReplayLines, because the ring is an operator-sized number
-		// (100k by default) and streaming all of it is tens of megabytes written
-		// under one lock.
+		// replayStart owns the server limit when the requested bound is absent.
 		{"an absent bound is still bounded", 20000, -1, 0, maxReplayLines, 3000 - maxReplayLines},
 		{"a client may ask for less", 20000, -1, 1463, 1463, 3000 - 1463},
 		// Nor is the clamp gated on the server declaring paging: a shallow ring
@@ -666,9 +657,8 @@ func TestHistoryControl_gates(t *testing.T) {
 	})
 }
 
-// TestHistoryControl_throttled pins the bucket's effect on the wire: past the
-// burst, a request produces no reply. A client cannot tell that from network
-// loss, which is deliberate.
+// TestHistoryControl_throttled checks that a request beyond the burst
+// allowance produces no reply.
 func TestHistoryControl_throttled(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithScrollbackCapacity(paginationMinRing), WithLogger(nil))
 	h.screen = vt.New(3, 20)
@@ -701,11 +691,8 @@ func TestHistoryControl_throttled(t *testing.T) {
 	}
 }
 
-// TestHandleControl_routesHistory pins the dispatch wiring: a `history` control
-// is RECOGNIZED (so the read loop does not log it as unknown) and reaches the
-// handler. An unrecognized control on an older server is exactly the
-// "unsupported" answer a newer client infers from the missing capability bit,
-// which is why recognition here is the whole difference.
+// TestHandleControl_routesHistory checks that a history control is
+// recognized and produces a scroll reply for the requested range.
 func TestHandleControl_routesHistory(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithScrollbackCapacity(paginationMinRing), WithLogger(nil))
 	h.screen = vt.New(3, 20)

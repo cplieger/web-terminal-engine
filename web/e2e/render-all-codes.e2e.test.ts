@@ -83,8 +83,7 @@ test.describe("all-codes display conformance (engine wire → real chromium → 
       engine.renderer.updateFontMetrics();
       engine.renderer.handleScreen(msg);
     }, frameBytes);
-    // render.ts batches DOM writes across rAF frames; wait until every
-    // manifest row's div exists (deterministic, replaces a fixed sleep).
+    // Wait for all manifest rows because the renderer flushes in an animation frame.
     await waitForRows(page, manifest.length);
 
     // Dump the computed style of every NON-BLANK span per row, in DOM order.

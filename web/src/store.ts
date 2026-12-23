@@ -17,18 +17,17 @@ const MAX_LINES = COMPATIBILITY_TAIL_CAP;
 
 /**
  * Shape version of a persisted snapshot; `fromSnapshot` discards any other, so a
- * stale snapshot costs one full resume instead of being misread. An OPTIONAL
- * field whose absence means the old behaviour needs no bump (`unconfirmedFrom`):
- * the test is that a previous release's entry still hydrates to the same store.
+ * stale snapshot costs one full resume instead of being misread. Bump it when a
+ * previous release's entry would no longer hydrate to the same store.
  */
 const SNAPSHOT_VERSION = 1;
 
 /**
- * A persisted line store as plain, structuredClone-safe data. Deliberately
- * absent: the live window (`inWindow()` exempts its rows from the staleness
- * guard and from eviction, so a stale one misbehaves; the first screen frame
- * restores it), `serverOldest` (the next resumeAck supplies it) and the
- * alternate screen (not history).
+ * A persisted line store as plain, structuredClone-safe data. Absent: the live
+ * window (`inWindow()` exempts its rows from the staleness guard and from
+ * eviction, so a stale one misbehaves; the first screen frame restores it),
+ * `serverOldest` (learned from a resumeAck that includes bounds) and the
+ * ephemeral alternate grid.
  */
 export interface StoreSnapshot {
   /** Shape version; must equal SNAPSHOT_VERSION or the snapshot is discarded. */
@@ -96,11 +95,9 @@ function isWireRunArray(value: unknown): value is WireRun[] {
 }
 
 /**
- * evictionBatch is how many lines an at-cap eviction pass nominally frees: 1 for
- * tiny test stores, 256 for the real 5000-line store. Each evicted line removes a
- * DOM row from the top of the scroller and invalidates the whole scrolled layer
- * (WebKit re-rasterizes its tiles), so batching shifts the layer once per batch.
- * Headroom comes from history only, never the live window.
+ * evictionBatch is the target batch size for tail eviction. WebKit re-rasterizes
+ * the scrolled layer when top rows are removed, so batching reduces those
+ * invalidations. Headroom comes from history only, never the live window.
  */
 function evictionBatch(maxLines: number): number {
   return Math.min(256, Math.max(1, Math.floor(maxLines / 16)));
@@ -239,9 +236,7 @@ export class LineStore {
   /**
    * The keys held as BROWSE CACHE, a subset of `lines`' keys: membership, size
    * and eviction candidates all read it, so every query is O(cache), never
-   * O(span) (a replay-jump hull can span millions of indices). Not a guard-2
-   * bypass. Invariant `browse ⊆ lines.keys()`: `forget` is the only deletion path
-   * and deletes from both.
+   * O(span) (a replay-jump hull can span millions of indices).
    */
   private browse = new Set<number>();
 
@@ -278,10 +273,9 @@ export class LineStore {
   private supersededBelow = -1;
 
   /**
-   * Memo for `retainedRanges()`: the scroll seam asks on every scroll event and
-   * the renderer on every flush, and coalescing sorts the residency (95 us at
-   * 4500 rows). Cleared by the only insertion (`applyLine`), the only deletion
-   * (`forget`) and `reset`; a snapshot hydrate builds a store with no memo yet.
+   * Memo of the coalesced ranges, so scroll and flush paths reuse the sorted keys.
+   * Cleared by the only insertion (`applyLine`), the only deletion (`forget`) and
+   * `reset`, so gap markers and history requests use current bounds.
    */
   private rangesMemo: Interval[] | null = null;
 
@@ -1141,8 +1135,7 @@ export class LineStore {
     if (!Array.isArray(runs)) {
       return;
     }
-    // Guard 5: identical content is a no-op (no DOM churn). Guards 4, 6, 8 and 9
-    // live at the callers and the renderer.
+    // Identical rows skip dirty tracking to avoid a needless DOM rebuild.
     const existing = this.lines.get(abs);
     if (existing !== undefined && rowEqual(existing, runs)) {
       return;

@@ -346,8 +346,8 @@ func TestHistoryRelayoutComposesChangesBeforeOneFrame(t *testing.T) {
 	checkWidened(t, "undeclared", undecl, below+2, true)
 }
 
-// TestHistoryRelayoutSkippedAtZeroCapacity: with no retained history the
-// server re-wraps only the screen, as before, and sends no supersede.
+// TestHistoryRelayoutSkippedAtZeroCapacity checks that resizing with no
+// retained history re-wraps the screen without sending a supersede.
 func TestHistoryRelayoutSkippedAtZeroCapacity(t *testing.T) {
 	p := newRelayoutProbe(t, WithScrollbackCapacity(0))
 	p.h.handlePTYData([]byte(relayoutText))

@@ -1,9 +1,8 @@
-// Decoder tests for fields the other wire suites leave unpinned: little-endian
-// colour words, an OSC 8 URI inside a run, the sparse row array's declared height,
-// the bell flag, the full modes bitmap, and the payload-less pong and unknown
-// frames. The frames are built from the layout of terminal/wire_binary.go, so
-// encode-then-decode is a real round trip. wire-v2.test.ts and wire.test.ts write
-// every colour as -1, the same in either byte order, and set no url length.
+// Decoder tests with non-default little-endian colour words, a nonempty OSC 8 URI
+// inside a run, the sparse row array's declared height, the bell flag, the full
+// modes bitmap, and the payload-less pong and unknown frames. Fixtures construct
+// frames from the layout in terminal/wire_binary.go; wire-golden.node.test.ts
+// checks frames the Go encoder emits.
 
 import { describe, it, expect, vi } from "vitest";
 import { decodeWireBinary } from "./wire-binary.js";

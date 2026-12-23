@@ -148,12 +148,8 @@ export function installRowGeometry(opts: {
   const mode = opts.offsets ?? "documentOrder";
   const reconcile = opts.reconcile ?? "synchronous";
   const prevOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
-  // A prototype patch reaches every element in the page for as long as it is
-  // installed, the runner's own DOM included, and rows are built by the renderer
-  // AFTER this call so a per-element assignment cannot cover them. Containment
-  // is the next best thing: answer only for descendants of the fixture's own
-  // container and let everything else fall through to the browser's real
-  // offsetTop.
+  // Rows are built after this call. Patch the prototype to cover future rows,
+  // and use native geometry for elements outside this fixture.
   Object.defineProperty(HTMLElement.prototype, "offsetTop", {
     configurable: true,
     get(this: HTMLElement): number {

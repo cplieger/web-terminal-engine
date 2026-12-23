@@ -69,9 +69,8 @@ export interface HistoryScrollController extends ScrollController {
    */
   scrollBy(deltaPx: number): number;
   /**
-   * Ends a press and its quiet window and forgets an owed pin, without
-   * pinning, for a view about to show another session. Optional, so an
-   * earlier implementation still type-checks; the factory's always has it.
+   * Clears the press, quiet window and owed pin without pinning before a session switch.
+   * Optional for supplied controllers. createScrollController always provides it.
    */
   dropPress?(): void;
 }

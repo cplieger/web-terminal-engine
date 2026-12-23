@@ -242,9 +242,8 @@ func TestComputeStatusPausedStateDoesNotStealLatch(t *testing.T) {
 	}
 }
 
-// TestComputeStatusPausedStateStandsAloneWithoutLatch guards the other side of
-// the exception: state 4 is still a status in its own right. With no latch to
-// defer to, a paused report is the session's status exactly as before.
+// TestComputeStatusPausedStateStandsAloneWithoutLatch: with no latch to defer to,
+// a paused report (state 4) is the session's status in its own right.
 func TestComputeStatusPausedStateStandsAloneWithoutLatch(t *testing.T) {
 	m := NewSessionManager(catFactory, WithStatusClassifier(inputClassifier))
 	t.Cleanup(func() { shutdownManager(t, m) })

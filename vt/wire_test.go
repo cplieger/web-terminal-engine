@@ -96,11 +96,8 @@ func TestWireRunAllAttributes(t *testing.T) {
 	}
 }
 
-// TestRenderRowWireRejectsOutOfRangeRow verifies the row-bounds guard:
-// a row index equal to Height returns nil, while the last valid row is non-nil.
-// The last row is given content first, because a row of nothing but padding
-// legitimately encodes to zero runs now (trimTrailingBlanks) — so an empty
-// screen could not tell the bounds guard apart from the trim.
+// An out-of-range row returns nil. Seed the last valid row with content
+// so padding trim cannot produce the same result for a valid row.
 func TestRenderRowWireRejectsOutOfRangeRow(t *testing.T) {
 	s := New(3, 8) // valid rows 0..2
 	s.Write([]byte("\x1b[3;1Hx"))
@@ -144,9 +141,7 @@ func TestRenderRowWireWidePlaceholder(t *testing.T) {
 	s := New(3, 10)
 	s.Write([]byte("A漢B"))
 	got := wireRowText(s.RenderRowWire(0))
-	// Exact, not Contains: the row's six trailing padding cells never reach
-	// the wire (trimTrailingBlanks), so this pins both the placeholder and the
-	// trim in one comparison.
+	// Trailing padding is omitted, so the expected wire text ends at 'B'.
 	if got != "A漢\uFFFFB" {
 		t.Errorf("wire row = %q, want %q", got, "A漢\uFFFFB")
 	}
@@ -398,8 +393,8 @@ func allocRowScreen(width int, text string) *Screen {
 // allocation rate at 0.05: strings.Builder doubling adds a few, while per-column
 // work would measure 1.0.
 func TestRenderRowWireAllocationCountDoesNotScaleWithRowWidth(t *testing.T) {
-	// A per-column allocation rate this far below 1 cannot be per-column work.
-	// Measured worst case across these classes is 0.0083 (wide_cjk).
+	// Allow occasional buffer growth while catching allocation counts that scale
+	// with the column count.
 	const maxAllocsPerColumn = 0.05
 
 	widths := []int{40, 80, 200, 400, 1000}
@@ -510,16 +505,13 @@ func TestRenderRowWireAllocationCountIsChargedPerRunNotPerColumn(t *testing.T) {
 	}
 }
 
-// TestRenderRowWireAllocationCountByContentClass bounds each content class at 80
-// columns (blank 3, ASCII 11, per-cell color 90) with headroom, since autolink
-// varies under -race; exact counts are logged.
+// An 80-column row has a per-class allocation budget for the render path.
 func TestRenderRowWireAllocationCountByContentClass(t *testing.T) {
 	const width = 80
 
 	classes := map[string]struct {
 		text string
-		// max is the measured count plus 6 (plus 10 for the autolink class,
-		// whose regexp pool makes it the only irreproducible one).
+		// The autolink limit allows extra headroom for regexp pool variation.
 		max float64
 	}{
 		"blank_row":               {"", 9},

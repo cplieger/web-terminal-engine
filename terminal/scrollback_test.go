@@ -91,14 +91,8 @@ func TestScrollbackRing_WrapAround(t *testing.T) {
 	}
 }
 
-// TestScrollbackRing_AbsoluteIndices verifies the absolute-index accounting
-// that the resume protocol depends on: Committed advances monotonically,
-// OldestIndex tracks eviction, and indices never repeat.
-//
-// Each case builds its own ring and appends the whole history it asserts on,
-// so any one of them runs alone under -run. An earlier shape shared one ring
-// across the cases, which read as three named cases while being three stages
-// of one — the later two could not be run or diagnosed by themselves.
+// Resume depends on monotonic committed indices and an oldest index that
+// tracks evictions. Each case builds its own ring so it runs alone under -run.
 func TestScrollbackRing_AbsoluteIndices(t *testing.T) {
 	// ringOf returns a capacity-5 ring holding n committed lines, appended in
 	// the two batches the eviction boundary needs (3, then 4).

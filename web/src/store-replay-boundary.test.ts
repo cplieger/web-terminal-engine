@@ -1,9 +1,5 @@
-// The resume replay boundary: a row is claimable only once the server has
-// committed it at that absolute index. A screen-frame row at `base + y` is a
-// position the app repaints, so claiming it means the server, which replays
-// strictly above the claim, never corrects the drawn copy; it surfaces as
-// scrollback, a frozen input box above the live region after a reattach. Every
-// case except the two labelled invariants fails if provisional rows are claimed.
+// A client can claim only committed indices. Screen-frame rows are provisional:
+// claiming one suppresses its replay and can freeze repainted content in scrollback.
 
 import { describe, it, expect } from "vitest";
 import { LineStore } from "./store.js";
@@ -49,8 +45,7 @@ describe("replayBoundary: what the store will not ask for again", () => {
     s.applyScreen(screenMsg(100, 24));
 
     expect(s.highestIndex()).toBe(123);
-    // The window occupies [100, 124). None of it is claimable, so the boundary is
-    // the last committed line below it. This is the whole fix in one assertion.
+    // The window starts at 100, so 99 is the last committed index the client can claim.
     expect(s.replayBoundary()).toBe(99);
   });
 
@@ -167,8 +162,7 @@ describe("replayBoundary: across persistence", () => {
   });
 
   it("treats a snapshot without the field as all-confirmed", () => {
-    // The compatibility case: an entry written before the field existed. Absent
-    // means the pre-existing behaviour, so the whole tail reads as claimable.
+    // A snapshot without a replay floor uses its highest retained index as the claim.
     const s = new LineStore();
     s.applyScroll(scrollMsg(0, 20));
     s.applyScreen(screenMsg(20, 4));
@@ -258,12 +252,8 @@ describe("replayBoundary: the floor must never wedge", () => {
 
 describe("replayBoundary: interaction with the replay-jump prediction", () => {
   it("predicts no jump when the boundary sits below everything held", () => {
-    // The lower wire value made `sentHaveThrough < oldest` reachable in an
-    // ordinary shape: a post-ED3 store has `oldest === win.base` and claims
-    // `win.base - 1`. The prediction correctly declines, because the stranded band
-    // is `keys <= sentHaveThrough` and is therefore empty, so the reclassify and
-    // the budget pass it gates would both be no-ops. Asserted so the reasoning is
-    // pinned rather than inferred from a passing suite.
+    // After ED3, a claim below the oldest held index strands no retained rows.
+    // The replay jump therefore has no band to reclassify.
     const s = new LineStore();
     s.applyScroll(scrollMsg(0, 100));
     s.applyScreen({ ...screenMsg(100, 24), scrollbackCleared: true });
@@ -288,7 +278,7 @@ describe("replayBoundary: interaction with the replay-jump prediction", () => {
   });
 
   it("still predicts a jump when the boundary does cover held rows", () => {
-    // The counterpart, so the case above is not read as "the prediction is dead".
+    // A replay jump still reclassifies a band when the sent claim covers retained rows.
     const s = new LineStore();
     s.applyScroll(scrollMsg(0, 100));
     expect(s.replayBoundary()).toBe(99);

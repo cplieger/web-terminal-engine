@@ -1,9 +1,6 @@
-// The resume-ack budget pass's CONTAINMENT decision, in both directions: a
-// FOLLOWING viewport drains a disposable band to `prefetchThreshold`, a reader
-// in history keeps `browseCacheCap`. `following` is an INPUT from the renderer,
-// the only layer that knows; inferring it from `win.base` or cache membership
-// was wrong in each direction. The last case is a reader whose anchor row is
-// not held.
+// Following uses the prefetch target and holding uses the browse cache cap.
+// The renderer supplies following because neither the window base nor cache
+// membership identifies the reader's intent.
 
 import { describe, it, expect } from "vitest";
 import { BROWSE_CACHE_CAP, LineStore, PREFETCH_THRESHOLD } from "./store.js";
@@ -77,16 +74,12 @@ describe("resume-ack budget pass: containment for a following reader", () => {
     // accepts that remainder as stated overshoot, so the ceiling is
     // `2 * prefetchThreshold + 1` (the invariant store.ts asserts statically).
     expect(s.browseCacheSize()).toBeLessThanOrEqual(2 * PREFETCH_THRESHOLD + 1);
-    // The regression, as the number it actually produced: 2500 retained, the
-    // whole cache cap, is ~1500 unaccounted lines past that ceiling.
     expect(s.browseCacheSize()).toBeLessThan(BROWSE_CACHE_CAP);
   });
 
   it("keeps the full cache for a reader in history whose anchor row is NOT held", () => {
-    // The reader's anchor sits in a hole between two retained runs (a cache hole,
-    // or an armed restore whose row was since dropped). Where the reader is does
-    // not depend on that row being resident: answering by membership drains the
-    // cache and loses the reader's depth (801 rows kept instead of the cap).
+    // A reader can hold an anchor in a gap. Inferring follow from cache membership
+    // would drain the cache behind that reader.
     const s = new LineStore();
     s.applyScroll(scrollMsg(0, 1200));
     s.applyScroll(scrollMsg(1400, 1600));
@@ -125,11 +118,8 @@ describe("resume-ack budget pass: containment for a following reader", () => {
       following: false,
     });
 
-    // Asserted as the CAP exactly, the contract for a reader inside the band.
-    // A range assertion is not enough here: taking the small target instead
-    // leaves 2304, because the viewport exemption protects most of the band and
-    // the pass accepts the rest as stated overshoot, so `> 500` and even
-    // `> 2 * PREFETCH_THRESHOLD + 1` both hold for the WRONG behavior.
+    // The small target also permits overshoot for protected rows. Assert the
+    // exact cache cap to distinguish the holding case.
     expect(s.browseCacheSize()).toBe(BROWSE_CACHE_CAP);
   });
 });

@@ -151,12 +151,8 @@ func TestExitOutcomeBeforeExitIsClean(t *testing.T) {
 	}
 }
 
-// TestServerInitiatedShutdownIsExitedNotCrashed is the case the whole rule turns
-// on, asserted deliberately: a session the SERVER ended reports exited, even
-// though the child is killed and its wait status is signalled. The sleeping
-// child never gets a chance to exit on its own, so every path here — the
-// cancelled context's SIGKILL, the PTY-close SIGHUP — is server-caused. If this
-// case ever reported crashed, one operator restart would light up every tab.
+// Server-initiated teardown must report exited even when it terminates a
+// live child. Otherwise routine teardown would mark sessions as crashes.
 func TestServerInitiatedShutdownIsExitedNotCrashed(t *testing.T) {
 	cases := []struct {
 		name string
@@ -254,12 +250,8 @@ func requireLive(t *testing.T, h *Handler) {
 	}
 }
 
-// TestCrashedOutranksEveryProgressStateAndLatch pins the precedence rule the new
-// status has to obey: a dead process's status is its exit, whatever the program's
-// last progress state said and whatever the tracker had latched. The
-// failed/warning progress states are in the table on purpose — they are the two
-// statuses most easily confused with a crash, and a session that reported failed
-// and then exited 0 is exited, not crashed.
+// A process exit controls status regardless of the last progress state or
+// notification latch. An earlier progress error can precede a clean exit.
 func TestCrashedOutranksEveryProgressStateAndLatch(t *testing.T) {
 	progressStates := []struct {
 		name  string

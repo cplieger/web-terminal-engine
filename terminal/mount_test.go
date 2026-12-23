@@ -124,11 +124,8 @@ func TestMountAPIWiresManagerHandlers(t *testing.T) {
 		t.Errorf("fresh manager listed %d sessions, want 0", len(infos))
 	}
 
-	// A plain (non-upgrade) GET with an unknown session id gets Accept's 426
-	// through the same mount — the SAME answer a known id gives, so a probe
-	// cannot distinguish session existence (the old 404-vs-426 oracle). A
-	// real WebSocket dial to an unknown id gets the accepted-then-closed 4004
-	// treatment (TestWebSocketUnknownSessionClosesDefinitively).
+	// A plain GET for an unknown session must reach WebSocket Accept and return
+	// 426. TestWebSocketUnknownSessionClosesDefinitively covers an actual upgrade.
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, WSPath+"?session=nope", nil))
 	if rec2.Code != http.StatusUpgradeRequired {

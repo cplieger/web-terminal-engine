@@ -288,14 +288,11 @@ func TestLogID_neverEmitsAFullToken(t *testing.T) {
 	}
 }
 
-// TestLogID_neverEmitsInvalidUTF8 covers the population SessionID gained when
-// the wire and query-param ids became typed: a client picks its own resume id,
-// so LogID's input is not always crypto-random hex. A blind 8-byte cut through
-// a multi-byte rune would put invalid UTF-8 into every consumer's log stream —
-// a JSON handler silently rewrites it to U+FFFD, a text handler emits the
-// broken bytes raw — so the cut must land on a rune boundary. The output stays
-// a byte prefix (never re-encoded), and it may therefore be SHORTER than 8
-// bytes, which is the correct trade: less token exposure, never more.
+// TestLogID_neverEmitsInvalidUTF8: a client picks its own resume id, so LogID's
+// input is not always crypto-random hex, and a blind 8-byte cut through a
+// multi-byte rune would put invalid UTF-8 into every consumer's log stream. For
+// a long valid id without unsafe runes, the part before the ellipsis must be a
+// valid UTF-8 prefix of at most eight bytes.
 func TestLogID_neverEmitsInvalidUTF8(t *testing.T) {
 	for _, id := range []SessionID{
 		"日本語文字列",     // every rune 3 bytes: cut at 8 splits one
@@ -345,14 +342,8 @@ func TestLogID_neutralizesClientChosenBytes(t *testing.T) {
 	}
 }
 
-// TestWirePairNamesTheBehindHalf pins what the keyed pair buys. Every check in
-// the comparator is symmetric in shape, so the compatible-or-not VERDICT
-// survives a transposition; the REASON does not. With the two halves passed
-// positionally, a swapped call reported the Go half behind when the TS half
-// was, sending a release gate to bump the wrong pin — the same misdiagnosis the
-// comparator already refuses to commit for garbage input. Named fields make the
-// roles unswappable at the call site, and this asserts the diagnosis follows
-// them.
+// The verdict stays incompatible when the behind side changes. The reason
+// must identify which side is behind so a caller updates the correct pin.
 func TestWirePairNamesTheBehindHalf(t *testing.T) {
 	behindGo := WirePair{
 		Server: WireEnd{Rev: 3, MinPeer: 1},

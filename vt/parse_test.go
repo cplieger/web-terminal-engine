@@ -497,3 +497,44 @@ func TestDECALNResetsRegionAndMargins(t *testing.T) {
 		t.Errorf("DECRQSS DECSLRM after DECALN = %q, want %q (full width)", got, want)
 	}
 }
+
+// RIS homes the cursor and signals a scrollback clear.
+func TestRIS_HomesCursorAndClearsScrollback(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[5;5H"))
+	s.Write([]byte("\x1bc")) // RIS
+	if row, col := s.CursorPos(); row != 0 || col != 0 {
+		t.Errorf("RIS left cursor at %d,%d, want 0,0", row, col)
+	}
+	if !s.scrollbackCleared {
+		t.Errorf("RIS did not set ScrollbackCleared")
+	}
+}
+
+// RI clears the pending-wrap state.
+func TestRI_ClearsPendingWrap(t *testing.T) {
+	s := New(5, 3)
+	s.Write([]byte("ABC")) // fills the row; pendingWrap armed at the right margin
+	if !s.pendingWrap {
+		t.Fatalf("precondition: pendingWrap should be armed after filling the row")
+	}
+	s.Write([]byte("\x1bM")) // RI
+	if s.pendingWrap {
+		t.Errorf("RI did not clear pendingWrap")
+	}
+}
+
+// DECALN (ESC # 8) fills the screen with 'E' and homes the cursor.
+func TestDECALN(t *testing.T) {
+	s := New(3, 4)
+	s.Write([]byte("\x1b[2;2H")) // move cursor off home
+	s.Write([]byte("\x1b#8"))
+	for y := range 3 {
+		if got := s.RowString(y); got != "EEEE" {
+			t.Errorf("DECALN row %d = %q, want EEEE", y, got)
+		}
+	}
+	if row, col := s.CursorPos(); row != 0 || col != 0 {
+		t.Errorf("DECALN left cursor at %d,%d, want 0,0", row, col)
+	}
+}

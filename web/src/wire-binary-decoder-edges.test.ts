@@ -1,8 +1,5 @@
-// Two of the decoder's drop paths, told apart by their diagnostic: both return
-// null, and the diagnostic is all an operator has when a session loses frames.
-// "undersized" is a message shorter than the header; "malformed/truncated" is one
-// whose payload the decoder cannot read. The frames are built from the layout in
-// wire-binary.ts's header, as wire-binary-frames.test.ts does.
+// Distinguish an undersized header from an unreadable payload by its diagnostic.
+// Both return null, so the result alone cannot distinguish them.
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 

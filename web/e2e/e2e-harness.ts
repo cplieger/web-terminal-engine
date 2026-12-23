@@ -67,13 +67,8 @@ export const HARNESS = `<!doctype html><html><head><meta charset="utf-8"><style>
   #wrap { font: 16px/1.25 "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
           color: var(--text); background: var(--bg); padding: 4px; width: 400px;
           position: relative; /* the caret overlay positions against termWrap */ }
-  /* position: relative + the wrap padding replicate web-terminal-ui's
-     production stylesheet (.term-output is a positioned child of a padded
-     .term): rows then report offsetTop in OUTPUT space, not termWrap space,
-     which is exactly the coordinate-space mismatch that floated the caret
-     overlay 4px above every glyph in production while an unpositioned,
-     unpadded harness hid it. Keep both so overlay geometry is asserted
-     against the real coordinate topology. */
+  /* Position #out inside the padded wrapper so row offsets are relative to #out.
+     Without both, the harness can hide an offset error in the caret overlay. */
   #out { white-space: pre; position: relative; }
   /* Load-bearing caret-overlay geometry, mirroring web-terminal-ui's
      02-terminal.css (the harness carries no UI bundle): the engine positions
@@ -89,12 +84,8 @@ export const HARNESS = `<!doctype html><html><head><meta charset="utf-8"><style>
 </body></html>`;
 
 /**
- * waitForRows waits until the renderer's rAF-batched flush has materialized at
- * least `n` row divs under #out. Deterministic replacement for the fixed
- * waitForTimeout sleeps, which flaked under parallel-worker CPU contention
- * (a starved rAF left the read racing the flush). The flush callback is
- * synchronous JS, so once the polled predicate sees the row count the WHOLE
- * flush — including the caret-overlay positioning at its end — has completed.
+ * Waits for at least `n` rows under #out. On a fresh grid, that count appears
+ * after the synchronous frame callback also positions the caret.
  */
 export async function waitForRows(page: Page, n: number): Promise<void> {
   await page.waitForFunction((want: number) => {

@@ -20,11 +20,8 @@ describe("wire-binary: truncated and oversized frames", () => {
   });
 
   it("returns null for screen message with numChanged claiming more rows than present", () => {
-    // Provide a COMPLETE 27-byte v2 screen header claiming 100 changed rows but
-    // append no row payloads. The decoder reads the header, then the first
-    // per-row read runs past the buffer -> RangeError -> null. (The `base` field
-    // at bytes 9-16 is what a v1-era buffer omitted; the fields below sit after
-    // it, matching the offsets the Go encoder writes.)
+    // Supply a complete screen header claiming 100 changed rows and no row payload.
+    // The decoder must drop the frame when the first row read overruns it.
     const buf = new ArrayBuffer(27);
     const view = new DataView(buf);
     view.setUint8(0, 0); // MSG_SCREEN

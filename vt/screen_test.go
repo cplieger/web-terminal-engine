@@ -324,14 +324,9 @@ func TestExitAltScreen1049RestoresPen(t *testing.T) {
 	}
 }
 
-// TestExitAltScreen47SharesPen verifies modes 47 and 1047 share the SGR pen with
-// the main screen in BOTH directions: not reset on entry, and not restored on
-// exit. Neither DECRESET 47 nor DECRESET 1047 carries a "restore cursor as in
-// DECRC" clause in xterm ctlseqs — only 1048 and 1049 do — so an attribute set
-// inside a mode-47 session stays set after the switch back.
-//
-// Guards the mode gate on the pen restore in exitAltScreen. Without it the
-// restore ran for every mode, and bold+underline came back as bold alone.
+// Modes 47 and 1047 share the main screen's SGR pen on entry and exit.
+// xterm ctlseqs specifies a DECRC-style restore for 1048 and 1049,
+// so an SGR attribute set in a mode-47 or mode-1047 session persists.
 func TestExitAltScreen47SharesPen(t *testing.T) {
 	for _, mode := range []int{47, 1047} {
 		t.Run(fmt.Sprintf("mode%d", mode), func(t *testing.T) {
@@ -541,10 +536,7 @@ func TestScreenWriteAllocationCountIsIndependentOfSequencePayloadLength(t *testi
 			return "\x1b[" + strings.Repeat("1;", n) + "1mx\r"
 		},
 	}
-	// n=64 rather than 4 is the baseline: a handful of bytes can sit under a
-	// size class the allocator rounds up to, so the first step is a step in the
-	// ALLOCATOR and not in this package (dcs_decrqss_query measured 1 at n=4 and
-	// 2 from n=64 up). n=4 is still measured and logged, just not the baseline.
+	// Use the 64-byte baseline to skip a size-class step at very short lengths.
 	lengths := []int{4, 64, 1024, 4000}
 
 	for name, build := range sequences {
@@ -651,16 +643,13 @@ func TestScrollAllocationCostIsOneRowPerLineAtEveryWidth(t *testing.T) {
 	}
 }
 
-// TestScrollbackDrainAllocationCostIsBoundedPerScrolledLine pins the
-// full-screen scroll a shell produces, writing and draining as the flush loop
-// does. The per-line cost is a small bound (measured 8 to 11 by width) that
-// does not grow with lines per write.
+// Full-screen scrollback draining has a bounded allocation cost per line,
+// independent of how many lines arrive in one write.
 func TestScrollbackDrainAllocationCostIsBoundedPerScrolledLine(t *testing.T) {
 	// Deliberately generous: the point is that the number is a small constant
 	// per line, not that it is any particular value.
 	const maxAllocsPerLine = 16.0
-	// A tenfold width increase may add this much per line and no more. Measured
-	// premium is 3 (8.02 to 11.02), all of it strings.Builder growth steps.
+	// Bound the extra allocations per line when the width grows tenfold.
 	const maxWidthPremium = 4.0
 
 	widths := []int{40, 400}

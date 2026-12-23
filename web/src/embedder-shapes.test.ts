@@ -1,5 +1,4 @@
-// Shapes an embedder wrote against the published API before touch input: each
-// must still type-check (typecheck:tests compiles this file) and work.
+// Published embedder shapes must type-check and run without a touch-input implementation.
 import { describe, it, expect } from "vitest";
 import { createModeState, POWER_ON_MODES } from "./modes.js";
 import {

@@ -80,13 +80,8 @@ interface Frames {
   pumpUntilIdle: (limit?: number) => number;
   pending: () => number;
   install: () => void;
-  /** Queue the next callback but return no handle, so the renderer's record of a
-   *  scheduled frame is lost while the callback itself still runs. This is how the
-   *  canary's target state gets built: rows owed, the module's `pendingFrame` slot
-   *  empty, not alt, the error streak below the cap. That state is unreachable
-   *  through the renderer's own paths — which is the invariant the canary asserts —
-   *  so the only honest way to test the assertion is to break the environment it
-   *  trusts, rather than to add a test-only export to a published API. */
+  /** Withhold the next animation-frame handle while still queueing its callback.
+   *  With rows already queued, the test reaches the stall check with no recorded frame. */
   loseNextHandle: () => void;
 }
 
@@ -286,12 +281,8 @@ describe("handleScrollPosition drain recovery", () => {
   });
 
   it("re-arms the retry when anything clears the streak, so it is not one per attachment", () => {
-    // The defect this guards: carrying the spent-retry state in a flag beside the
-    // streak meant clearing it at every site that clears the streak, and two of
-    // the five were missed. One give-up plus one scroll then disabled the resume
-    // for the rest of the attachment, and nothing could see it — that state
-    // presents to the canary as a plain give-up. A rebuild is the cheapest of the
-    // clearing paths, and a tab switch performs one.
+    // Rebuild must restore the scroll retry after a drain has spent it.
+    // Otherwise the next stalled queue stays unpainted until another frame arrives.
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       const store = populated(900);

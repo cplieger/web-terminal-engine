@@ -97,11 +97,9 @@ func TestPinger_continuesBackoffBelowFailureThreshold(t *testing.T) {
 	}
 }
 
-// TestPinger_cancelsConnectionAtFailureThreshold verifies the connection is
+// TestPinger_cancelsConnectionAtFailureThreshold checks that the connection is
 // declared dead exactly when consecutive failures reach maxConsecutiveFailures:
-// handlePingFailure returns stop=true and calls cancel. Pins the >= boundary so
-// flipping it to > (one failure too lenient) or to < (cancels immediately) is
-// caught.
+// handlePingFailure returns stop=true and calls cancel.
 func TestPinger_cancelsConnectionAtFailureThreshold(t *testing.T) {
 	p := &pinger{stat: newPingStat(), logger: slog.Default(), consecFails: maxConsecutiveFailures - 1}
 	ctx, cancel := context.WithCancel(t.Context())

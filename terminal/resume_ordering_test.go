@@ -248,12 +248,8 @@ func nextFrame(frames <-chan []byte, timeout time.Duration) []byte {
 	}
 }
 
-// dispatchProbe is one independent subject for the generation-gate cases: a
-// handler, a socket registered in its client registry, a pump draining that
-// socket, and a builder for frames captured against the CURRENT generation.
-// Each case builds its own, so no case inherits another's wire position — the
-// cases below were once ordered phases over one socket, which made every
-// failure after the first a misattribution.
+// dispatchProbe gives each generation-gate case its own handler, socket
+// and frame pump so no case inherits unread frames from another.
 type dispatchProbe struct {
 	h       *Handler
 	sws     *websocket.Conn
@@ -321,10 +317,8 @@ func (p *dispatchProbe) staleFrame() *flushFrame {
 // clipboard is a consumed one-shot no later frame will carry.
 func TestDispatchFrame_StaleFrameDropsStateKeepsDurable(t *testing.T) {
 	t.Run("stale frame delivers durables in order, drops state", func(t *testing.T) {
-		// Order is asserted strictly: first the frame's clipboard, then its
-		// scroll. A write-everything-on-mismatch mutant delivers modes first
-		// and fails here; a drop-everything mutant delivers nothing and fails
-		// too.
+		// Read strictly in order. The first two payloads must be clipboard
+		// and scroll, so an unexpected state frame or a missing durable fails.
 		p := newDispatchProbe(t)
 		p.h.dispatchFrame(p.staleFrame())
 
@@ -614,14 +608,10 @@ func wireFrameMaxCounter(b []byte) (maxCounter int, full bool) {
 var tickCounterRe = regexp.MustCompile(`T(\d+)`)
 
 func TestResumeBatch_AtomicOnTheSocketUnderLiveOutput(t *testing.T) {
-	// Each round sends a resume and stops reading under an unthrottled
-	// emitter, so the batch's writes block mid-sequence and live flushes get
-	// a real window to misorder; a loopback reader drains too fast to open
-	// one. Oracles: I1, between the resumeAck and the batch's window frame
-	// only modes/title (and transport acks) may appear; I4, no FULL screen
-	// frame may carry a max T<n> below the highest already delivered.
-	//
-	// The emitter is bounded so one that outlives the test still ends.
+	// Pause reads while the child emits counters to create backpressure
+	// during resume. Between the ack and the resume window, allow modes,
+	// title and transport frames. A full screen with a counter must not
+	// move below the highest counter received. The child's loop is finite.
 	_, ws, cleanup := dialOwnHandler(t,
 		[]string{"/bin/sh", "-c", `i=0; while [ "$i" -lt 2000000 ]; do i=$((i+1)); echo T$i; done`})
 	defer cleanup()
@@ -707,8 +697,7 @@ func TestResumeBatch_AtomicOnTheSocketUnderLiveOutput(t *testing.T) {
 		bootstrapResume(t, ws, "s-atomic")
 		time.Sleep(600 * time.Millisecond)
 
-		// Drain: find this round's resumeAck, then apply I1 until the batch
-		// window and I4 to every full screen frame until the stream quiets.
+		// Drain to this resume's ack before checking batch ordering and screen counters.
 		for acks < round+2 {
 			msg := readOne(10 * time.Second)
 			if msg == nil {
@@ -895,14 +884,9 @@ drain:
 }
 
 func TestResume_SnapshotRepaintForcesFullPostBatchFrame(t *testing.T) {
-	// Pins that handleResume itself calls RepaintWindow (the gate test
-	// calls it by hand, and the seam test's whole-window burst
-	// makes any diff full vacuously). Oracle: on a QUIESCENT handler,
-	// a resume is followed by a second FULL screen frame — the flush pass
-	// handleResume's markDirty wakes, building against the cleared cache, so
-	// every window row re-emits with no new PTY output. Without the repaint
-	// that pass builds an empty diff and produces no screen frame at all:
-	// deleting the RepaintWindow call turns this test red deterministically.
+	// On a quiet handler, the resume must be followed by a second full
+	// screen with no new PTY output. An unchanged builder cache would leave
+	// that flush empty.
 	h, ws, cleanup := dialOwnHandler(t, []string{"/bin/cat"})
 	defer cleanup()
 	_ = h
@@ -933,12 +917,9 @@ func TestResume_SnapshotRepaintForcesFullPostBatchFrame(t *testing.T) {
 }
 
 func TestResume_SpamThrottleDropsExcessResumes(t *testing.T) {
-	// The wiring proof for the per-socket resume throttle: one more resume
-	// than the burst allows, fired back to back, yields exactly resumeBurst
-	// resumeAcks — the over-limit resume is dropped ackless WITHOUT closing
-	// the socket (later controls still work). Timing margin: the loop
-	// completes in well under a second against a 2s/token refill, so a
-	// stray refill cannot hand the over-limit resume a token.
+	// The server must handle the entire burst before a token refills. Expect
+	// resumeBurst acknowledgments, silence for the extra resume, and a pong from
+	// the same socket.
 	h, ws, cleanup := dialOwnHandler(t, []string{"/bin/cat"})
 	defer cleanup()
 	_ = h

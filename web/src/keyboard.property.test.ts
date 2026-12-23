@@ -1,11 +1,10 @@
 // xterm-encoding INVARIANTS over arbitrary modifier combinations, beside the
 // example matrix in keyboard.test.ts: a modified cursor key encodes the modifier
-// as param = 1 + bitmask (Shift=1, Alt=2, Ctrl=4, Meta=8; ctlseqs.html modifier
-// list); in normal (DECCKM reset) mode every cursor key is CSI-form; a modifier
-// always forces CSI, even under application cursor mode (SS3 has no modifier
-// encoding); ctrlByteFor folds A-Z/a-z to the C0 range 0x01..0x1a. Plus the
-// paste-injection-safety property of bracketTextForPaste. Content rephrased
-// from invisible-island.net xterm docs for compliance with licensing restrictions.
+// as param = 1 + bitmask (Shift=1, Alt=2, Ctrl=4, Meta=8; the modifier list of
+// xterm's ctlseqs.html); in normal (DECCKM reset) mode every cursor key is CSI-form;
+// a modifier always forces CSI, even under application cursor mode (SS3 has no
+// modifier encoding); ctrlByteFor folds A-Z/a-z to the C0 range 0x01..0x1a. Plus
+// the paste-injection-safety property of bracketTextForPaste.
 
 import { describe, it, expect, beforeEach } from "vitest";
 import * as fc from "fast-check";

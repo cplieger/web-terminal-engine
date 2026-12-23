@@ -32,8 +32,7 @@ func startReplyLoop(t *testing.T, h *Handler) {
 func TestReplies_fullInputQueueNeverStallsTheReadLoop(t *testing.T) {
 	tests := []struct {
 		name string
-		// owe makes the session owe the child a reply; it may block in the old
-		// shape, so it runs on its own goroutine.
+		// Queue the reply off the test goroutine so a blocked reply cannot stall the test.
 		owe func(h *Handler, a *clientState)
 	}{
 		{"a focus report", func(h *Handler, a *clientState) {

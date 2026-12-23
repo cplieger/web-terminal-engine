@@ -216,7 +216,7 @@ describe("render: the reading position holds when history is evicted above it", 
 
     await commitLines(3);
 
-    // Following is unchanged by the anchor work: the pin still owns the position.
+    // While following, the bottom pin owns the viewport position.
     expect(scroll.isUserScrolledUp()).toBe(false);
     // The bottom is scrollHeight - clientHeight. This fixture stores whatever
     // offset it is handed, so it is one of the few that can tell that apart from

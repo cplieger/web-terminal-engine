@@ -142,9 +142,7 @@ describe("a shrink on a container that does not reconcile its offset", () => {
     // The surface is now one window, so the bottom is the top.
     expect(output.children.length).toBeLessThanOrEqual(WINDOW_H);
     expect(termWrap.scrollTop).toBe(maxTop());
-    // And explicitly: not where it was left. Without the correction this stayed
-    // at the old offset and the viewport showed background with the content
-    // thousands of pixels above it.
+    // Without reconciliation the stored offset would remain past the end of the content.
     expect(termWrap.scrollTop).toBeLessThan(strandedFrom);
   });
 

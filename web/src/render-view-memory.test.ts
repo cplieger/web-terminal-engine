@@ -239,9 +239,8 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
   });
 
   it("the incoming tab's follow state gates the FIRST frame, not a later one", () => {
-    // The stale-global-flag bug: the follow flag is one per kernel, so binding a
-    // following tab while holding in another left the controller holding, the
-    // post-flush pin no-op'd, and the cached screen rendered above the viewport.
+    // A following view must take effect before the first flush, or a hold from
+    // the outgoing view suppresses the incoming view's initial pin.
     const tabA = populated(700);
     render.bind(tabA);
     pumpUntilIdle();
@@ -428,11 +427,8 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
   });
 
   it("the rebuild's own clamp does NOT cancel the restore", () => {
-    // The regression this pins: the position seam (scroll.ts's onScrollPosition)
-    // fires for the browser's clamps as well as for gestures, including the clamp
-    // the wipe itself causes — so cancelling from that signal made the rebuild
-    // cancel the restore it exists to serve. Cancellation is established by
-    // comparing against what this module last WROTE instead.
+    // The rebuild's own clamp can emit the same position signal as a gesture.
+    // Cancelling on that signal alone would discard the pending restore.
     const tabA = populated(700);
     render.bind(tabA);
     pumpUntilIdle();
@@ -710,13 +706,8 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
   });
 
   it("stands down instead of re-anchoring when ED3 discards the region under the reader", () => {
-    // Symptom (b): an inline TUI emits ED3 on every resize redraw, the server
-    // clears its ring but keeps committing monotonically, so the SAME text comes
-    // back at HIGHER absolute indices while the old copies are dropped. The
-    // anchored index is then not merely missing — the nearest surviving row is
-    // content from a different region, and holding it at the reader's screen
-    // position is a random jump on resize. A cap trim is the
-    // opposite case and must still re-resolve (pinned by render-read-anchor).
+    // ED3 can discard the saved line while a redraw commits text at new indices.
+    // Anchoring to a nearby surviving index can pull unrelated text into view.
     const s = new LineStore();
     const texts: string[] = [];
     for (let i = 0; i < 400; i++) {
@@ -760,12 +751,6 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     // candidate position clamps to 0 and no assertion can tell a stand-down from
     // a re-anchor.)
     expect(termWrap.scrollHeight - VIEWPORT_H).toBeGreaterThan(0);
-    // The reader's line is gone, so there is nothing to HOLD: the discard
-    // collapsed the content under them and the browser's clamp already destroyed
-    // the offset — that part is unrecoverable and is not what this test claims.
-    // What it claims is that no FURTHER correction is invented: the viewport is
-    // left exactly where the clamp put it, instead of being dragged so that
-    // unrelated reprinted text sits at the old reading position.
     spy.mockRestore();
 
     expect(before).toBeGreaterThan(0); // the reader really was mid-history

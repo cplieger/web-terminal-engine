@@ -143,10 +143,8 @@ const PONG_TIMEOUT_MS = 7_000;
 const HISTORY_BURST = 4;
 
 /**
- * Client-side refill interval. Deliberately SLOWER than the server's floor
- * (1.5 s): independent clocks and latency jitter compress arrival spacing, so
- * identical constants would let a healthy client trip the server's silent drop.
- * The slack absorbs that by construction rather than by coincidence.
+ * Refill slower than the server's 1.5 s floor so arrival jitter cannot turn ordinary
+ * requests into silent drops.
  */
 const HISTORY_REFILL_MS = 2_000;
 
@@ -1206,11 +1204,7 @@ export function createConnection(
     modes.setKnown(false);
   }
 
-  // Unconditional teardown, whatever connState says: on iOS wake the socket
-  // reads OPEN for a while but is a zombie the OS froze during sleep, and
-  // trusting that state left content printed during sleep missing until a
-  // manual refresh. The resume protocol aligns by absolute index, so a
-  // reconnect over a healthy socket costs one handshake and no duplicate output.
+  // iOS can leave a suspended socket reporting OPEN after wake, so replace it.
   function reconnectNow(): void {
     if (isDisposed() || connState.status === "incompatible" || connState.status === "ended") {
       return;

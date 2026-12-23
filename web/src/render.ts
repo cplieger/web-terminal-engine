@@ -47,13 +47,8 @@ const RESTORE_MAX_MS = 30000;
 const RESTORE_OWN_WRITE_EPSILON_PX = 1;
 
 const CURSOR_BLINK_MS = 530;
-// While the application hides the cursor (DECTCM — e.g. a full-screen TUI
-// that paints its own cursor cell, like an agent front-end), the fast toggle
-// would only restyle a display:none overlay, so the interval downshifts to
-// this slow re-check: still polling for the cursor's return (a self-healing
-// backstop even if a transition frame were somehow missed — the flush hook is
-// the primary, instant restart), at a fraction of the 530ms blink's wakeups.
-// For agent consumers the hidden-cursor state is the session's steady state.
+// Poll slowly while DECTCEM hides the cursor to avoid frequent blink wakeups.
+// The flush normally restarts blinking; this poll backs up a missed restart.
 const CURSOR_RECHECK_MS = 4000;
 type BlinkMode = "off" | "idle" | "fast";
 
@@ -228,10 +223,8 @@ export interface Renderer {
   /** The measured pixel size of one cell; the 8x17 fallback before `updateFontMetrics`. */
   cellSize(): { width: number; height: number };
   /**
-   * A count bumped whenever what `gridSize()` or `cellSize()` answers changes,
-   * whichever input moved it, so a change and its reversal between two reads still show. For
-   * `MouseInputHandler.layoutRevision`. Optional, so an earlier
-   * implementation still type-checks; `createRenderer`'s always has it.
+   * Changes when gridSize() or cellSize() changes, even if a later update reverses it.
+   * Optional for supplied renderers. createRenderer always provides it.
    */
   layoutRevision?(): number;
   /** Show or hide the predicted-cursor overlay at window-relative (row, col). */
@@ -397,10 +390,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   let onCursorMove: (() => void) | null = opts.onCursorMove ?? null;
   let pendingFrame: number | undefined;
 
-  // termWrap's padding, cached: the overlay positioners need it EVERY flush,
-  // and a live getComputedStyle after the flush's DOM writes forces a style
-  // recalc (the caret positioner alone measured ~11% of flush CPU). Refreshed
-  // by updateFontMetrics, the same staleness contract as cellWidth/cellHeight.
+  // Cache termWrap padding so positioning overlays after row writes avoids a style recalculation.
+  // updateFontMetrics refreshes it with the cell measurements.
   let padLeft = 0;
   let padTop = 0;
   let padValid = false;
@@ -582,13 +573,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     scheduleFlush();
   }
 
-  // Four elements INSIDE the scroll container carry a `top` in content
-  // coordinates (the caret, the predicted cursor, the IME view, the consumer's
-  // hidden textarea) and hold its scrollable overflow after the rows are gone:
-  // measured, an 81081px range over zero rows, a black pane with `stickToBottom`
-  // reading "already at the bottom". Collapsing them here also makes the wipe's
-  // clamp SYNCHRONOUS, which `noteContentShrink` (arms only on an observed move)
-  // and `bind` (records `pendingRestore.lastWrote` from the same offset) need.
+  // Positioned overlays inside the scroll container (the caret, the predicted
+  // cursor, the IME view, the consumer's hidden textarea) keep its scrollable
+  // overflow after the rows are gone. Collapse them before `noteContentShrink`
+  // and `bind` read the offset after the wipe.
   function collapseContentSpaceOverlays(): void {
     // `cursorAbs` is -1 by now, the state positionCursorOverlay hides for.
     positionCursorOverlay(undefined);
@@ -991,9 +979,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       if (renderNoProgressStreak > MAX_RENDER_NO_PROGRESS_RETRIES) {
         return;
       }
-      // The retry is carried in the streak itself rather than a second flag,
-      // so every `renderNoProgressStreak = 0` re-arms it by construction; a flag
-      // had to be cleared at every such site and was missed at the common ones.
+      // Store the one-shot retry in the streak so clearing the streak also rearms it.
       renderNoProgressStreak = MAX_RENDER_NO_PROGRESS_RETRIES + 1;
     }
     scheduleFlush();
@@ -1063,8 +1049,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     const el = rowAtViewportTop();
     if (el === null) {
-      // Stand down rather than fall back to the tail: a tail proxy is what
-      // turned a large content shrink into a tail-drag.
+      // Using the tail as a proxy would pull a reader down after a large shrink.
       return null;
     }
     return { el, abs: rowAbs(el), screenTop: el.offsetTop - scroll.currentScrollTop() };
@@ -1108,13 +1093,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         // UNRELATED content; the fresh session's own follow state owns the viewport.
         return;
       }
-      // A region DISCARD (ED3), not a cap trim: nothing surviving is guaranteed
-      // ADJACENT to what the reader saw. An inline TUI that reprints on resize
-      // brings the same text back at new indices, and holding the survivor at
-      // the old screen position is the "random jump on resize" symptom. The test
-      // is the ANCHOR's index only: requiring the SURVIVOR above the base too
-      // never held, since the reprint re-delivers lines below the base in the
-      // same frame. A supersede's translation names the reader's own line.
+      // A region DISCARD (ED3), not a cap trim: a redraw can redeliver rows below
+      // the discard bound in the same flush, so a nearby surviving row can belong
+      // to a different region. Only the anchor's index is tested; a supersede's
+      // translation identifies the reader's original row.
       if (discardedBelowThisPass >= 0 && anchor.abs < discardedBelowThisPass) {
         if (translateThisPass !== null) {
           holdTranslated(translateThisPass(anchor.abs), anchor.screenTop);
@@ -1340,11 +1322,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       renderQueue.delete(newCursorAbs);
     }
 
-    // Viewport-first under one budget: a Set's insertion order queued a
-    // multi-thousand-row backlog ahead of freshly dirtied window rows, so the
-    // visible screen churned through history or froze for seconds on a slow
-    // device. flushDrainedThisPass doubles as the budget counter and the
-    // forward-progress signal the error-path reschedule reads.
+    // Drain live rows first so history replay cannot keep visible updates behind its backlog.
+    // flushDrainedThisPass also lets the error path distinguish progress from a stall.
     const inWindow: number[] = [];
     const belowWindow: number[] = [];
     for (const abs of renderQueue) {
@@ -1356,7 +1335,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     inWindow.sort((a, b) => a - b);
     belowWindow.sort((a, b) => b - a);
-    // No concatenated copy: a spread re-allocated a backlog-sized array per frame.
+    // Drain the two arrays without copying the backlog on every frame.
     const drainRow = (abs: number): boolean => {
       if (flushDrainedThisPass >= MAX_ROWS_PER_FRAME) {
         return false;
@@ -1526,9 +1505,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     return p.view.abs;
   }
 
-  // Every guard below is a pure read and pacing makes a spurious run free, which
-  // is deliberate: firing it only when needed is how a trigger ends up never
-  // firing on the idle session that needs it most.
+  // Retry pending demand from a timer so an idle reader can fill a gap
+  // without waiting for another scroll event or server frame.
   function maybeFetchHistory(): void {
     // The pending-demand timer fires from a CLOCK, so this alt guard is the
     // load-bearing one: without it a vim session would fetch pages nobody can
@@ -1767,8 +1745,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       altPrevRows = rows.slice();
       return;
     }
-    // Reconcile in place: a TUI that repaints a few lines (vim, a progress bar)
-    // touches only those rows' DOM, measured ~50x less flush CPU.
+    // Keep unchanged row DOM so a small repaint only rebuilds the rows that changed.
     for (let y = 0; y < rows.length; y++) {
       if (altPrevRows[y] === rows[y]) {
         continue;
@@ -1940,11 +1917,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     return store.isAlt() ? store.getAltRows().length : store.getWindow().height;
   }
 
-  // A row's top in termWrap's coordinate space, which every absolutely
-  // positioned overlay resolves against. A bare `offsetTop` is relative to the
-  // offsetParent, and a stylesheet that positions `.term-output` puts rows in
-  // output-space, one padding short (the caret floated 4px above every glyph).
-  // Walking the offsetParent chain is correct under either stylesheet.
+  // Follow offsetParent to termWrap so an intervening positioned output cannot shift overlays.
   function rowTopInTermWrap(el: HTMLElement): number {
     const wrap = termWrap;
     if (!wrap) {

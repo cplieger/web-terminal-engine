@@ -263,9 +263,8 @@ func TestParseSessionSet_cleansPinnedTitles(t *testing.T) {
 	}
 }
 
-// TestRestoreSessionSet_unsafeRunesInAStoredTitle: a set saved while a pinned
-// title could hold a bidi control, a line separator or a C1 control restores
-// every tab, each title without them.
+// Restore keeps tabs whose stored titles contain bidi controls, line
+// separators or C1 controls, and removes those runes from the titles.
 func TestRestoreSessionSet_unsafeRunesInAStoredTitle(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "session-set-unclean-pinned-titles.json"))
 	if err != nil {

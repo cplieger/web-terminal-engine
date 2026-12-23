@@ -77,9 +77,8 @@ function fetchPage(s: LineStore, fromAbs: number, count: number, viewportAbs: nu
 describe("LineStore paging: capability and the cap flip", () => {
   it("starts at the compatibility cap and only the ack moves it", () => {
     const s = new LineStore();
-    // Before the ack the client cannot know whether the server pages, so it
-    // must retain what today's client retains: dropping to the small resident
-    // target first would discard history no fetch could bring back.
+    // Keep the compatibility cap until the ack confirms paging, or a smaller cap
+    // could discard history the server cannot fetch.
     expect(s.tailCap()).toBe(COMPATIBILITY_TAIL_CAP);
     s.applyResumeAck({
       serverEpoch: null,
@@ -129,11 +128,8 @@ describe("LineStore paging: capability and the cap flip", () => {
   });
 
   it("an explicit cap EQUAL to the engine default is still the consumer's decision", () => {
-    // "Omitted" is a distinct statement from any value, so it is expressed by
-    // absence. While it was expressed as the default VALUE, a consumer asking
-    // for exactly that number was read as silence and had its cap replaced by
-    // the small post-flip target — reachable from web-terminal-ui, whose
-    // `scrollbackLines` is a plain number the caller chooses.
+    // An explicit value equal to the compatibility default still belongs to the caller.
+    // Treating that value as omission would silently lower the requested cap.
     const explicit = new LineStore(COMPATIBILITY_TAIL_CAP);
     expect(explicit.tailCap()).toBe(COMPATIBILITY_TAIL_CAP);
     explicit.applyResumeAck({
@@ -193,12 +189,7 @@ describe("LineStore paging: capability and the cap flip", () => {
   });
 
   it("the flip never reclassifies a live window row", () => {
-    // The browse budget may evict cache; a window row must never be evictable.
-    // Note the band is the OLDEST `excess` tail keys while the window is the
-    // NEWEST `height`, and `keep = max(supportedTarget, height)`, so the two
-    // cannot overlap arithmetically — confirmPaging's `k < winFloor` filter is
-    // belt-and-braces for a future `keep` that stops dominating the height, and
-    // no fixture can make it bite today. This test pins the OUTCOME.
+    // Keep live window rows out of the browse cache so the browse budget cannot evict them.
     const s = new LineStore();
     fillTail(s, RESIDENT_TAIL_CAP + 300);
     s.applyScreen(screenMsg(RESIDENT_TAIL_CAP + 300, 24));
@@ -277,10 +268,8 @@ describe("LineStore paging: the replay jump", () => {
   });
 
   it("predicts from the value this socket SENT, not from a moved `highest`", () => {
-    // The design decision this pins: a frame landing between the resume send
-    // and the ack moves `highest`, and predicting from it would compute a base
-    // ABOVE the replay's real start, hide the jump, and leave the stranded band
-    // classified as tail for enforceCap to eat silently.
+    // A frame between the resume send and ack can move highest beyond the replay's
+    // start. Predict from the sent claim so the stranded band stays protected.
     const s = new LineStore();
     fillTail(s, HELD); // [0,1000): what the socket reported
     s.applyScroll(pageMsg(HELD, 1200)); // frames that landed after the send
@@ -375,8 +364,7 @@ describe("LineStore paging: the replay jump", () => {
       viewportAbs: 100_000, // following the live tail, so the small target applies
       following: true,
     });
-    // 900 rows were reclassified and then drained to the prefetch floor. Without
-    // the pass they would all still be here.
+    // Without the budget pass, all 900 reclassified rows would remain resident.
     expect(s.browseCacheSize()).toBeLessThanOrEqual(PREFETCH_THRESHOLD);
     expect(s.browseCacheSize()).toBeGreaterThan(0);
   });
@@ -526,10 +514,8 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
   });
 
   it("counts cache in RETAINED lines when a reclassified band spans holes", () => {
-    // A second jump ack over a band that already spans holes. Cache size counts
-    // the retained rows, never the range's width, or the tail budget evicts
-    // against rows nothing holds. Written out because the residency property
-    // reaches this shape only in a minority of runs.
+    // A second jump can span existing holes. Counting the span as cache would
+    // make the tail budget reason about rows the store never held.
     const s = new LineStore();
     s.applyScroll(pageMsg(0, 1)); // a sparse tail: two lines, 99 holes between
     s.applyScroll(pageMsg(100, 1));
@@ -565,12 +551,8 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
   });
 
   it("counts rows fetched INTO a band that already covers their indices", () => {
-    // A page landing in a HOLE inside an already-classified band. The
-    // range-based model computed its delta by re-measuring the band after the
-    // rows were stored, so the new rows were already inside the old measurement
-    // and the delta came out zero: 3048 rows held, 1524 counted. The
-    // under-report inflates `tailCount` by the difference, and the tail budget
-    // then evicts live rows to pay for cache it does not believe it has.
+    // Count a fetched row as cache even when its index already lies in the band.
+    // Overstating the tail size can evict retained history prematurely.
     const s = new LineStore();
     s.applyScroll(pageMsg(0, 50));
     s.applyScroll(pageMsg(40_000_000, 50));
@@ -684,12 +666,8 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
 });
 
 describe("LineStore paging: retained-range geometry is memoized", () => {
-  // The gap geometry is asked for far more often than it changes — once per
-  // scroll event by the fetch trigger, once per flush by the gap markers — and
-  // computing it copies and sorts the whole residency (95 us at 4500 rows, so
-  // 5.7 ms per 60-event scroll frame). It is computed once per key-set change
-  // instead. A STALE memo is the hazard: it either hides a hole the renderer
-  // must mark, or invents one the trigger then tries to fetch forever.
+  // Gap geometry is memoized by the retained key set. A stale result can hide a
+  // real hole or trigger repeated requests for one that has closed.
   const spans = (s: LineStore): [number, number][] =>
     s.retainedRanges().map((iv) => [iv.lo, iv.hi]);
 
@@ -993,12 +971,8 @@ describe("LineStore paging: classification survives every removal path", () => {
   });
 
   it("drops a cache spanning a vast hole without walking the hole", () => {
-    // The reclassified band reaches from `oldest` through the client's
-    // haveThrough, so a client reconnecting far behind classifies rows either
-    // side of every index it is missing. Cache work must cost the ROWS, never
-    // that width: the range-based model this replaced walked the width, which is
-    // millions of Map lookups for a bounded number of rows. The ceiling below is
-    // what makes a reintroduction of that shape fail here.
+    // A replay jump can span millions of missing indices. The budgeted operation
+    // must visit retained rows so its cost stays independent of the hole width.
     const s = new LineStore();
     s.applyScroll(pageMsg(0, 50));
     s.applyScroll(pageMsg(40_000_000, 50)); // a 40M-index hole between the two runs
@@ -1019,8 +993,7 @@ describe("LineStore paging: classification survives every removal path", () => {
     const elapsed = Date.now() - started;
 
     expect(s.browseCacheSize()).toBe(0);
-    // Generous by three orders of magnitude against the hull walk, which is
-    // ~40M Map lookups: the point is the distinction, not the exact budget.
+    // The ceiling distinguishes work over retained rows from work over the index span.
     expect(elapsed).toBeLessThan(1000);
   });
 });
@@ -1225,9 +1198,8 @@ describe("LineStore paging: the ED3 (scrollbackCleared) lifecycle", () => {
   });
 
   it("a ROWS-LESS alt frame does not collapse the alt grid", () => {
-    // The pre-ack forward strips rows on either buffer. On the alt path a
-    // zero-row frame reached enterAltIfNeeded(0) and emptied the grid until the
-    // next full frame repainted it.
+    // A rows-less frame supplies no grid height. Treating it as geometry would
+    // empty the existing alternate grid.
     const s = new LineStore();
     s.applyScreen(screenMsg(0, 24, { altActive: true }));
     expect(s.getAltRows().length).toBe(24);
@@ -1261,12 +1233,8 @@ describe("LineStore paging: the ED3 (scrollbackCleared) lifecycle", () => {
   });
 
   it("a ROWS-LESS ED3 frame clears history without wiping the live rows", () => {
-    // The connection layer's pre-ack suppression forwards ED3 as a rows-less
-    // screen frame ({...msg, changed: [], rows: []}), because the resume batch
-    // repaints the screen. Taking the window from it sets height 0, which puts
-    // the window bottom BELOW its own base and makes every retained row look
-    // stranded above the window: measured wiping a 3024-line store to 0, with no
-    // trim marker, on a busy session's first frame.
+    // Pre-ack suppression forwards ED3 without rows. Interpreting that frame as a
+    // zero-height window could discard the retained live rows.
     const s = new LineStore();
     fillTail(s, 3000);
     s.applyScreen(screenMsg(3000, 24)); // a real window on top of the history

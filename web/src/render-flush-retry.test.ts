@@ -68,9 +68,7 @@ function pump(): number {
   return iterations;
 }
 
-// A fake LineStore whose getLine(target) throws for the first `throwCount`
-// calls, then returns a one-run line. Cast through unknown: it implements only
-// the methods the render flush path touches (test-fake escape hatch).
+// getLine throws for the first throwCount target reads, then supplies the row.
 function makeFakeStore(target: number, throwCount: number): LineStore {
   let thrown = 0;
   const win: WindowState = {

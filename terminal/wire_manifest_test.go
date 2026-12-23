@@ -13,10 +13,7 @@ import (
 // WireIncompatibleCloseCode, and minimumServerProtocolVersion never exceeds
 // the server's revision.
 func TestWireManifestMatchesGoConstants(t *testing.T) {
-	// Read through the EXPORTED decoder rather than a local mirror of the struct.
-	// That is what makes this drift guard cover the code consumers actually call:
-	// a schema change now fails here in the producer, not one image build at a
-	// time in three repos that each re-declared the shape.
+	// Use ReadWireManifest so drift in the decoder consumers call fails this test.
 	path := filepath.Join("..", "web", "wire-compatibility.json")
 	m, err := ReadWireManifest(path)
 	if err != nil {

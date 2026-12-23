@@ -32,8 +32,8 @@ func TestRuneWidth(t *testing.T) {
 		{"just below DEL stays width 1", 0x7E, 1},
 		{"C1 band interior", 0x9F, 0},
 		{"NBSP is width 1", 0xA0, 1},
-		// Combining set now comes from the stdlib (unicode.Mn/Me/Cf), current to
-		// the toolchain's Unicode version, with SOFT HYPHEN carved back to 1.
+		// The stdlib Unicode Mn, Me, and Cf categories supply zero-width runes.
+		// SOFT HYPHEN is width 1.
 		{"Soft hyphen is width 1 (Cf carve-out)", 0x00AD, 1},
 		{"Post-Unicode-5.0 combining mark U+1AB0", 0x1AB0, 0},
 		// Hangul conjoining jamo: the leading consonants end at U+115F and are

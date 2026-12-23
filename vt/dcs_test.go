@@ -291,12 +291,8 @@ func TestXTGETTCAP(t *testing.T) {
 	}
 }
 
-// TestXTGETTCAPMalformedNameNotEchoed verifies a malformed (non-hex or
-// odd-length) XTGETTCAP capability name is skipped with NO reply, not echoed
-// back. Echoing the raw token would inject attacker-controlled bytes (e.g.
-// CR/LF) into the PTY as input. Covers decodeHexString's error return and
-// handleXTGetTcap's name=="" skip branch, which the valid-hex-only XTGETTCAP
-// test never exercises.
+// Non-hex and odd-length XTGETTCAP names are skipped, so their raw request bytes
+// stay out of the PTY reply.
 func TestXTGETTCAPMalformedNameNotEchoed(t *testing.T) {
 	s := New(24, 80)
 	s.Write([]byte("\x1bP+qZZ\x1b\\")) // "ZZ" is not valid hex

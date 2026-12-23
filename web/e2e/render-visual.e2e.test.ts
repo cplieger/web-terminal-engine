@@ -104,8 +104,7 @@ test.describe("real-browser display output (geometry + painted pixels + visual c
       engine.renderer.updateFontMetrics();
       engine.renderer.handleScreen(m);
     }, msg);
-    // Deterministic flush wait: every frame here is a fresh full grid, so all
-    // its rows materialize as divs (replaces a flaky fixed sleep).
+    // Wait for the new renderer's full grid before sampling layout or pixels.
     await waitForRows(page, msg.rows.length);
   }
 

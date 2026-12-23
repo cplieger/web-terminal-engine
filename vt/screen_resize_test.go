@@ -44,12 +44,8 @@ func TestResizeGrowsAtBottomNormalScreen(t *testing.T) {
 	}
 }
 
-// TestResizeGrowsAtTopAltScreen verifies that growing the height while in the
-// ALT screen (a full-screen TUI) prepends the new rows at the TOP
-// and moves the cursor down with the content, so the existing screen stays
-// pinned to the bottom until the app's SIGWINCH-driven redraw lands. This is
-// the "black gap between content and the input bar after an iPhone → iPad
-// switch" fix, and it must survive the normal-screen change above.
+// Growing the alternate screen prepends rows and shifts the cursor with the
+// content, keeping the existing screen pinned to the bottom until redraw.
 func TestResizeGrowsAtTopAltScreen(t *testing.T) {
 	s := New(5, 10)
 	s.InAltScreen = true
@@ -322,14 +318,9 @@ func TestResizeToTheSameSizeIsAllocationFree(t *testing.T) {
 	}
 }
 
-// TestResizeAllocationCostIsPerRowNotPerCell pins the two real resize paths.
-//
-// Both are measured as a pair (away and back) because a single Resize is
-// idempotent, and both are compared across a tenfold width change, which is the
-// whole point: a 400-column screen must cost the same COUNT as a 40-column one.
-// More bytes, same number of allocations — that is what "per row, not per cell"
-// means, and a rewrite that assembled rows cell by cell would break it here while
-// leaving both tracked benchmarks untouched, since neither resizes at all.
+// Resize away and back so every measured iteration changes dimensions.
+// Compare allocation counts at two widths to catch allocations that grow with
+// the number of cells.
 func TestResizeAllocationCostIsPerRowNotPerCell(t *testing.T) {
 	t.Run("width_change_costs_one_row_each", func(t *testing.T) {
 		// Each resize rebuilds every row, so the pair costs 2 per row. The +2

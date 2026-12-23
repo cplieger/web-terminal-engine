@@ -225,13 +225,9 @@ describe("the caret covers the cell the cursor is on", () => {
   });
 
   it("reports the row it paints on to the consumer, not the top of the terminal", () => {
-    // `getCursorPx` is the only channel to the consumer's IME view and hidden
-    // textarea, so it must resolve the cursor's row the same way the caret
-    // does. It did not: it answered the content origin for every row the
-    // element map does not hold, which is EVERY row of an alt-screen session
-    // (only the main-screen builder registers rows, and entering alt clears
-    // them). The caret painted on row 2 while the consumer was told row 0 for
-    // as long as the TUI was up.
+    // getCursorPx must use the same alternate-screen row offset as the caret.
+    // Alt rows lack absolute-index DOM entries, so an index lookup alone would
+    // leave the consumer's IME view and textarea at the content origin.
     paint({ rows: [row("main")], cursor: [0, 0], base: 5 });
     paint({
       rows: [row("alt0"), row("alt1"), row("alt2")],

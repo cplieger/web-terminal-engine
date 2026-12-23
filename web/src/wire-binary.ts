@@ -273,9 +273,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
   if (msgType === MSG_MODES) {
     const flags = c.u8();
     const mouseMode = c.u16();
-    // kbdFlags (kitty keyboard protocol) was appended in wire protocol v3.
-    // Read it only if the frame carries it, so a pre-v3 server's shorter frame
-    // decodes with the protocol disabled rather than reading past the buffer.
+    // A modes frame without kbdFlags decodes with kitty keyboard mode disabled.
     const keyboardFlags = c.off < c.bytes.length ? c.u8() : 0;
     const msg: ModesMessage = {
       type: "modes",

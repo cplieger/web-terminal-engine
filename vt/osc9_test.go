@@ -364,14 +364,9 @@ func TestOSC9FormDiscrimination(t *testing.T) {
 	}
 }
 
-// TestOSC9ConEmuSubcommands_9x7RunProcess_AndAllOthersIgnored is a standing
-// SECURITY REGRESSION GUARD. ConEmu defines further OSC 9 subcommands; several
-// are remote-execution or UI-hijack primitives when driven by terminal output,
-// and 9;7 is "run a process" — an OSC 9;7 in a cat'd file or an SSH banner must
-// never start anything. Every one of them is OUT of scope for the engine: each
-// one is consumed and IGNORED, changing no progress state and capturing no
-// notification. If someone later "completes" ConEmu support, this test must be
-// the thing that stops them.
+// Unsupported numeric ConEmu OSC 9 subcommands (several are remote-execution or
+// UI-hijack primitives when driven by terminal output; 9;7 runs a process) must
+// be consumed without changing progress, notification, title or screen text.
 func TestOSC9ConEmuSubcommands_9x7RunProcess_AndAllOthersIgnored(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -416,11 +411,8 @@ func TestOSC9ConEmuSubcommands_9x7RunProcess_AndAllOthersIgnored(t *testing.T) {
 	}
 }
 
-// TestOSC9NotificationSanitizedThroughParser keeps the Form B guarantees: the
-// message is untrusted program output, so it stays stripped of control bytes
-// and clamped in length by the time it reaches Notification. Driven through the
-// public parser (not sanitizeNotification directly) so the guarantee is
-// asserted where a consumer actually reads it.
+// Notification contains the OSC 9 message after filtering unsafe runes and
+// clamping its length. This checks the value the consumer reads from Screen.
 func TestOSC9NotificationSanitizedThroughParser(t *testing.T) {
 	for _, term := range oscTerminators {
 		t.Run(term.name, func(t *testing.T) {

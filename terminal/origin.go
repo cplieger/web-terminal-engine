@@ -155,14 +155,9 @@ func acceptWS(w http.ResponseWriter, r *http.Request, p *OriginPolicy, errs Erro
 // header into the logs.
 const maxLoggedOriginBytes = 128
 
-// logSafeHeader prepares a request-supplied Origin or Host value for the refusal
-// error above, which the two callers log. Sanitizing at construction keeps the
-// error safe from the moment it exists, so no caller can reach an unsafe form.
-// net/http already ends a header value at CRLF, and the caller's %q escapes the
-// C1, Bidi_Control and U+2028/U+2029 runes net/http admits, so on today's sink
-// this call buys the CAP (TestAcceptWSRefusalIsLogSafe fails on it alone); the
-// class stripping is for a sink that does not quote, such as slog's JSONHandler,
-// which emits C1 raw.
+// logSafeHeader bounds Origin and Host and strips their unsafe runes before
+// the refusal error is formatted, so the values stay safe for a sink such as
+// slog's JSONHandler, which emits C1 controls verbatim.
 func logSafeHeader(v string) string {
 	return textsafe.SanitizeSingleLineBounded(v, maxLoggedOriginBytes)
 }

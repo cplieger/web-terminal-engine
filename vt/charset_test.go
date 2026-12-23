@@ -29,10 +29,7 @@ func TestDECSpecialGraphics_FullRange(t *testing.T) {
 		input[i] = byte(0x60 + i)
 	}
 	s.Write(input)
-	// The expected runes are the DEC Special Graphics -> Unicode mapping from the
-	// VT220 Programmer Reference (Table 2-4) / the "DEC Special Graphics" chart,
-	// i.e. the spec, not a copy of the engine's table: 0x60 '`' -> ◆, the
-	// line-drawing box (j-x), the scan lines (o-s), and ≤ ≥ π ≠ £ · at the tail.
+	// The DEC Special Graphics oracle comes from the VT220 Programmer Reference, Table 2-4.
 	expected := []rune{
 		'\u25c6', '\u2592', '\u2409', '\u240c', '\u240d', '\u240a',
 		'\u00b0', '\u00b1', '\u2424', '\u240b', '\u2518', '\u2510',
@@ -182,5 +179,25 @@ func TestResetCharsetsRestoresDefaults(t *testing.T) {
 		if c != charsetASCII {
 			t.Errorf("resetCharsets gsets[%d] = %d, want charsetASCII(%d)", i, c, charsetASCII)
 		}
+	}
+}
+
+// The DEC Special Graphics set maps 0x5F to a blank and 0x71 to the horizontal
+// line; UK NRCS maps '#' to '£'.
+func TestCharsetGraphicsAndUK(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("\x1b(0")) // designate G0 = DEC Special Graphics
+	s.Write([]byte("q_"))     // 'q' -> ─ ; '_' -> blank
+	if got := s.Cells[0][0].Ch; got != '\u2500' {
+		t.Errorf("graphics 'q' -> %q, want ─ (U+2500)", got)
+	}
+	if got := s.Cells[0][1].Ch; got != ' ' {
+		t.Errorf("graphics '_' -> %q, want blank", got)
+	}
+	u := New(2, 10)
+	u.Write([]byte("\x1b(A")) // designate G0 = UK NRCS
+	u.Write([]byte("#"))
+	if got := u.Cells[0][0].Ch; got != '\u00a3' {
+		t.Errorf("UK '#' -> %q, want £ (U+00A3)", got)
 	}
 }

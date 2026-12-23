@@ -25,29 +25,22 @@ const (
 	// bytes goes as wireMsgClipboardLong instead, so revision 3 and 4 clients,
 	// which know only this opcode, still receive every copy that fits it.
 	wireMsgClipboard byte = 6
-	// wireMsgAckOnly carries a bare inputAck for input that produced no output
-	// frame within a flush tick (e.g. typing into `read -s`), so the client's
-	// outbox trims promptly even with a silent app. Back-compatible new opcode
-	// (older clients ignore unknown message types), so no version bump.
+	// wireMsgAckOnly lets sweepAcks acknowledge input from silent programs.
 	wireMsgAckOnly byte = 7
-	// wireMsgGrid carries the screen's columns and rows, sent only to a socket
-	// whose resume declared gridFrames, so it needs no version bump.
+	// wireMsgGrid carries dimensions for sockets declaring GridFrames on resume.
 	wireMsgGrid byte = 8
 	// wireMsgClipboardLong is wireMsgClipboard with a 4-byte length.
 	wireMsgClipboardLong byte = 9
 	// wireMsgClipboardRefused tells the client an OSC 52 copy was over
 	// vt.MaxOSC52Len and did not reach the clipboard.
 	wireMsgClipboardRefused byte = 10
-	// wireMsgSupersede tells the client which history indices a width change
-	// superseded and where their lines now sit, sent only to a socket whose
-	// resume declared supersedeFrames, so it needs no version bump.
+	// wireMsgSupersede maps replaced history indices for sockets declaring
+	// SupersedeFrames on resume.
 	wireMsgSupersede byte = 11
 
-	// WireProtocolVersion is the current binary-protocol revision, mirroring
-	// WIRE_PROTOCOL_VERSION in web/src/wire-compatibility.ts. Bump it on any
-	// change to a frame layout or control-message shape. v4 adds typed framing
-	// (text controls, binary input), latched per connection by an `upgrade`
-	// control; v3 sentinel framing stays accepted before the latch.
+	// WireProtocolVersion is the server's current revision. Keep it in sync with
+	// WIRE_PROTOCOL_VERSION in web/src/wire-compatibility.ts.
+	// Bump it for an incompatible frame or control change.
 	WireProtocolVersion = 5
 
 	// MinSupportedClientWireVersion is the oldest explicitly declared client
@@ -416,10 +409,9 @@ const (
 	// WebSockets expose no receive backpressure, so a delivered frame IS the
 	// client's memory commitment.
 	pageByteBudget = 256 * 1024
-	// rowByteCeiling is the largest encoded row payload that still fits a
-	// budgeted one-row reply (262125 at the shipped budget). A row above it is
-	// re-encoded with hyperlink URIs stripped, which is arithmetically bounded
-	// (~22 KB at the grid maximum) and therefore always fits.
+	// rowByteCeiling is the page budget minus the scroll header. A row above it
+	// is re-encoded with hyperlink URIs stripped, which always fits: the maximum
+	// width bounds it to one UTF-8 rune and at most one run header per cell.
 	rowByteCeiling = pageByteBudget - encodedScrollHeaderSize
 )
 

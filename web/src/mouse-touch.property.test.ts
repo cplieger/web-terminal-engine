@@ -14,8 +14,7 @@ import { createMouseController } from "./mouse.js";
 import { COMPAT_MOUSE_MS, COMPAT_MOUSE_PX } from "./touch-gesture.js";
 
 const CELL_H = 16;
-// These generated DOM replays take about 2 s a property on a loaded host; SLOW
-// leaves room for runner contention and for shrinking a counterexample.
+// Leave time to replay DOM commands and shrink a counterexample.
 const SLOW = { timeout: 30_000 } as const;
 
 type Mode = "off" | "cells" | "pixels";

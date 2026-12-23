@@ -13,14 +13,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// TestExitedAttachServesReplayBefore4001 pins the attach-to-dead-session
-// contract: a client that connects AFTER the child process exited still gets
-// its full resume exchange — resumeAck and the final-screen window frame —
-// before the definitive statusProcessExited (4001) close. Before this grace
-// existed, closeOnProcExit fired the 4001 immediately on attach (procExitCh
-// already closed) and reliably beat handleResume's writes, so a reloading
-// client saw nothing renderable — the wedge behind the "stuck loading screen
-// with an endlessly flashing reconnect" report.
+// TestExitedAttachServesReplayBefore4001 checks that a client can resume
+// after the child exits and receive its final output before close 4001.
 func TestExitedAttachServesReplayBefore4001(t *testing.T) {
 	const marker = "deadwords"
 	h := NewHandler([]string{"/bin/sh", "-c", "echo " + marker + "; exit 1"}, WithWorkDir("/"))

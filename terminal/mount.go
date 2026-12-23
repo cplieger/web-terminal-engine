@@ -6,13 +6,9 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 )
 
-// The session-manager HTTP surface's route topology. These paths are a
-// CONTRACT shared with the engine's TypeScript client (the UI's tabs feature
-// defaults to SessionsPath and its activity monitor to SessionEventsPath) and
-// hardcoded inside RESTHandler's method patterns, so a consumer cannot mount
-// the handlers anywhere else and keep a working client. MountSessionRoutes
-// wires exactly this set; adding a path to it is a release-noted,
-// changelog-visible API change, never a silent addition.
+// The session-manager HTTP surface's route topology. MountSessionRoutes uses
+// these paths, and RESTHandler matches the REST paths directly. The browser
+// APIs accept custom WebSocket and status-stream paths.
 const (
 	// WSPath is the terminal WebSocket route. The client connects per session
 	// with ?session=<id> (see WebSocketHandler).

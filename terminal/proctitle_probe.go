@@ -14,9 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// procNameMaxBytes bounds the cmdline read. argv[0] is a path; anything past a
-// kilobyte is not a name we would render in a tab chip, and the bound keeps a
-// hostile argv from being copied into memory in full.
+// procNameMaxBytes leaves room for a path to a short tab label while bounding
+// the allocation for an untrusted argv[0].
 const procNameMaxBytes = 1024
 
 func probeForeground(ptmx *os.File, rootPID int) autoTitleProbe {

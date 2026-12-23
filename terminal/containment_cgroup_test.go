@@ -125,12 +125,10 @@ func sidOf(t *testing.T, pid int) int {
 	return sid
 }
 
-// TestContainmentReclaimsSetsidEscapee pins the case containment exists for. A
-// cgroup member in its own session is unreachable by
-// kill(-pgid) and by the PTY-close SIGHUP, so nothing but the cgroup can end it.
+// TestContainmentReclaimsSetsidEscapee checks that cgroup teardown stops a
+// descendant beyond the PTY session's process-group signals.
 //
-// TestEscapeeSurvivesWithoutContainment is its negative control: the same bait
-// with no containment.
+// TestEscapeeSurvivesWithoutContainment is the negative control.
 func TestContainmentReclaimsSetsidEscapee(t *testing.T) {
 	c, rec := newTestContainment(t)
 	sc, err := c.create("escapee")
@@ -306,13 +304,10 @@ func TestContainmentTeardownIdempotent(t *testing.T) {
 	}
 }
 
-// TestContainmentReclaimsSubCgroup covers the case where teardown's own
-// accounting could disagree with the kernel's: cgroup.procs is per-cgroup while
-// cgroup.events populated is recursive, and rmdir refuses a cgroup with children.
-// A session's shell runs as root in a writable cgroup tree, so it can create a
-// sub-cgroup; before the recursive enumeration this reported zero survivors,
-// skipped the SIGTERM pass, silenced the reclaim warning, and left a directory
-// neither teardown nor the startup sweep could ever remove.
+// TestContainmentReclaimsSubCgroup checks teardown with a live descendant
+// in a child cgroup. cgroup.procs is per-cgroup, cgroup.events populated
+// is recursive, and rmdir refuses a cgroup with children. A top-level-only
+// scan misses the descendant and undercounts the processes to reclaim.
 func TestContainmentReclaimsSubCgroup(t *testing.T) {
 	c, rec := newTestContainment(t)
 	sc, err := c.create("nested")

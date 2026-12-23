@@ -1,9 +1,5 @@
-// Spec-FIRST conformance for the kitty keyboard disambiguate encoder. The
-// expectations come from test-helpers/kitty-spec-vectors.ts, which is
-// transcribed from the official spec's normative tables — NOT from this
-// encoder's behavior — so a deviation from the spec fails here rather than being
-// blessed by a test written against the implementation. Each `it` is named after
-// the spec rule it enforces.
+// test-helpers/kitty-spec-vectors.ts supplies the oracle from kitty's
+// normative keyboard protocol tables.
 import { describe, it, expect } from "vitest";
 import { mapKeyboardEvent, type KeyboardModes } from "./keyboard.js";
 import { KITTY_SPEC_VECTORS, type KittyVector } from "./test-helpers/kitty-spec-vectors.js";

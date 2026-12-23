@@ -1,8 +1,5 @@
-// Tier 1 display conformance: each test states what an SGR attribute must produce
-// (its standard CSS form, never copied from render.ts) and asserts the renderer
-// complies. Wire attribute bits (vt/wire.go): 1 bold, 2 italic, 4 underline,
-// 8 inverse, 16 strikethrough, 32 dim, 64 hidden, 128 blink, 256 overline,
-// 512 double-underline.
+// The tests map SGR appearance to CSS assertions using wire attribute bits
+// defined in vt/wire.go.
 import { describe, it, expect, beforeEach } from "vitest";
 import { initHarness, renderRow, firstTextSpan } from "./test-helpers/render-harness.js";
 import { rgb, cssColor } from "./test-helpers/spec-colors.js";

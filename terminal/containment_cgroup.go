@@ -353,11 +353,7 @@ func (s *sessionCgroup) peak() (memBytes uint64, tasks int) {
 
 // current reports live usage for the periodic cost line.
 //
-// tasks comes from pids.current, which counts TASKS, not processes: the kernel's
-// pids controller documents its numbers as TIDs, so one 11-thread process reports
-// 11 (measured). It also counts a task that has exited but not been reaped. Those
-// two are not separable from any cgroup file, which is why this reports the task
-// count honestly rather than deriving a zombie count from it.
+// pids.current counts TIDs, including unreaped tasks, so it cannot identify zombies.
 func (s *sessionCgroup) current() (memBytes uint64, tasks, procs int) {
 	if s == nil {
 		return 0, 0, 0
@@ -444,10 +440,8 @@ func eventsPopulated(body string) bool {
 
 // termLive sends SIGTERM to every live member and returns the pids signalled.
 //
-// Signalling goes through a pidfd, never a bare kill(pid): a pid read from
-// cgroup.procs can exit and be recycled before the signal lands, and this package
-// rejects pid-set based containment partly on that hazard. Refusing to ship a
-// smaller instance of the same defect costs about ten lines.
+// A pidfd keeps signalling tied to the opened process even if its numeric PID
+// is reused after the open.
 func (s *sessionCgroup) termLive() []int {
 	var sent []int
 	for _, pid := range s.liveProcs() {
@@ -519,10 +513,8 @@ func (s *sessionCgroup) teardownOnce() {
 		return
 	}
 
-	// Whatever is still here outlived its own session's teardown. Its resident
-	// size is read now, while only survivors remain, because that is the number
-	// the warning is about; the session's lifetime peak (above) is a different
-	// question and would overstate a leak by an order of magnitude.
+	// Read current usage before signalling so the warning describes the
+	// surviving group at the start of escalation.
 	survivors := len(s.liveProcs())
 	residentBytes := readUint(filepath.Join(s.dir, "memory.current"))
 	termed := s.termLive()

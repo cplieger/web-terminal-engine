@@ -61,38 +61,20 @@ interface DeferredClampScrollEl {
   /** Shrink or grow the content, leaving the stored offset exactly where it is
    *  even when that is now past the end, and firing no event. */
   setScrollHeight(next: number): void;
-  /** Move the offset the way a USER does: clamped, then a scroll event. This is
-   *  also what makes a real container of this shape reconcile, which is why the
-   *  bug it models "fixes itself when I scroll". */
+  /** Move the offset the way a USER does: clamped, then a scroll event, which also
+   *  reconciles a real container of this shape. */
   userScrollTo(top: number): void;
   /** The largest offset the geometry allows right now. */
   maxTop(): number;
 }
 
 /**
- * A scroll container shaped like WebKit rather than like Blink: a write is
- * clamped, but an offset already established is NOT reconciled when the content
- * shrinks under it. The offset simply stays where it was, out of range, and
- * reports itself that way, until something writes it or the user scrolls.
- *
- * This is the container `makeClampingScrollEl` cannot express, and the reason
- * this file exists a second time. Both older fixtures reconcile synchronously
- * (`setScrollHeight` re-clamps and fires the event in one call, and
- * `installRowGeometry` clamps inside the `scrollTop` GETTER), so
- * `distanceFromBottom()` is never negative in a test written on them, and the
- * whole third arithmetic state that `reconcileScrollRange` exists for is
- * unreachable. That is why the defect shipped: not one test could fail for it.
- *
- * Which of the two doubles is honest depends on the engine, and nothing in the
- * specs picks a winner. CSSOM View clamps a programmatic scroll at write time,
- * which both fixtures model; neither it nor CSS Overflow 3 says when a UA must
- * reconcile an offset the content has shrunk out from under. So a library that
- * only works on the reconciling double works only on some browsers, and every
- * position invariant deserves a test against both.
- *
- * Deliberately models ONE divergence. Writes still clamp here, because that part
- * IS specified; a fixture that broke both at once would stop being evidence
- * about either.
+ * A WebKit-shaped container: a write clamps, but an offset the content shrinks out
+ * from under stays out of range until a write or a user scroll. makeClampingScrollEl
+ * and installRowGeometry's default mode reconcile synchronously, so that state is
+ * unreachable on them. No spec says when a UA must reconcile (CSSOM View clamps
+ * only writes), so test a position invariant on both. Writes still clamp here: it
+ * models one divergence only.
  */
 export function makeDeferredClampScrollEl(
   scrollHeight: number,
@@ -138,47 +120,27 @@ export function makeDeferredClampScrollEl(
 }
 
 /**
- * Make rows in a real DOM tree report offsets, and make `termWrap` a clamping
- * scroller whose content height derives from the rows actually built.
- *
- * offsetTop comes from the row's `data-abs` when present so a SPARSE store (a
- * paged-in region far above the tail, or a gap) keeps monotonic offsets, and
- * from document order otherwise; children with neither read 0, which is what a
- * marker pinned at the top of the container really has.
+ * Makes rows under `output` report offsetTop (see `offsets`) and makes `termWrap` a
+ * clamping scroller whose content height derives from the rows built.
  */
 export function installRowGeometry(opts: {
   output: HTMLElement;
   termWrap: HTMLElement;
   rowHeight: number;
   clientHeight: number;
-  /** How a row's offsetTop is derived.
-   *
-   *  `"documentOrder"` (the DEFAULT, and the honest one) positions a row by its
-   *  index among the container's children, which is what a real surface does:
-   *  rows occupy space in the order they are built, and a row's pixel offset says
-   *  nothing about its absolute line number.
-   *
-   *  `"byAbs"` positions it at `data-abs * rowHeight`, making pixel space and line
-   *  space ISOMORPHIC. That is convenient for a sparse store, and it is a trap for
-   *  any test about per-view scroll memory: under it a pixel-offset restore and a
-   *  line restore are indistinguishable, so a test written to prove the line
-   *  restore works passes on the pixel implementation it was written to condemn.
-   *  Use it only when a test's subject is genuinely sparse geometry. */
+  /** How a row's offsetTop is derived. `"documentOrder"` (the default) uses the
+   *  row's index among its siblings, as a real surface does. `"byAbs"` uses
+   *  `data-abs * rowHeight`, which makes a pixel-offset restore and a line restore
+   *  indistinguishable: use it only for a test about sparse geometry. */
   offsets?: "documentOrder" | "byAbs";
   /** Rows above the first built one still occupy space in a real surface; this
    *  keeps the container's height honest for a sparse store. */
   heightOf?: (output: HTMLElement) => number;
-  /** How the container answers for an offset the content has shrunk out from
-   *  under.
-   *
-   *  `"synchronous"` (the DEFAULT) clamps in the GETTER, so an out-of-range
-   *  offset is never observable. That is Blink and Gecko, and it is the model
-   *  every test in this repo was written on.
-   *
-   *  `"deferred"` clamps a WRITE but leaves an established offset exactly where
-   *  it was, reporting it out of range until something writes it. That is
-   *  WebKit, and it is the shape `reconcileScrollRange` exists for. Use it for
-   *  any test about a position invariant surviving a content shrink. */
+  /** How the container answers for an offset the content shrank out from under.
+   *  `"synchronous"` (the default; Blink and Gecko) clamps in the getter, so an
+   *  out-of-range offset is never observable. `"deferred"` (WebKit) reads scrollTop
+   *  back unclamped after a content shrink until a write, so use it for a position
+   *  invariant across a shrink. setRowHeight() settles in both modes. */
   reconcile?: "synchronous" | "deferred";
 }): RowGeometry {
   const { output, termWrap, clientHeight } = opts;
@@ -186,12 +148,8 @@ export function installRowGeometry(opts: {
   const mode = opts.offsets ?? "documentOrder";
   const reconcile = opts.reconcile ?? "synchronous";
   const prevOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
-  // A prototype patch reaches every element in the page for as long as it is
-  // installed, the runner's own DOM included, and rows are built by the renderer
-  // AFTER this call so a per-element assignment cannot cover them. Containment
-  // is the next best thing: answer only for descendants of the fixture's own
-  // container and let everything else fall through to the browser's real
-  // offsetTop.
+  // Rows are built after this call. Patch the prototype to cover future rows,
+  // and use native geometry for elements outside this fixture.
   Object.defineProperty(HTMLElement.prototype, "offsetTop", {
     configurable: true,
     get(this: HTMLElement): number {

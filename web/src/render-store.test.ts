@@ -1,7 +1,5 @@
-// Store-backed renderer properties (absolute-index DOM rows): rows carry
-// data-abs, the window is fixed-height (no trailing-blank trim, which made the
-// row count oscillate), history + window render in one absolute-ordered list,
-// and re-delivery never duplicates a row.
+// Keep trailing blank rows so content changes at the same window height preserve row count.
+// History and window rows share one absolute-index order, with one row per index.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Renderer } from "./render.js";
@@ -82,8 +80,7 @@ describe("render (store-backed, brick 3)", () => {
     const rows = [row("line A"), row("line B"), blank(), blank(), blank()];
     render.handleScreen(screenMsg(0, rows, [0, 1, 2, 3, 4]));
     await tick();
-    // The old renderer trimmed to 2 visible rows (the oscillation source);
-    // the new one keeps all 5 so scrollHeight is stable across redraws.
+    // Trailing blank rows stay built, so scrollHeight is stable across redraws.
     expect(outputEl.children.length).toBe(5);
     expect(absList(outputEl)).toEqual([0, 1, 2, 3, 4]);
   });
@@ -275,12 +272,8 @@ describe("render: viewport-first drain (backlog never starves the window)", () =
   const has = (abs: number): boolean => outputEl.querySelector(`[data-abs="${abs}"]`) !== null;
 
   it("builds every live-window row in the first frame and fills the backlog newest-first", () => {
-    // The starving order: a large history backlog is queued BEFORE the window
-    // rows (an inline TUI's post-resize transcript reprint, a resume replay
-    // racing the screen frame, sustained `cat`). Insertion-order draining built
-    // the oldest 300 history rows first and left the visible window — bar the
-    // force-built cursor row — stale for seconds on a slow device, the "history
-    // churns through the screen on every phone resize" symptom.
+    // Queue more history than one frame can build before sending the window.
+    // Building in arrival order would leave the visible window stale.
     const N = 500; // history backlog, abs 0..499
     render.handleScroll(
       scrollMsg(
@@ -343,10 +336,7 @@ describe("render: cursor-row tracking across frames (selective rebuild)", () => 
     const overlay = termWrap.querySelector(".term-cursor-overlay")!;
     expect(overlay.textContent).toBe("a");
 
-    // Cursor moves to row 1 with NO row-content change (changed is empty):
-    // ONLY the overlay moves — the exact spans of both rows survive
-    // untouched, which is what keeps a native selection alive while typing
-    // (the old inline-span cursor rebuilt both rows here).
+    // A cursor-only frame must preserve both rows' spans so native selections survive.
     render.handleScreen({
       type: "screen",
       base: 0,

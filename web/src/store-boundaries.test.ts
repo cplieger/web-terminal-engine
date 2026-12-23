@@ -1,11 +1,5 @@
-// Boundary and guard behaviour of the line store, where other suites drive the
-// code without telling an off-by-one from the real edge. Pure data, no DOM.
-//  - The provisional floor (`unconfirmedFrom`, sent as `replayBoundary()`): too
-//    high a `haveThrough` and the server never re-sends rows the client only saw
-//    drawn, the frozen-input-box bug.
-//  - Residency: a live window row is never cache, the prefetch band is never
-//    evicted, and oldestIndex()/highestIndex() name lines the store holds.
-//  - Malformed frames: out-of-grid `changed`, a negative base, a holed run array.
+// A replay claim must exclude provisional rows or the server can omit their committed copies.
+// Residency checks protect the live window and keep reported bounds tied to retained rows.
 
 import { describe, it, expect, vi } from "vitest";
 import { LineStore, PREFETCH_THRESHOLD } from "./store.js";
@@ -392,11 +386,7 @@ describe("LineStore: the retention bound after a window shrink", () => {
 
 describe("LineStore.enforceCap: the walk's boundaries", () => {
   it("keeps the newest line when the cap is zero and there is no window", () => {
-    // `new LineStore(0)` is a legal store (a cap at or below the screen height
-    // keeps the screen and no scrollback), and the walk's `cursor < highest`
-    // conjunct is the only thing that stops it evicting the one line it holds.
-    // A store that shows nothing at all is not a smaller store, it is a broken
-    // one.
+    // Keep the newest line even when a zero-cap store has received only scroll frames.
     const s = new LineStore(0);
     s.applyScroll(scrollMsg(7, 1, "H"));
 

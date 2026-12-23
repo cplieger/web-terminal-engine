@@ -73,7 +73,7 @@ func TestConformance(t *testing.T) {
 	// allowlist check below compares, so guard the pass count too. Full runs
 	// only; an ESCTEST_INCLUDE subset legitimately passes few tests.
 	if fullRun {
-		const minExpectedPass = 480 // floor under the documented 498 tally, headroom for benign pin drift
+		const minExpectedPass = 480 // leave room for benign suite updates
 		if res.Passed < minExpectedPass {
 			t.Errorf("esctest pass count %d below floor %d: tests silently stopped running (regression the failing-set check misses)", res.Passed, minExpectedPass)
 		}

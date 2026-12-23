@@ -170,9 +170,7 @@ func TestEncodeModesMsg_eachFlagSetsItsBit(t *testing.T) {
 
 // TestEncodeScreenMsg_eachCursorFlagSetsItsBit asserts that each cursor-state
 // flag sets exactly its own bit in the screen frame's cursorFlags byte
-// (index 26), independently. Existing tests only cover all-false and blink=true
-// (golden), so the hidden/bell/altActive branches were unexercised and a mutant
-// dropping `cursorFlags |= 1|2|8` survived.
+// (index 26), independently.
 func TestEncodeScreenMsg_eachCursorFlagSetsItsBit(t *testing.T) {
 	cases := []struct {
 		name                     string
@@ -202,10 +200,8 @@ func TestEncodeScreenMsg_eachCursorFlagSetsItsBit(t *testing.T) {
 
 // TestAppendRowRuns_encodesHyperlinkAndStyle pins the per-run wire encoding
 // (the cross-language contract appendRowRuns writes): text, fg, bg, attrs, uc,
-// and the OSC 8 url_len + url. No existing test encodes a run with a non-empty
-// URL or non-default colors/attrs, so a mutant in any of those field writes
-// survived. Asserts via encodeScrollMsg, whose body is exactly one
-// appendRowRuns call after an 19-byte header.
+// and the OSC 8 url_len + url, through encodeScrollMsg of one row: the 19-byte
+// header, then that row's appendRowRuns output.
 func TestAppendRowRuns_encodesHyperlinkAndStyle(t *testing.T) {
 	const url = "https://example.com/x"
 	run := vt.WireRun{T: "go", U: url, F: 0x112233, B: 0x445566, A: 5, Uc: 0x778899}
@@ -383,12 +379,9 @@ func TestEncodeModesMsgMousePixelsFlag(t *testing.T) {
 }
 
 // TestAppendRowRuns_multipleRunsInOneRow pins the per-run loop in
-// appendRowRuns for a row carrying MORE THAN ONE run. Every other test,
-// the golden fixtures, and both fuzz targets encode rows of only 0 or 1
-// run, so a mutant that stops the `for _, run := range runs` loop after
-// the first run (or clamps num_runs to 1) survives. Encodes a two-run row
-// via encodeScrollMsg (one appendRowRuns call after a 19-byte header) and
-// walks both runs, asserting every field and that the payload is consumed
+// appendRowRuns for a row carrying MORE THAN ONE run. Encodes a two-run row
+// via encodeScrollMsg (one row after the 19-byte header) and walks both runs,
+// asserting text, colours, attrs and uc, and that the payload is consumed
 // exactly (no trailing slack).
 func TestAppendRowRuns_multipleRunsInOneRow(t *testing.T) {
 	r0 := vt.WireRun{T: "aa", F: 0x111111, B: 0x222222, A: 3, Uc: 0x333333}

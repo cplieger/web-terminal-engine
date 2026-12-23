@@ -1,9 +1,8 @@
 package terminal
 
-// Linux discovery tests for the automatic session title. These run against real
-// kernel interfaces (TIOCGPGRP on a live pty, procfs for the name and cwd)
-// because that IS the contract: there is no parser left to fixture, so a test
-// that mocked procfs would assert nothing about what the kernel actually reports.
+// Linux title discovery is checked through TIOCGPGRP on a live PTY and
+// procfs, so these tests can fail when kernel-visible behavior differs
+// from the probe's assumptions.
 
 import (
 	"bytes"

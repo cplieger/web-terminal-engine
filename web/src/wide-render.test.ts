@@ -255,9 +255,7 @@ describe("render: wide-char and zero-width handling", () => {
   });
 
   it("caret overlay ON a wide char copies the glyph and spans both its cells", async () => {
-    // Cursor at cell col 1 = the wide char 漢 (A=col0, 漢=col1): the overlay
-    // carries the wide glyph itself and widens to two cells, exactly like the
-    // old inline cursor span's continuation-spacer adjustment.
+    // A caret on the first cell of a wide glyph must display it across both cells.
     const msg: ScreenMessage = {
       type: "screen",
       base: 0,

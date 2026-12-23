@@ -71,9 +71,8 @@ var (
 	// every clean run and never on a runner-level crash, so its mere presence
 	// signals the run finished (see Run).
 	summaryRe = regexp.MustCompile(`\*{3} .*passed.*\*{3}`)
-	// summaryCountRe captures passed and failed from esctest2's (664be3c)
-	// summary, "*** 498 tests passed, 34 known bugs, 0 tests failed ***", whose
-	// failed clause is upper-cased when any test fails.
+	// esctest2 at 664be3c uses a known-bug clause and uppercases TESTS FAILED
+	// when failures occur. Match the passed and failed counts regardless of case.
 	summaryCountRe = regexp.MustCompile(`(?i)\*{3}\s+(\d+)\s+tests?\s+passed,\s+(?:\d+\s+known\s+bugs?,\s+)?(\d+)\s+tests?\s+failed\s+\*{3}`)
 )
 

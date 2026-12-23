@@ -1,10 +1,5 @@
-// Five decisions in the scroll controller reached from one side only elsewhere.
-// Two are exact edges: the clamp epsilon's own value (scroll.test.ts pins a 0.6px
-// residual, inside the tolerance either way) and the bottom pin's zero case. Two
-// are non-writes, the pin that must not touch the offset and the zero-delta
-// adjust that must not touch the direction baseline, invisible unless the
-// container counts. The last is the disposed controller, which a renderer torn
-// down with it may still call restoreView on from a late bind.
+// The write-counting fixture distinguishes a no-op from assigning the current offset.
+// A zero-delta adjustment also has to preserve the direction baseline for queued events.
 
 import { describe, it, expect, vi } from "vitest";
 

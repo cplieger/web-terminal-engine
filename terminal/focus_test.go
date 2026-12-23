@@ -306,10 +306,8 @@ func awaitFocusTold(t *testing.T, h *Handler, want toldFocus) {
 	}
 }
 
-// TestWithKeepUnfocused_optionSemantics pins the option's own wiring, carried
-// over from the retired focusOutOnEnable suite: keep=false must reproduce the
-// no-option default so a consumer can thread its own flag, and the last option
-// in the list decides.
+// TestWithKeepUnfocused_optionSemantics checks that keep=false behaves
+// like the default and that the last supplied option decides.
 func TestWithKeepUnfocused_optionSemantics(t *testing.T) {
 	focusedHandler := func(t *testing.T, opts ...Option) *Handler {
 		t.Helper()

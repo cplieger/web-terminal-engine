@@ -115,14 +115,9 @@ func sessionAndGroupOf(pid int) (sid, pgid int, ok bool) {
 	return sid, pgid, true
 }
 
-// waitForEscapee polls until the domain spans at least two SESSIONS, which is the
-// condition these tests actually depend on.
-//
-// A member count is not that condition and cannot stand in for it: `setsid sleep`
-// forks first and calls setsid() only after the exec, so a scan can legitimately
-// see the whole tree while every member is still in the head's session. Counting
-// members and then reading sessions once passed locally and failed on a CI runner,
-// which is exactly the race this replaces.
+// waitForEscapee waits for two distinct sessions in the marked tree.
+// Counting processes can return as soon as a child forks, before it enters
+// its own session.
 func waitForEscapee(t *testing.T, s *sessionReap) []int {
 	t.Helper()
 	deadline := time.Now().Add(waitPatience)

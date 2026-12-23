@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// Render-pipeline micro-benchmark. Drives the REAL renderer + store through
-// htop/vim-like workloads in headless Chromium and reports ms/frame + a
-// CPU-profile attribution, so render-path optimizations are measured, never
-// guessed. Not part of any test battery — run by hand:
-// `node e2e/render-bench.mjs [runsPerScenario]`.
+// Measures renderer flush work for htop- and vim-like workloads in Chromium.
+// Run with `node e2e/render-bench.mjs [runsPerScenario]`.
 import * as esbuild from "esbuild";
 import * as fs from "node:fs";
 import * as os from "node:os";

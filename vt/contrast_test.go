@@ -47,11 +47,8 @@ func TestContrastRatioIsSymmetric(t *testing.T) {
 	}
 }
 
-// TestEnsureContrastReachesTheFloor is the core guarantee: whatever the input,
-// the returned color meets the requested ratio. The cases walk the palette slots
-// that fail on black, the VGA blue this engine used to resolve SGR 34 to (the
-// reported bug: 1.58:1, unreadable), and a light background so the darkening
-// direction is covered too.
+// The returned color reaches the floor for initially illegible colors on dark and light
+// backgrounds, exercising both lightening and darkening.
 func TestEnsureContrastReachesTheFloor(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -128,27 +125,21 @@ func TestEnsureContrastTreatsTheFloorAsInclusive(t *testing.T) {
 		want   int32
 	}{
 		{
-			// Pure red measures 1.0124:1 against mid grey. Asked for exactly
-			// that, the pair already complies and the color is handed back
-			// untouched rather than nudged one step toward black.
+			// The exact floor is already met, so the input color survives.
 			name: "a pair already at the floor is untouched",
 			fg:   0xff0000, bg: midGrey,
 			ratio: contrastRatio(0xff0000, midGrey),
 			want:  0xff0000,
 		},
 		{
-			// White is the best the lightening direction can do here, 3.9494:1.
-			// A floor exactly at that ceiling is still reachable, so the lift
-			// keeps its direction instead of abandoning it and darkening.
+			// White reaches the exact floor, so lightening must stay eligible.
 			name: "an extreme exactly at the floor is still reachable",
 			fg:   0xc0c0c0, bg: midGrey,
 			ratio: contrastRatio(0xffffff, midGrey),
 			want:  0xffffff,
 		},
 		{
-			// 0xe0e0e0 measures 2.9918:1 against mid grey. Asked for exactly
-			// that, the search settles on it instead of blending further and
-			// washing out more of the color than legibility needs.
+			// The search must stop at the color that meets the exact floor.
 			name: "the lift stops at the blend that exactly meets the floor",
 			fg:   0xc0c0c0, bg: midGrey,
 			ratio: contrastRatio(0xe0e0e0, midGrey),

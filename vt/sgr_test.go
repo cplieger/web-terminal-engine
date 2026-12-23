@@ -273,3 +273,48 @@ func TestSGRSubparamNonColorAttrPreservesFollowingGroups(t *testing.T) {
 		t.Errorf("4:3;31;1: Bold = false, want true (group 2 = 1 must apply after the colon group)")
 	}
 }
+
+// Underline style subparams: 4:0 = off, 4:2 = double, 4:3 (curly) = single.
+func TestUnderlineStyleSubparams(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("\x1b[4:3m")) // curly -> single underline
+	if !s.style.Underline || s.style.DoubleUnderline {
+		t.Errorf("4:3m -> Underline=%v Double=%v, want true/false", s.style.Underline, s.style.DoubleUnderline)
+	}
+	s.Write([]byte("\x1b[4:0m")) // off
+	if s.style.Underline || s.style.DoubleUnderline {
+		t.Errorf("4:0m -> Underline=%v Double=%v, want false/false", s.style.Underline, s.style.DoubleUnderline)
+	}
+	s.Write([]byte("\x1b[4:2m")) // double
+	if s.style.DoubleUnderline != true || s.style.Underline {
+		t.Errorf("4:2m -> Underline=%v Double=%v, want false/true", s.style.Underline, s.style.DoubleUnderline)
+	}
+}
+
+// A bright-color style round-trips through the SGR emitter (DECRQSS m),
+// e.g. bright red fg (91) is reported as 91, not 39.
+func TestBrightColorRoundTrip(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("\x1b[91m")) // bright red fg
+	s.response = nil
+	s.Write([]byte("\x1bP$qm\x1b\\")) // DECRQSS SGR
+	if got, want := string(s.response), "\x1bP1$r0;91m\x1b\\"; got != want {
+		t.Errorf("DECRQSS after 91m = %q, want %q", got, want)
+	}
+}
+
+// The ITU colon RGB forms parse correctly: 5-element 38:2:r:g:b and 6-element
+// 38:2::r:g:b (with an empty color-space slot).
+func TestExtColorColonForms(t *testing.T) {
+	want := Color{Type: 3, R: 10, G: 20, B: 30}
+	s := New(2, 10)
+	s.Write([]byte("\x1b[38:2:10:20:30m"))
+	if s.style.FG != want {
+		t.Errorf("38:2:10:20:30m -> FG %+v, want %+v", s.style.FG, want)
+	}
+	s2 := New(2, 10)
+	s2.Write([]byte("\x1b[38:2::10:20:30m"))
+	if s2.style.FG != want {
+		t.Errorf("38:2::10:20:30m (6-element) -> FG %+v, want %+v", s2.style.FG, want)
+	}
+}

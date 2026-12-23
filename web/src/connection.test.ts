@@ -1,9 +1,5 @@
-// The connection's socket lifecycle, starting from duplicate output on reconnect:
-// `visibilitychange` and `pageshow` both fire on an iPad wake, each calls
-// reconnectNow(), and a closed socket whose message listener is still attached
-// processes the frames delivered during the close handshake beside the new
-// socket, so every frame paints twice. One AbortController per socket, its
-// signal on every addEventListener, is what detaches the old listeners.
+// A superseded socket must stop delivering output even if frames arrive as it
+// closes. Two wake events can otherwise make one server frame render twice.
 
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import { type Connection, createConnection } from "./connection.js";
@@ -106,8 +102,6 @@ function makeMockWebSocket(): typeof WebSocket {
     return sock;
   } as unknown as typeof WebSocket;
 
-  // Stamp a prototype so `instanceof` checks work if any. Not used here
-  // but keeps TS happy.
   class MockWebSocket {}
   ctor.prototype = MockWebSocket.prototype as unknown as WebSocket;
   return ctor;
@@ -156,12 +150,6 @@ function pongFrame(): ArrayBuffer {
 }
 
 describe("connection: a socket superseded by a reconnect delivers no duplicate messages", () => {
-  // Drives the REAL connection module (init + connect + reconnectNow) with
-  // a fake global WebSocket, asserting the observable contract: once a
-  // socket is superseded, frames still arriving on it never reach the
-  // onMessage callback. This is the duplicate-output-on-iPad-wake bug —
-  // the fix is the AbortController-per-socket whose signal detaches every
-  // listener when the replacement socket is created.
   let onMessage: ReturnType<typeof vi.fn<(msg: ServerMessage) => void>>;
 
   beforeEach(() => {
@@ -245,14 +233,11 @@ describe("connection: a socket superseded by a reconnect delivers no duplicate m
   });
 });
 
-describe("connection: wake reconnect resumes from the held index (bug 2)", () => {
-  // Bug 2: on iOS wake the socket is frequently a zombie that still reads
-  // OPEN, so the old reconnectNow() early-returned on "connected" and never
-  // resynced — anything printed during sleep stayed missing until a manual
-  // refresh. These pin the two halves of the fix: (a) reconnectNow()
-  // unconditionally tears down a healthy socket and opens a fresh one, and
-  // (b) the resume frame carries the highest absolute line index the client
-  // holds (getHaveThrough), so the server backfills exactly the missed lines.
+describe("connection: wake reconnect resumes from the held index", () => {
+  // On iOS wake the socket is often a zombie that still reads OPEN. These pin
+  // both halves of the resync: (a) reconnectNow() replaces a socket still marked
+  // connected, and (b) the resume frame sends the renderer's committed replay
+  // boundary (getReplayBoundary) as haveThrough.
   let onMessage: ReturnType<typeof vi.fn<(msg: ServerMessage) => void>>;
 
   beforeEach(() => {
@@ -285,8 +270,7 @@ describe("connection: wake reconnect resumes from the held index (bug 2)", () =>
     first.fireOpen(); // status === "connected": the zombie-looking-but-healthy state
     expect(first.closed).toBe(false);
 
-    // Simulate iOS wake. The old code returned early here (status was
-    // "connected") and never resynced — the exact bug-2 smoking gun.
+    // Simulate iOS wake: the socket still reads "connected".
     conn.reconnectNow();
 
     expect(first.closed).toBe(true); // the (possibly zombie) socket is torn down ...
@@ -376,12 +360,8 @@ describe("connection: wake reconnect resumes from the held index (bug 2)", () =>
   });
 
   it("announces the initial size BEFORE the resume so the snapshot comes back at it", () => {
-    // Order is the point: the server applies a resize the moment it decodes it,
-    // so a resize preceding the resume makes the resume's window snapshot and
-    // history replay arrive at this client's geometry. If it arrives afterwards,
-    // the client is answered at whatever size the session last held and a
-    // program that redraws on SIGWINCH then reprints INTO the replay it just
-    // applied (measured: the restore's row count collapsed mid-flight).
+    // Announce the size before resume so the server can apply the size owner's request.
+    // A later resize can trigger a redraw after replay at the old geometry.
     conn = registerForDispose(
       createConnection({
         ...connectionDeps(),
@@ -732,11 +712,8 @@ describe("connection: per-session resume state (tab switch)", () => {
     sock.fireOpen();
     const resume = controlFramesSent(sock).find((m) => m.type === "resume");
     expect(resume).toBeDefined();
-    // ...while the resume frame carries the per-sender ledger key:
-    // routing id + "#" + a crypto-random per-client instance id, so two
-    // devices on one session never share a server-side bytesReceived ledger
-    // (a shared ledger acked device B's bytes to device A, whose applyAck
-    // then trimmed unacked bytes the server never got from A).
+    // The resume uses the routing ID plus the page's sender suffix so two clients
+    // on one session cannot acknowledge each other's unreceived input.
     expect(resume!.sessionId).toMatch(/^route-A#[0-9a-f-]{16,}$/);
     expect(resume!.sessionId).not.toBe("route-A");
     expect(resume!.sentBytes).toBe(0);
@@ -1068,10 +1045,7 @@ describe("the unmanaged session token is cryptographically random", () => {
 
     const id = mint();
 
-    // The output IS the CSPRNG bytes rendered as hex, so it proves the fallback
-    // consulted getRandomValues (asserting the exact call count would pin an
-    // internal detail — reading 16 bytes in one call vs several is not part of
-    // the contract). 16 bytes -> 32 lowercase hex chars; deterministic here.
+    // The deterministic hex encodes the 16 bytes supplied by getRandomValues.
     expect(getRandomValues).toHaveBeenCalled();
     expect(id).toBe("000102030405060708090a0b0c0d0e0f");
   });
@@ -1160,12 +1134,9 @@ describe("connection: an unmanaged connection's resume key", () => {
 });
 
 describe("connection: a process-exited close (4001) is definitive, not transient", () => {
-  // The server closes with the application code 4001 (statusProcessExited)
-  // when the session's child process has ended. Reconnecting such a session
-  // can only replay its final screen and earn another 4001, so when the
-  // consumer wires onProcessExit the module must treat the close as an END —
-  // no onClose, no backoff reconnect. Without the callback, the legacy
-  // transient treatment must be preserved bit-for-bit (existing consumers).
+  // Close code 4001 means the child exited. A reconnect cannot restart it.
+  // With onProcessExit, the connection reports the end and stops reconnecting.
+  // Without that callback it takes the transient reconnect path.
   let onClose: ReturnType<typeof vi.fn<() => void>>;
   let onProcessExit: ReturnType<
     typeof vi.fn<(close: { readonly code: number; readonly reason: string }) => void>
@@ -1536,7 +1507,7 @@ describe("connection: ledger-loss signal, ackOnly trimming, wire-version surface
     sock.fireMessage(resumeAckFrame({ received: 0, version: 4 }));
     expect(onWireVersionMismatch).not.toHaveBeenCalled();
 
-    // Version-silent old server (33-byte resumeAck, no tail): tolerated.
+    // A 33-byte ack without a version tail does not trigger a mismatch warning.
     sock.fireMessage(resumeAckFrame({ received: 0, legacy33: true }));
     expect(onWireVersionMismatch).not.toHaveBeenCalled();
     warn.mockRestore();
@@ -1820,10 +1791,8 @@ describe("connection: v4 typed-framing negotiation (see WIRE_PROTOCOL_VERSION in
   });
 
   it("v3 reconnect replay splits a leading-NUL chunk (the F5 regression)", () => {
-    // The defect class: a replay bypassing the live-send encoder.
-    // A leading-NUL chunk left unacked across a reconnect to a v3 server
-    // (tail-absent resumeAck) must be retransmitted SPLIT — solitary [0]
-    // then [65] — with no text frame anywhere on the socket.
+    // A leading-NUL input chunk must still split on replay when the next socket
+    // uses v3 framing. Bypassing the input encoder would send one binary frame.
     conn.setSession(freshSessionId());
     const first = allMockWebSockets.at(-1)!;
     first.fireOpen();

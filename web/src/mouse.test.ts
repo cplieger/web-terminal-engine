@@ -28,8 +28,7 @@ const META = 8; // Meta/Alt
 const CTRL = 16;
 const MOTION = 32;
 
-// Spec SGR-1006 wire grammar: CSI < Pb ; Px ; Py <final>, final = M press/move, m release.
-// Independent oracle — mirrors the spec grammar, not encodeSGR's body.
+// xterm ctlseqs SGR 1006 uses CSI < Pb ; Px ; Py M for press/move and m for release.
 const expectedSGR = (b: number, col: number, row: number, release: boolean): string =>
   `${ESC}[<${b};${col};${row}${release ? "m" : "M"}`;
 
@@ -325,11 +324,8 @@ describe("button-byte composition via init() event path — wheel (SGR 1006)", (
   });
 
   it("reports nothing for a gesture with no vertical delta", () => {
-    // A horizontal trackpad swipe (or shift-wheel, where some browsers route
-    // the delta to deltaX) delivers deltaY 0. There is no wheel button for
-    // that: the xterm.js reference encoder returns before encoding when the
-    // vertical delta is zero. (Was a bug: `deltaY < 0 ? 64 : 65` had no zero
-    // case, so a sideways gesture reported 65 and scrolled the TUI DOWN.)
+    // A sideways gesture can deliver deltaY 0. xterm.js emits no wheel report
+    // when the vertical delta is zero.
     enableSGR(1002);
     const { term, sent } = setup();
     term.dispatchEvent(makeWheel({ deltaY: 0 }));
@@ -386,8 +382,7 @@ describe("mode gating (DECSET 1000/1002/1003)", () => {
   });
 
   it("any-event (1003) motion with no button → b=35 (no-button 3 + motion 32)", async () => {
-    // Spec: bare hover in any-event tracking reports the "no button" code 3
-    // plus the motion bit 32. (Was a bug — code 0 read as a left-drag; fixed.)
+    // A base code of 0 would report a left-button drag for a hover.
     enableSGR(1003);
     const { term, sent } = setup();
     term.dispatchEvent(makeMouse("mousemove", { buttons: 0 }));
@@ -396,8 +391,6 @@ describe("mode gating (DECSET 1000/1002/1003)", () => {
   });
 });
 
-// Deviations from the xterm spec, as it.skip: each body asserts the SPEC value,
-// so un-skipping reproduces the finding verbatim. Do NOT edit them to pass.
 // Aux mouse buttons (DOM back/forward). Spec: xterm encodes the "additional
 // buttons" (X11 8-11) with the +128 extended-button bit, DOM 3 (Back = X11 8)
 // → 128, DOM 4 (Forward = X11 9) → 129.
@@ -414,12 +407,11 @@ describe("aux buttons → xterm extended-button codes (spec)", () => {
   });
 });
 
-describe("DEVIATIONS from xterm spec (skipped — see report)", () => {
+// Deviations from the xterm spec, kept as it.skip: each body asserts the spec value,
+// never the current output, so it fails if un-skipped.
+describe("DEVIATIONS from xterm spec (skipped)", () => {
   it.skip("DEVIATION: DOM metaKey (Cmd/Win) - spec Meta bit +8, got +0", () => {
-    // The spec's +8 "Meta" bit; the encoder derives it from altKey only and
-    // ignores the DOM metaKey. This matches the xterm.js reference (it also
-    // reads altKey, not metaKey), so it is a defensible design choice, not a
-    // wire bug. [choice]
+    // xterm.js uses altKey for the protocol's +8 Meta bit, which the engine follows.
     enableSGR(1002);
     const { term, sent } = setup();
     term.dispatchEvent(makeMouse("mousedown", { button: 0, meta: true }));
@@ -429,8 +421,7 @@ describe("DEVIATIONS from xterm spec (skipped — see report)", () => {
   it.skip("DEVIATION: normal tracking (1000) without SGR - spec legacy 'CSI M CbCxCy', got nothing", () => {
     // With mode 1000 and no extended encoding, xterm sends the legacy report
     // CSI M Cb Cx Cy where each byte is value+32: Cb=0+32=0x20, Cx=3+32=0x23,
-    // Cy=3+32=0x23. mouse.ts is SGR-1006-only and emits nothing. [scope —
-    // legacy X10/1005/1015 encodings are intentionally unimplemented]
+    // Cy=3+32=0x23. mouse.ts implements only the SGR encodings and emits nothing.
     modes.applySnapshot({ ...POWER_ON_MODES, mouseMode: 1000 }); // SGR + pixels OFF
     const { term, sent } = setup();
     term.dispatchEvent(makeMouse("mousedown", { button: 0 }));
@@ -847,9 +838,7 @@ describe("coalescing: motion is one report per frame, buttons and wheel are not"
       term.dispatchEvent(makeMouse("mousemove", { clientX, clientY: 0, buttons: 0 }));
     }
 
-    // Synchronously: nothing yet. This is the assertion the pre-coalescing
-    // implementation fails, and under DEC 1016 it is three reports per frame
-    // because the cell dedup cannot see a pixel change.
+    // Check before any animation frame runs so immediate sends fail the test.
     expect(sent).toEqual([]);
   });
 

@@ -66,21 +66,15 @@ describe("scroll controller (brick 4)", () => {
   });
 
   it("disengages follow on ANY upward scroll that leaves content below", () => {
-    // Even a few px of upward movement inside the bottom tolerance is user
-    // intent to hold. With a tolerance-only rule this stayed "following" and
-    // the next render pin yanked the user back down (see the streaming test
-    // below for the full race).
+    // An upward move inside the tolerance must disengage follow before the next pin.
     scrollTo(el, 700); // at the bottom, following
     scrollTo(el, 694); // 6px up — still within the 24px tolerance
     expect(scroll.isUserScrolledUp()).toBe(true);
   });
 
   it("a slow upward drag escapes the per-frame pin during heavy streaming", () => {
-    // The streaming fight: each frame the renderer flushes and pins to the
-    // bottom, so a slow drag's per-frame increment restarted from the bottom
-    // and (tolerance-only) never accumulated past 24px — the user was yanked
-    // down every few ms. Direction-based disengage flips holding on the FIRST
-    // upward tick, so the next pin is a no-op.
+    // A slow drag must disengage follow on its first upward tick, or each streaming pin
+    // sends it back to the tail before the displacement can accumulate.
     scrollTo(el, 700); // bottom
     scroll.stickToBottom(); // frame N pin (no-op at the bottom)
     scrollTo(el, 692); // first drag tick, 8px up
@@ -141,12 +135,8 @@ describe("scroll controller (brick 4)", () => {
   });
 
   it("a content shrink that clamps a HOLDING reader to the bottom keeps holding", () => {
-    // The asymmetry's whole reason to exist. An ED3 or a cap eviction collapses
-    // scrollHeight and the browser clamps scrollTop DOWN to the new maximum. By
-    // position that clamp is indistinguishable from the user arriving at the
-    // tail; by DIRECTION it is not, since a returning user moves down and a
-    // clamp moves up. Deriving from position alone re-engages auto-follow under
-    // a reader who scrolled up (measured: 20000px up, an ED3, pinned to the tail).
+    // A clamp moves upward to the tail. Following must stay off because only a
+    // downward move to the tail signals the reader wants to resume following.
     let sh = 1000;
     const el2 = document.createElement("div");
     let top = 0;
@@ -175,12 +165,8 @@ describe("scroll controller (brick 4)", () => {
   });
 
   it("a scroll event that did not move the position infers nothing", () => {
-    // The state that makes this matter: HOLDING while the position happens to be
-    // the bottom, which a content shrink produces (see the test above). An
-    // unmoved event there reports "at the bottom", and deriving follow from
-    // position alone would re-engage on it. Asserted after a shrink rather than
-    // at a mid position, because at a mid position the old position-derive also
-    // answers "holding" and the test would pass either way.
+    // Holding at the bottom makes the case discriminating: position alone would
+    // re-engage follow on an unmoved event there.
     let sh = 1000;
     const el2 = document.createElement("div");
     let top = 0;
@@ -386,9 +372,8 @@ describe("adjustForContentShift", () => {
   });
 });
 
-// restoreView is the per-view seam that carries BOTH halves of a saved view.
-// It exists because "holding at the bottom" became reachable once a content
-// shrink stopped re-engaging follow, and position alone cannot express it.
+// A content shrink can leave a reader holding at the bottom, so restoreView
+// needs the saved follow state as well as the position.
 describe("restoreView", () => {
   let el: HTMLElement;
   let changes: boolean[];
@@ -474,7 +459,7 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
 
     scroll.noteContentShrink(before);
     scroll.reconcileScrollRange();
-    expect(f.el.scrollTop).toBe(0); // the whole bug: this used to stay at 84400
+    expect(f.el.scrollTop).toBe(0);
   });
 
   it("keeps a following reader following across the correction", () => {
@@ -495,12 +480,8 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
   });
 
   it("corrects a HOLDING reader too, and leaves them holding", () => {
-    // The pin cannot own this correction: it is follow-gated, and a reader who
-    // scrolled up to read is stranded over empty space by the same shrink. The
-    // read anchor cannot own it either, because it deliberately stands down when
-    // the lines it was holding were discarded rather than trimmed. Landing at
-    // the tail with follow still OFF is the ratified degradation for a reading
-    // position whose lines no longer exist.
+    // A discard can strand a holding reader past the bottom after their anchor
+    // disappears. Reconcile the offset without turning follow back on.
     const f = makeDeferredClampScrollEl(85000, 600);
     scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
     f.userScrollTo(84400); // following
@@ -533,12 +514,8 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
   });
 
   it("corrects a bounce that coincides with a removal, and that is the choice", () => {
-    // The accepted overlap, pinned so it reads as a decision. A bounce during a
-    // row-removing pass (cap eviction under heavy streaming) satisfies the gate,
-    // and the correction snaps the offset to the maximum the bounce was settling
-    // towards anyway. The alternative (refuse whenever the offset was ALREADY
-    // out of range) skips the repair for the rest of the session whenever the
-    // two coincide, and a cut animation is the cheaper loss.
+    // Repair an offset after an announced removal even if it was already out of range.
+    // Otherwise a bounce can mask the shrink and leave the reader past the content.
     const f = makeDeferredClampScrollEl(6000, 600);
     scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
     f.userScrollTo(5400);
@@ -559,10 +536,7 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
   });
 
   it("does not correct a subpixel residual", () => {
-    // scrollHeight and clientHeight are integers while scrollTop is fractional,
-    // so a correctly reconciled offset can read a fraction past the end. The
-    // epsilon keeps its original job; correcting this would write on every
-    // shrink pass to move the viewport by half a pixel.
+    // The epsilon avoids writes for a fractional offset past the reported bottom.
     const f = makeDeferredClampScrollEl(6000, 600);
     scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
     f.userScrollTo(5400);
@@ -577,7 +551,7 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
     // The two questions are independent, which is why neither test returns early
     // on the other: a partial reconciliation moved the offset (so the event it
     // produced is a clamp, not a gesture) AND left it out of range (so a
-    // correction is still owed). Answering only the first is what shipped.
+    // correction is still owed).
     const f = makeDeferredClampScrollEl(85000, 600);
     scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
     f.userScrollTo(84400);

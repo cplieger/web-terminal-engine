@@ -187,12 +187,10 @@ export interface MouseController {
    */
   disarmGesture(): void;
   /**
-   * Whether the latest touch on the element was the terminal's: a swipe it
-   * reported or scrolled, or a tap that stopped its fling. Holds from that touch
-   * until a touch starts with no other finger of the terminal down, so a host's
-   * tap-to-focus can read it at `pointerup` or `click`. Optional, so a
-   * controller written to the earlier three-method shape still type-checks;
-   * `createMouseController`'s controller always has it.
+   * Whether the terminal claimed the latest touch for wheel reporting, history
+   * panning, or stopping a fling.
+   * Clears when a touch starts with no other terminal contact down. Read at pointerup or click.
+   * Optional for supplied controllers. createMouseController always provides it.
    */
   touchClaimed?(): boolean;
   /**
@@ -248,8 +246,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   let attachedEl: HTMLElement | null = null;
   let unsubscribeModes: (() => void) | null = null;
   // One warning per wiring, not per event: a non-positive cell size makes every
-  // report vanish, which is indistinguishable from mouse-tracking being off, and
-  // that silence is why a consumer wiring cellSize to a guess went unnoticed.
+  // report vanish, which looks exactly like mouse tracking being off.
   let warnedDegenerateCell = false;
   // The same silence for the other divisor, and it is worse: an empty grid clamps
   // every coordinate to 0, so instead of vanishing the report becomes a confident

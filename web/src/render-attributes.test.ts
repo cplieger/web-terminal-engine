@@ -1,12 +1,5 @@
-// Tier 1 display conformance: does render.ts turn each wire attribute into the
-// on-screen result the SPEC requires? Each test STATES the spec (what the
-// attribute must produce) and asserts the real renderer complies. Expectations
-// are the standard CSS representation of each SGR effect — NOT copied from
-// render.ts. A failure means the renderer deviates from the spec.
-//
-// Wire attribute bitmask (the engine→UI contract, per vt/wire.go doc):
-//   1 bold · 2 italic · 4 underline · 8 inverse · 16 strikethrough · 32 dim
-//   64 hidden · 128 blink · 256 overline · 512 double-underline
+// The tests map SGR appearance to CSS assertions using wire attribute bits
+// defined in vt/wire.go.
 import { describe, it, expect, beforeEach } from "vitest";
 import { initHarness, renderRow, firstTextSpan } from "./test-helpers/render-harness.js";
 import { rgb, cssColor } from "./test-helpers/spec-colors.js";

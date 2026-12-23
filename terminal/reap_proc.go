@@ -221,10 +221,7 @@ func reapAlive(pid int, marker string) bool {
 // reapTerm sends SIGTERM to pid and reapKill sends SIGKILL; each reports
 // whether the kernel accepted the signal.
 //
-// Signalling goes through a pidfd, never a bare kill(pid), for the reason
-// containment_cgroup.go's termLive states: a pid read from an enumeration can
-// exit and be recycled before the signal lands, and this package refuses to ship
-// that defect in either boundary.
+// sessionCgroup.termLive documents why reapSignal uses a pidfd.
 func reapTerm(pid int) bool { return reapSignal(pid, unix.SIGTERM) }
 
 func reapKill(pid int) bool { return reapSignal(pid, unix.SIGKILL) }

@@ -1,27 +1,10 @@
-// Tests for the WebSocket reconnect-backoff scheduler.
-//
-// Behaviors tested:
-// 1. The base-delay ladder: the base doubles each attempt and saturates at
-//    MAX_DELAY_MS (hardcoded sequence, not a recomputation of the formula).
-// 2. scheduledMs is in [currentBaseMs, currentBaseMs + JITTER_MS).
-// 3. scheduledMs is always >= currentBaseMs (jitter is additive, not subtractive).
-// 4. With deterministic random=0, the scheduled wait is exactly currentBaseMs.
-// 5. Eventually-monotonic: from any starting base, repeated calls
-//    converge to MAX_DELAY_MS as the new base.
-// 6. Robustness: malformed random() (NaN, negative, >=1, +/-Infinity)
-//    yields a finite, non-negative scheduledMs.
-
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 
 import { nextBackoffDelay, INITIAL_DELAY_MS, MAX_DELAY_MS, JITTER_MS } from "./reconnect.js";
 
 describe("nextBackoffDelay backoff ladder", () => {
-  // The observable backoff ladder: the base delay doubles on each attempt and
-  // saturates at MAX_DELAY_MS. Expectations are hardcoded — this pins the exact
-  // sequence the reconnect strategy climbs, rather than re-deriving it from
-  // `min(base * 2, cap)` (which would just assert the implementation against a
-  // copy of itself). nextBaseMs does not depend on the jitter RNG.
+  // Hardcoded steps pin the retry ladder, including saturation at its cap.
   const ladder: { base: number; nextBase: number }[] = [
     { base: 500, nextBase: 1000 }, // INITIAL_DELAY_MS: first retry after a clean connection
     { base: 1000, nextBase: 2000 },

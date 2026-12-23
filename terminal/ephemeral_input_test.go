@@ -120,9 +120,7 @@ func TestEphemeralInput_refusals(t *testing.T) {
 	})
 
 	t.Run("the cap is 64 bytes", func(t *testing.T) {
-		// Stated so a change to it is a decision rather than a side effect: an
-		// SGR-1006 report is at most ~19 bytes, and this is the only bound on a
-		// write path the resume ledger does not count.
+		// Pin the byte limit for payloads outside the resume ledger.
 		if maxEphemeralInputBytes != 64 {
 			t.Errorf("maxEphemeralInputBytes = %d, want 64", maxEphemeralInputBytes)
 		}
@@ -199,10 +197,9 @@ func TestEphemeralInput_fastestTouchSwipeArrivesWhole(t *testing.T) {
 	})
 }
 
-// TestControlDisposition_knownControls pins that both new controls are
-// RECOGNIZED. The disposition is what stops a pre-latch socket being closed on
-// them and a post-latch one silently dropping them, so an unrecognized control
-// would take the whole capability out with no error anywhere.
+// TestControlDisposition_knownControls checks that focus and ephemeralInput are
+// recognized, so typed framing accepts them. An unknown text control closes the
+// socket before the latch and is ignored after it.
 func TestControlDisposition_knownControls(t *testing.T) {
 	tests := []struct {
 		name    string

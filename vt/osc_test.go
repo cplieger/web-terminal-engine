@@ -46,9 +46,7 @@ func TestOSC1DoesNotSetTitle(t *testing.T) {
 func TestUnknownOSCIgnored(t *testing.T) {
 	s := New(24, 80)
 	s.Write([]byte("ABC"))
-	// Send an out-of-scope OSC (777 = urxvt notifications): it must be consumed
-	// and ignored (dispatchOsc's default case), touching neither the screen nor
-	// the title. OSC 52 is a real handler now, so it's covered in features_test.
+	// OSC 777 (urxvt notifications) is consumed without changing the screen or title.
 	s.Write([]byte("\x1b]777;notify;title;body\x07"))
 	// Verify screen is not corrupted
 	if s.RowString(0) != "ABC" {
@@ -139,10 +137,7 @@ func TestOSCAbortedBySUB(t *testing.T) {
 	}
 }
 
-// TestOSCAllDigitPayloadNoSeparator verifies an all-digit OSC payload with no
-// separator ("2", no ';') is parsed in-bounds, and OSC 2 sets the title to the
-// empty (absent) data. Driven through the public parser (ESC ] 2 BEL) rather
-// than by hand-seeding the internal OSC buffer.
+// OSC 2 with no separator takes the absent data as an empty title.
 func TestOSCAllDigitPayloadNoSeparator(t *testing.T) {
 	s := New(1, 10)
 	s.Title = "prev"
@@ -354,9 +349,7 @@ func TestOSC5SpecialColorSetQueryReset(t *testing.T) {
 	}
 }
 
-// TestOSC105ResetAllSpecialColors verifies OSC 105 with no index resets EVERY
-// special color, and that a reset on a Screen with none set is a safe no-op
-// (the specialColors==nil guard). The existing OSC 105 test only resets one index.
+// OSC 105 with no index clears every special color and is a no-op on a fresh screen.
 func TestOSC105ResetAllSpecialColors(t *testing.T) {
 	s := New(2, 10)
 	// Reset-all on a fresh Screen (nothing set) must be a no-op (nil-guard).
@@ -374,10 +367,8 @@ func TestOSC105ResetAllSpecialColors(t *testing.T) {
 	}
 }
 
-// TestOSC104ResetAllPalette verifies OSC 104 with no index resets the WHOLE
-// palette (marking PaletteChanged), and that a reset with no override set is a
-// no-op that does NOT mark PaletteChanged (the paletteOverride==nil guard). The
-// existing OSC 104 test only resets one index.
+// OSC 104 without an index leaves a fresh screen's change flag clear. After
+// setting overrides, it clears them and marks the palette changed.
 func TestOSC104ResetAllPalette(t *testing.T) {
 	s := New(2, 10)
 	// Reset with no overrides set: nil-guard early return, nothing marked.
@@ -816,4 +807,68 @@ func TestOSCOverCapIsDiscardedWhole(t *testing.T) {
 			})
 		}
 	})
+}
+
+// OSC 10/11/12 queries report the default theme colors on a fresh screen.
+func TestOSCColorQueries(t *testing.T) {
+	cases := []struct {
+		seq  string
+		want string
+	}{
+		{"\x1b]10;?\x1b\\", "\x1b]10;rgb:dddd/dede/e1e1\x1b\\"}, // fg
+		{"\x1b]11;?\x1b\\", "\x1b]11;rgb:0000/0000/0000\x1b\\"}, // bg (black)
+		{"\x1b]12;?\x1b\\", "\x1b]12;rgb:dddd/dede/e1e1\x1b\\"}, // cursor
+	}
+	for _, tc := range cases {
+		s := New(5, 20)
+		s.Write([]byte(tc.seq))
+		if got := string(s.response); got != tc.want {
+			t.Errorf("query %q -> %q, want %q", tc.seq, got, tc.want)
+		}
+	}
+	// The OSC 11 set form produces no reply.
+	s := New(5, 20)
+	s.Write([]byte("\x1b]11;rgb:ff/00/00\x1b\\"))
+	if len(s.response) != 0 {
+		t.Errorf("OSC 11 set produced a response %q, want none", s.response)
+	}
+}
+
+// TestOSCColorThemeConfigurable verifies WithTheme overrides the colors reported
+// by OSC 10/11/12 queries, and that OSC 110 (reset) restores the configured
+// foreground rather than the built-in default.
+func TestOSCColorThemeConfigurable(t *testing.T) {
+	theme := Theme{
+		Foreground: RGB(0x11, 0x22, 0x33),
+		Background: RGB(0x44, 0x55, 0x66),
+		Cursor:     RGB(0x77, 0x88, 0x99),
+	}
+	query := func(s *Screen, seq string) string {
+		s.response = s.response[:0]
+		s.Write([]byte(seq))
+		out := string(s.response)
+		s.response = s.response[:0]
+		return out
+	}
+
+	s := New(5, 20, WithTheme(theme))
+	for seq, want := range map[string]string{
+		"\x1b]10;?\x1b\\": "\x1b]10;rgb:1111/2222/3333\x1b\\", // fg
+		"\x1b]11;?\x1b\\": "\x1b]11;rgb:4444/5555/6666\x1b\\", // bg
+		"\x1b]12;?\x1b\\": "\x1b]12;rgb:7777/8888/9999\x1b\\", // cursor
+	} {
+		if got := query(s, seq); got != want {
+			t.Errorf("query %q -> %q, want %q", seq, got, want)
+		}
+	}
+
+	// Override the fg, then reset: OSC 110 must restore the configured theme fg.
+	s.Write([]byte("\x1b]10;rgb:ff/00/00\x1b\\"))
+	if got := query(s, "\x1b]10;?\x1b\\"); got != "\x1b]10;rgb:ffff/0000/0000\x1b\\" {
+		t.Errorf("after set, fg query -> %q", got)
+	}
+	s.Write([]byte("\x1b]110\x1b\\"))
+	if got := query(s, "\x1b]10;?\x1b\\"); got != "\x1b]10;rgb:1111/2222/3333\x1b\\" {
+		t.Errorf("after OSC 110 reset, fg query -> %q, want configured theme fg", got)
+	}
 }

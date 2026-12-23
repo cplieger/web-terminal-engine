@@ -1,29 +1,8 @@
-// Generator for the published, language-neutral wire-compatibility manifest
-// (`web/wire-compatibility.json`).
-//
-// Why it exists: the wire revision and directional floor are published as
-// TypeScript constants (wire-compatibility.ts) and as Go constants
-// (terminal.WireProtocolVersion / MinSupportedClientWireVersion). A consumer
-// that is neither — a Dockerfile, a shell release gate, a Python CI script —
-// had no machine-readable surface to read them from and resorted to scraping
-// the TypeScript source with `sed`, which breaks silently on any reformat.
-//
-// This module renders that surface FROM the existing WIRE_COMPATIBILITY export,
-// so the numbers keep exactly one source of truth in the TypeScript half. The
-// rendered text is checked into the repo (see the drift guard in
-// wire-manifest.node.test.ts) because the publish pipeline runs no build step: npm
-// and JSR publish the working tree as-is, so a manifest generated at publish
-// time would never exist in the tarball.
-//
-// The manifest deliberately does NOT carry the package version. `npm pkg set
-// version` injects that at publish time, after checkout, with no regeneration
-// step — an embedded version would be frozen at the repo's placeholder (0.1.0)
-// in every published artifact. Consumers read the package version from
-// package.json / jsr.json, which the pipeline does rewrite.
-//
-// Public-artifact contract: see the "Wire compatibility manifest" section of
-// web/README.md for what a consumer may rely on and what counts as a breaking
-// change.
+// Renders web/wire-compatibility.json from WIRE_COMPATIBILITY, so the TypeScript
+// half stays the one source. The file is checked in (wire-manifest.node.test.ts
+// guards drift) because npm and JSR publish the working tree with no build step,
+// and it carries no package version, which publish sets after checkout.
+// web/README.md "Wire compatibility manifest" owns the public contract.
 
 import { WIRE_COMPATIBILITY, type WireCompatibility } from "../wire-compatibility.js";
 

@@ -48,7 +48,7 @@ type SessionInfo struct {
 	// a copy; nil when it holds none. Never on the wire: a record is a
 	// command line, and may carry secrets.
 	ProgramResume *ProgramResume `json:"-"`
-	ID            SessionID      `json:"id"`    // marshals as a plain string; the wire shape is unchanged
+	ID            SessionID      `json:"id"`    // see SessionID
 	Title         string         `json:"title"` // resolved display title (effectiveTitle)
 	// Alias is the session's short public name, safe to show in a URL: 1 to 64
 	// characters of [A-Za-z0-9_-], unique among live sessions, and NOT a
@@ -451,14 +451,11 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (SessionID
 	return id, h
 }
 
-// createWith returns the SessionInfo describing what it stored, so handleCreate
-// echoes the createdAt, Order and Title every later enumeration reports. The
-// first two are sort keys: a re-derived createdAt matched neither List nor the
-// stream, and a zero Order put the newest tab at the FRONT of a strip until the
-// next status event. A Go create has no client to size it and starts the process
-// at once at 80x24; a REST create (deferred) starts it at its first client's
-// first resize (Handler.deferStart). onInsert, when not nil, runs under m.mu
-// as the session is inserted.
+// createWith returns the inserted session's creation time, initial position and
+// resolved title, so the create response can place and label the new tab. A Go
+// create starts at once at 80x24; a deferred REST create starts on its first
+// client's first resize or at the Handler.deferStart fallback. onInsert, when not
+// nil, runs under m.mu as the session is inserted.
 func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
 	id, h := m.buildHandler(spec.Build)
 	if h == nil {
@@ -485,9 +482,7 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert fun
 		return SessionInfo{}, ErrManagerClosed
 	}
 	// Refresh the idle clock so the reaper cannot reap a session created while the
-	// manager is idle (activeClients == 0) before its first client attaches. Same
-	// reading as createdAt: they describe one event, and two calls to time.Now()
-	// only invite a reader to wonder which is authoritative.
+	// manager is idle (activeClients == 0) before its first client attaches.
 	m.idleSince = now
 	alias := spec.Alias
 	if !validSessionAlias(alias) || m.aliasHeldLocked(alias) {
@@ -1010,8 +1005,8 @@ var aliasEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithP
 func (m *SessionManager) mintAliasLocked() string {
 	for {
 		var b [5]byte
-		// crypto/rand.Read never returns an error since Go 1.24
-		// (https://pkg.go.dev/crypto/rand#Read).
+		// crypto/rand.Read fills the buffer or terminates the process.
+		// See https://pkg.go.dev/crypto/rand#Read.
 		_, _ = rand.Read(b[:])
 		if alias := aliasEncoding.EncodeToString(b[:]); !m.aliasHeldLocked(alias) {
 			return alias
@@ -1245,11 +1240,10 @@ func awaitTeardown(ctx context.Context, teardowns []chan struct{}, loopsDone cha
 
 // WebSocketHandler serves the terminal stream at WSPath (/ws?session=<id>).
 // An unknown or missing id is reported AFTER the upgrade via the definitive
-// close code 4004 (statusUnknownSession); a non-WebSocket GET gets Accept's
-// 426 whether or not the session exists, so a plain probe cannot test
-// session existence (no pre-upgrade 404 — browser JS cannot read one, and
-// it doubled as an existence oracle). While a client is attached the manager
-// counts it as present, which suppresses the idle reaper. Mounted for you by
+// close code 4004 (statusUnknownSession); a plain GET that passes the origin
+// policy gets Accept's 426 for either lookup result, so a plain probe cannot
+// test session existence. While a client is attached the manager counts it as
+// present, which suppresses the idle reaper. Mounted for you by
 // MountSessionRoutes / MountAPI; exported so consumer tests can stub it.
 func (m *SessionManager) WebSocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1632,12 +1626,10 @@ func (m *SessionManager) decodeLayoutBody(w http.ResponseWriter, r *http.Request
 	}, true
 }
 
-// Title-length bounds, per source. A client-derived title can legitimately be a
-// whole submitted line, so it keeps the historical 512; a hand-typed name past
-// ~40 characters is never visible in a tab chip, so 128 is generous while
-// keeping a pathological rename out of every log line and SSE frame. Both count
-// RUNES, not grapheme clusters (UAX #29) — a defensive bound, not a display
-// promise.
+// Title-length bounds, per source. A client-derived title can contain a full
+// submitted line; a pinned title uses the smaller limit, which bounds a manually
+// entered name carried in every log line and SSE frame. Both count RUNES, not
+// grapheme clusters (UAX #29): a defensive bound, not a display promise.
 const (
 	maxClientTitleRunes = 512
 	maxPinnedTitleRunes = 128

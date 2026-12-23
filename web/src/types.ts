@@ -95,8 +95,8 @@ export interface ResumeAckMessage {
   /** Bytes the server received from this session before the resume. */
   received: number;
   /**
-   * Server boot-time nanoseconds since unix epoch. Optional for back-compat
-   * with pre-CONN-01 server builds (which omit it).
+   * The serving handler's start time (unix nanoseconds), for equality checks
+   * only: each session's handler has its own. An older server omits it.
    */
   serverEpoch?: number;
   /** Absolute index of the next line to commit (one past the newest retained). */

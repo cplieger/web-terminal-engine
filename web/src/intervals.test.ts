@@ -105,10 +105,8 @@ describe("intervals: properties", () => {
   });
 
   /**
-   * Whether interiorGaps covers exactly the holes between the lowest and
-   * highest key. A pure predicate, so the property below can assert ONCE per
-   * run: at fast-check's 1000 runs a per-index expect() is ~300k calls, which
-   * put this test on the 2s timeout and made it fail under CI load.
+   * Check all holes between the lowest and highest key with one assertion per
+   * generated case, avoiding an assertion for every index in the span.
    */
   function gapsAreExactHoles(keys: number[]): boolean {
     const held = new Set(keys);

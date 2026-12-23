@@ -36,10 +36,8 @@ func TestPrivateModes_AppCursorKeysTracked(t *testing.T) {
 	}
 }
 
-// TestPrivateModes_NoSubstringMatch: the previous strings.Contains
-// implementation could match "?149" as containing the "1" mode and
-// "?10491" as containing "1049". privateModes parses the
-// semicolon-separated list, so neither false-positive should fire.
+// An unrecognized mode parameter such as 149 must leave DECCKM off and the main
+// screen active.
 func TestPrivateModes_NoSubstringMatch(t *testing.T) {
 	s := New(5, 40)
 	// Mode 149 alone shouldn't toggle DECCKM (mode 1).
@@ -62,5 +60,24 @@ func TestPrivateModes_MultipleParams(t *testing.T) {
 	}
 	if !s.AppCursorKeys {
 		t.Errorf("multi-param ?2004;1h: AppCursorKeys = false")
+	}
+}
+
+// IRM (CSI 4 h) inserts characters instead of overwriting.
+func TestIRM_InsertMode(t *testing.T) {
+	s := New(2, 10)
+	s.Write([]byte("ABC"))
+	s.Write([]byte("\x1b[G"))  // col 0
+	s.Write([]byte("\x1b[4h")) // IRM on
+	s.Write([]byte("X"))
+	if got := s.RowString(0); got != "XABC" {
+		t.Errorf("IRM insert: row = %q, want %q", got, "XABC")
+	}
+	if !s.InsertMode {
+		t.Errorf("InsertMode not set after CSI 4h")
+	}
+	s.Write([]byte("\x1b[4l")) // IRM off
+	if s.InsertMode {
+		t.Errorf("InsertMode still set after CSI 4l")
 	}
 }

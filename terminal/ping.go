@@ -33,8 +33,7 @@ func pingLoop(ctx context.Context, cancel context.CancelFunc, ws *websocket.Conn
 
 // pinger carries the per-connection accounting the ping select-loop
 // mutates across ticks (the adaptive RTO model and the consecutive-
-// failure counter). Extracting it lets each tick's work live in a
-// method, keeping pingLoop's select body small.
+// failure counter).
 type pinger struct {
 	ws          *websocket.Conn
 	stat        *pingStat

@@ -9,8 +9,7 @@ import { describe, it, expect, vi } from "vitest";
 import { bracketTextForPaste } from "./keyboard.js";
 import { createModeState, POWER_ON_MODES, type ModeState } from "./modes.js";
 
-// Read every getter into one plain object so a full sync can be asserted with a
-// single toEqual (full diff on failure, no assertion-roulette).
+// Collect every getter so a single comparison reports the complete mode snapshot.
 interface ReadModes {
   bracketed: boolean;
   appCursor: boolean;

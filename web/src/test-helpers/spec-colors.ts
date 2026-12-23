@@ -1,23 +1,9 @@
-// Display SPEC — color derivations, authored from the published standards, NOT
-// from the engine's wire.go. The conformance tests assert the renderer/engine
-// against THESE values; a mismatch is a finding, not something to reconcile by
-// copying wire.go.
-//
-// Sources:
-//   - 256-color cube + grayscale ramp: xterm's 256colres.pl / the widely
-//     documented formula (see `man xterm`, "256color" and ISO-6429 SGR 38;5).
-//   - Truecolor: SGR 38;2;R;G;B / 48;2;R;G;B is literally the RGB triple
-//     (ITU / ISO-6429 direct-color).
-//   - The 16 base colors (indices 0-15, SGR 30-37 / 90-97) are TERMINAL-DEFINED
-//     in the abstract (xterm, VGA, and Windows consoles all pick different RGB).
-//     They are a palette CHOICE, not a universal spec. This engine's documented
-//     choice is kitty's published default palette, so `kitty16` below pins those
-//     exact values from kitty's own `kitty/options/definition.py` —
-//     independently of the engine's `wire.go` `basic16RGB`. The conformance test
-//     asserts the engine's default basic-16 EQUALS that published palette (a
-//     regression or an unintended palette change is a finding), and additionally
-//     that the 16 slots are mutually distinct and addressed consistently across
-//     SGR forms.
+// Display spec color derivations, authored from the published standards, never from
+// the engine's wire.go, for the conformance tests to assert the engine against. The
+// 256-color cube and grayscale ramp follow xterm's
+// 256colres.pl (`man xterm`, ISO 6429 SGR 38;5); truecolor SGR 38;2 is the RGB
+// triple. The 16 base colors are a palette choice, and this engine's documented
+// choice is kitty's default palette (kitty16).
 
 /**
  * cube256 returns the standard RGB for an xterm 256-color CUBE index (16-231).
@@ -71,20 +57,9 @@ export function rgb(r: number, g: number, b: number): number {
 }
 
 /**
- * kitty16 is kitty's published default palette — the RGB the base 16 colors
- * (SGR 30-37 normal, 90-97 bright; and 40-47 / 100-107 as background) resolve
- * to. Index 0-7 are the normal colors, 8-15 the bright variants. Authored here
- * from kitty's own `kitty/options/definition.py` (`color0`..`color15`), NOT read
- * from the engine's wire.go. The engine documents this exact palette as its
- * default, so the conformance test pins each slot to `kitty16[i]`; a drift is a
- * finding.
- *
- * Why kitty and not the classic VGA table the engine used to resolve these to:
- * kitty is the only widely-used terminal whose default background is also pure
- * black, which is web-terminal-ui's default, so its slots are chosen against the
- * background this engine renders on. The VGA table reads at 1.58:1 for blue on
- * black, far under the WCAG AA floor of 4.5:1, and GNOME Terminal ships it as a
- * legacy preset named "Linux Console" rather than a default.
+ * kitty16 is kitty's default palette (`color0`..`color15` in kitty's
+ * `kitty/options/definition.py`), the RGB of SGR 30-37/90-97 (and 40-47/100-107):
+ * 0-7 normal, 8-15 bright: the palette the engine documents as its default.
  */
 export const kitty16: readonly number[] = [
   0x000000, // 0  black
@@ -114,20 +89,10 @@ function hex(value: number): string {
 }
 
 /**
- * cssColor formats a 0xRRGGBB SPEC value the way a browser serializes that
- * color when a style declaration is read back — `rgb(r, g, b)`, not the hex
- * notation it was authored in.
- *
- * The DOM conformance tiers compare a rendered span's `style.color` against a
- * spec-derived value, and the renderer writes hex. CSSOM does not round-trip
- * the authored text: reading the property back yields the computed-value
- * serialization from CSS Color 4, so a literal "#ff0000" can never equal what
- * `style.color` reports even when the color is exactly right.
- *
- * Both sides are therefore put through the SAME serializer, the browser's own,
- * rather than the assertion being relaxed. The spec integer stays the
- * authority: `cssColor(standard256(196))` still fails if the renderer produces
- * any other color, and a format-only difference no longer registers as one.
+ * cssColor formats a 0xRRGGBB spec value as a browser serializes a style read back
+ * (`rgb(r, g, b)`, CSS Color 4), since the renderer writes hex and CSSOM never
+ * returns the authored text. Both sides go through the browser's serializer, so the
+ * spec integer stays the authority and only a format difference is ignored.
  */
 export function cssColor(value: number): string {
   const probe = document.createElement("span");

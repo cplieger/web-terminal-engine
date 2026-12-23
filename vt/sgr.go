@@ -30,11 +30,9 @@ func (s *Screen) applySGR() {
 		case p == 3:
 			s.style.Italic = true
 		case p == 4:
-			// Underline, with optional style subparam 4:x. 4:0 = off,
-			// 4:2 = double; 4:1 single and 4:3/4:4/4:5 (curly/dotted/dashed)
-			// all render as a single underline for now (distinct curly/dotted/
-			// dashed rendering would need a wire attribute + client CSS). Plain
-			// SGR 4 (no subparam) is a single underline.
+			// Underline style 4:0 is off and 4:2 is double. Curly, dotted and
+			// dashed (4:3 through 4:5) use single underline, as do 4:1 and a bare
+			// SGR 4, because the wire carries only single and double underline.
 			if g.Len >= 2 {
 				switch g.Params[1] {
 				case 0:
@@ -128,12 +126,10 @@ func parseExtColorColon(g ParamGroup, c *Color) {
 	case 5: // 256-color: 38:5:N
 		*c = Color{Type: 2, Val: clampByte(int(g.Params[2]))}
 	case 2:
-		// RGB. Two colon forms exist: the plain 38:2:R:G:B (Len 5) and the
-		// ITU-T T.416 form 38:2:cs:R:G:B (Len 6) whose extra element is a
-		// color-space id at index 2 (often empty, e.g. 38:2::R:G:B); in that
-		// form R:G:B live at indices 3:4:5. 38:2:R:G (Len 4) is a lenient
-		// partial. Reading the wrong indices for the 6-element form dropped
-		// blue and shifted the channels.
+		// ITU-T T.416's 38:2:cs:R:G:B adds a color-space slot, often empty.
+		// Read RGB from indices 3, 4, and 5 so that slot cannot shift the
+		// channels. The five-element form uses indices 2, 3, and 4.
+		// The four-element form defaults blue to zero.
 		switch {
 		case g.Len >= 6:
 			*c = Color{Type: 3, R: clampByte(int(g.Params[3])), G: clampByte(int(g.Params[4])), B: clampByte(int(g.Params[5]))}

@@ -81,10 +81,7 @@ func TestShutdownWaitsForTeardown(t *testing.T) {
 	}
 }
 
-// TestShutdownReportsAnExpiredBudget pins the diagnostic half. A teardown that
-// outruns its grace is the one thing the old fire-and-forget shape could never
-// report, and reporting it is most of the value: the caller is stopping either
-// way, so the return exists to be logged rather than branched on.
+// Shutdown must return a deadline error while teardown is still blocked.
 func TestShutdownReportsAnExpiredBudget(t *testing.T) {
 	h, entered, release := heldExitHandler(t)
 	h.Close()

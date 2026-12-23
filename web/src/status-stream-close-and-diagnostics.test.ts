@@ -1,14 +1,7 @@
-// Two things the status stream owes that its own suites observe only indirectly:
-// the report it makes when a frame does not parse, and the CANCELLATION of a
-// pending reconnect on close().
-//
-// The reconnect timer is the interesting one. status-stream.test.ts and
-// status-stream-reconnect.test.ts both check that no stream is reopened after
-// close(), and that holds even when the timer is left armed — the callback finds
-// `closed` set and does nothing. So "no reopen" cannot tell a cancelled timer
-// from a leaked one, and the leak is what matters: the module is per-tab, and a
-// timer that outlives the consumer keeps the whole closure (and its
-// EventSource) alive until it fires.
+// The status stream's parse-failure report and the cancellation of a pending
+// reconnect on close(). The other suites see no reopen after close() even when the
+// timer leaks (its callback finds `closed` set), so only this one can tell: a
+// leaked timer keeps the closure and its EventSource alive until it fires.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 

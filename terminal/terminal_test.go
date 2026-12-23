@@ -179,11 +179,7 @@ func TestEchoThroughPTY(t *testing.T) {
 	readUntil(t, ws, []byte("hello"), 2*time.Second)
 }
 
-// TestResizeControlIsAccepted: a well-formed resize frame must not
-// close the WS. We send resize, then raw input, and confirm the
-// pipe still works. We can't directly assert the child's window
-// size without shelling out, but the happy-path ioctl is internally
-// exercised.
+// The socket must still echo input after a valid resize.
 func TestResizeControlIsAccepted(t *testing.T) {
 	ws, cleanup := dialHandler(t, []string{"/bin/cat"})
 	defer cleanup()
@@ -519,11 +515,8 @@ func TestHandleControl_resumeResolvesSession(t *testing.T) {
 	}
 }
 
-// TestHandleControl_pingElicitsPong verifies a client liveness ping draws a
-// pong frame back. The client probes with a ping after a stretch of inbound
-// silence; the returning pong (or any frame) lets it tell an idle-but-healthy
-// socket from one iOS froze during sleep, so a quiet terminal is not
-// reconnect-flapped (bug 2 defense-in-depth).
+// A quiet connection must answer a liveness probe so the client can avoid
+// reconnecting an idle but healthy terminal.
 func TestHandleControl_pingElicitsPong(t *testing.T) {
 	ws, cleanup := dialHandler(t, []string{"/bin/cat"})
 	defer cleanup()
@@ -617,13 +610,9 @@ func TestApplySize_sizeChangeArmsRedrawSettle(t *testing.T) {
 	}
 }
 
-// TestApplySize_ptyAndScreenAgreeOnTheAppliedSize reads the ptmx winsize back
-// and pins it against the VT screen's own dimensions, on both outcomes of the
-// TIOCSWINSZ. The screen models what the child paints and the child's width
-// comes from TIOCGWINSZ on the PTY, so a screen that disagrees with its PTY is
-// a session laying the child's output out at a width it was not written for.
-// Nothing else in the package reads the PTY back, which is what let a failed
-// ioctl move the screen anyway.
+// The screen must match the PTY after a successful size change and keep its
+// dimensions when the size ioctl fails. Otherwise it lays out output at a
+// width the child did not receive.
 func TestApplySize_ptyAndScreenAgreeOnTheAppliedSize(t *testing.T) {
 	t.Run("applied", func(t *testing.T) {
 		h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
@@ -1116,13 +1105,8 @@ func TestDispatchFrame_announcedModesAreWritten(t *testing.T) {
 	}
 }
 
-// TestDispatchFrame_largeScrollBurstSplitsIntoChunks pins the chunking loop in
-// dispatchFrame: a drained burst larger than maxScrollLinesPerFrame is split into
-// several scroll frames, each tagged with its own absolute first index
-// (scrollFirstIdx + i). The other TestDispatchFrame_* cases pass a single scroll
-// line, so the loop only ever iterated once and the split plus the per-chunk index
-// offset were unverified. A mutant collapsing the split into one frame, or dropping
-// the +i so every chunk reuses scrollFirstIdx, would survive.
+// A burst larger than maxScrollLinesPerFrame must produce multiple scroll
+// frames, each carrying the absolute index of its own first row.
 func TestDispatchFrame_largeScrollBurstSplitsIntoChunks(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	server, client, cleanup := dualConn(t)
@@ -1197,11 +1181,8 @@ func TestHandleResume_commitsScrolledLinesToHistory(t *testing.T) {
 	}
 }
 
-// TestHandleResume_replayStartsAfterHaveThrough verifies the server replays
-// only the lines the client is missing: with haveThrough=0 the first replayed
-// line is absolute index 1, not 0. Pins from = haveThrough + 1 (so flipping the
-// +, or the haveThrough >= 0 guard, is caught — both would replay from 0 or
-// replay nothing).
+// A client that claims index 0 must receive replay starting at index 1.
+// Replaying index 0 again would resend history the client already holds.
 func TestHandleResume_replayStartsAfterHaveThrough(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	server, client, cleanup := dualConn(t)
@@ -1289,11 +1270,8 @@ func TestHandleResume_replayChunksCarryAscendingAbsoluteIndices(t *testing.T) {
 	}
 }
 
-// TestHandleResize_belowMinimumIsFlooredUp pins the documented iPad
-// keyboard-slide behavior: a near-zero resize is floored UP to the minimum
-// (not dropped) and still starts the child. Existing resize tests only pass
-// dimensions above the minimum, so the `cols < minResizeCols` /
-// `rows < minResizeRows` floor branches were unexercised.
+// A near-zero resize during an iPad keyboard slide must clamp to the
+// minimum dimensions and still start the child.
 func TestHandleResize_belowMinimumIsFlooredUp(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	defer h.Close()
@@ -1314,14 +1292,8 @@ func TestHandleResize_belowMinimumIsFlooredUp(t *testing.T) {
 	}
 }
 
-// TestEnsureStarted_reaperInvokesOnProcessExitWithStatus exercises the
-// process-reaper goroutine (the `go func(){ cmd.Wait();
-// onProcessExit(werr); cancel() }` in ensureStarted). TestNewHandler_WithOnProcessExit
-// only calls the stored callback directly and never spawns a child, so the real
-// reaper path -- reap the child, forward cmd.Wait's exit status to onProcessExit --
-// was unasserted. Here a real child exits non-zero and the reaper must invoke
-// onProcessExit with the *exec.ExitError carrying the status. A mutant that drops
-// the callback invocation, or passes nil instead of cmd.Wait's result, is caught.
+// A real child's nonzero exit must reach onProcessExit as an *exec.ExitError
+// with the child's exit status.
 func TestEnsureStarted_reaperInvokesOnProcessExitWithStatus(t *testing.T) {
 	exitErr := make(chan error, 1)
 	h := NewHandler([]string{"/bin/sh", "-c", "exit 7"},
@@ -1979,11 +1951,9 @@ func TestTypedFraming_textPolicyCloses(t *testing.T) {
 	}
 }
 
-// TestTypedFraming_preLatchKeepsV3Semantics verifies that an ARMED (but not
-// latched) connection still runs the exact v3 binary path: sentinel controls
-// dispatch, and the parse-fallback delivers a 0x00-leading non-JSON frame to
-// the PTY whole (the P2 closure) — so a v4-capable client that never upgrades
-// (v3 server pairing) loses nothing.
+// A resume arms typed framing while the legacy binary parser stays active until
+// a recognized text control latches it: non-JSON sentinel input still reaches
+// the PTY. TestParseFallback_countsBytes covers the leading NUL.
 func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	ws, cleanup := dialHandler(t, []string{"/bin/cat"})
 	defer cleanup()
@@ -1994,7 +1964,6 @@ func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	// Sentinel control still consumed as control (resize does not reach the PTY).
 	sendControl(t, ws, map[string]any{"type": "resize", "cols": 90, "rows": 30})
 
-	// P2 parse-fallback: 0x00-leading non-JSON binary is INPUT, delivered whole.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := ws.Write(ctx, websocket.MessageBinary, []byte{0x00, 'Z', 'Q', '7'}); err != nil {
@@ -2003,7 +1972,7 @@ func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	readUntil(t, ws, []byte("ZQ7"), 2*time.Second)
 }
 
-// TestParseFallback_countsBytes pins the P2 accounting contract: a fallback
+// TestParseFallback_countsBytes pins the parse-fallback accounting: a fallback
 // frame increments the session ledger by the FULL frame length (leading NUL
 // included), so client and server byte counts stay aligned and acks land on
 // frame boundaries.

@@ -1,14 +1,9 @@
-// The fetch trigger's input geometry: which absent edges the store offers a
-// reader, in what order, and the two pieces of bookkeeping that decide what is
-// still worth asking for (the paging floor and the in-flight request window).
-//
-// `absentEdgesNear` is the whole trigger contract. An edge it offers that the
-// server cannot serve costs a round trip per scroll event; an edge it withholds
-// is history the reader can never reach. The frontier below the lowest held
-// index is a pseudo-gap derived from policy, not geometry, so all three of its
-// preconditions are pinned here in both directions.
-//
-// Pure data structure, no DOM.
+// The fetch trigger's geometry: which absent edges the store offers a reader, in
+// what order, and the paging floor and in-flight window that decide what is still
+// worth asking for. An offered edge the server cannot serve wastes repeated
+// requests; a withheld one is history the reader never reaches. The frontier below
+// the lowest held index is a policy pseudo-gap, so its three preconditions are
+// pinned both ways.
 
 import { describe, it, expect } from "vitest";
 import { LineStore } from "./store.js";

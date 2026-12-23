@@ -138,10 +138,8 @@ export function decodeWireBinary(buf: ArrayBuffer): ServerMessage | null {
   try {
     return decodeWireBinaryInner(buf);
   } catch (err) {
-    // Graceful frame drop: a RangeError means the frame was truncated
-    // or malformed (e.g. network split mid-frame). Returning null lets
-    // the caller skip this frame rather than crashing the decode loop.
-    // The next flush will carry a complete snapshot anyway.
+    // A RangeError means the payload is truncated or malformed: drop the frame
+    // rather than end the caller's decode loop.
     if (err instanceof RangeError) {
       console.warn("vterm: dropped malformed/truncated wire frame", buf.byteLength);
       return null;
@@ -275,9 +273,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
   if (msgType === MSG_MODES) {
     const flags = c.u8();
     const mouseMode = c.u16();
-    // kbdFlags (kitty keyboard protocol) was appended in wire protocol v3.
-    // Read it only if the frame carries it, so a pre-v3 server's shorter frame
-    // decodes with the protocol disabled rather than reading past the buffer.
+    // A modes frame without kbdFlags decodes with kitty keyboard mode disabled.
     const keyboardFlags = c.off < c.bytes.length ? c.u8() : 0;
     const msg: ModesMessage = {
       type: "modes",

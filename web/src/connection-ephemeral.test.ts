@@ -255,9 +255,8 @@ describe("connection: ephemeral input is best-effort and uncounted", () => {
   });
 
   it("falls back to reliable input when the server declared no capability", () => {
-    // The documented degradation, pinned rather than left as a comment: total
-    // silence would be worse than a stale report, so a server that does not
-    // serve the control keeps a working mouse — and pays the retransmit for it.
+    // Use reliable input when the server lacks the ephemeral control.
+    // Replay can repeat a report, but the mouse still works.
     const sock = openSession(0);
 
     expect(conn.sendEphemeral(REPORT)).toBe(true);
@@ -452,10 +451,8 @@ describe("connection: who reports focus", () => {
 });
 
 describe("connection: the transport fires the gesture resync", () => {
-  // The trigger belongs here rather than in a consumer's callback, and this is the
-  // test that says so: `resumeAck` is never forwarded to `onMessage`, so a kernel
-  // that hooked it would hold a dead branch and the application would keep a
-  // button held for the rest of the session.
+  // The connection owns gesture resync because resumeAck never reaches onMessage.
+  // A resync hooked there would leave a delivered press held across a reconnect.
   beforeEach(() => {
     sockets.length = 0;
     vi.useFakeTimers();

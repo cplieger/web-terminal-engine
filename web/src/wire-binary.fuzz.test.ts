@@ -3,9 +3,7 @@ import * as fc from "fast-check";
 import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { decodeWireBinary } from "./wire-binary.js";
 
-// The decoder warns once per dropped frame, and these properties drop about
-// two thousand: forwarding each warning from the browser floods the runner's
-// output and has stalled a full run on a loaded host.
+// Suppress per-frame decode warnings so dropped fuzz inputs do not flood the runner.
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });

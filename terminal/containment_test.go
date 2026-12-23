@@ -86,9 +86,7 @@ func TestNewContainmentRejectsEmptyArgs(t *testing.T) {
 	}
 }
 
-// TestContainmentOptionsDefaultOff pins the default: a handler built without the
-// options is not contained, which is what makes this landable without moving any
-// consumer.
+// TestContainmentOptionsDefaultOff checks that containment is opt-in.
 func TestContainmentOptionsDefaultOff(t *testing.T) {
 	t.Parallel()
 	h := NewHandler([]string{"true"})

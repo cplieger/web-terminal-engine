@@ -253,14 +253,7 @@ function harnessRenderer(): Partial<ReturnType<typeof connectionDeps>["renderer"
  */
 const HISTORY_TIMEOUT_SLACK = 9_000;
 
-/** Control frames the socket was asked to send, decoded from their JSON body. */
-/**
- * Every control the client sent, in EITHER encoding: a JSON text frame (a
- * post-upgrade socket) or a v3 0x00-sentinel binary frame (the pre-upgrade
- * bootstrap). Decoding only the binary form let 29 tests here pass against a
- * client sending its history requests in the wrong encoding: a harness that
- * ignores a whole encoding cannot notice a client choosing it.
- */
+/** Read both encodings so an absence assertion cannot miss a sent control. */
 function controlsSent(sock: MockWS): Record<string, unknown>[] {
   const calls = (sock.send as unknown as { mock: { calls: unknown[][] } }).mock.calls;
   const out: Record<string, unknown>[] = [];
@@ -480,11 +473,7 @@ describe("connection: history paging", () => {
     });
 
     it("refuses a request before the ack has arrived", () => {
-      // Until the ack the client does not know the server pages, and the
-      // pre-ack window is exactly when a request would race the resume batch.
-      // (`paging` cannot be true before the ack either, since only the ack
-      // handler sets it — the separate `acked` check is belt-and-braces for a
-      // future capability source that is not the ack.)
+      // A history request before the ack would race the resume batch.
       const sock = openSocket({ ack: false });
       expect(conn.requestHistory(1000, 500)).toBe(false);
       expect(historyControls(sock)).toEqual([]);
@@ -564,14 +553,9 @@ describe("connection: history paging", () => {
     });
 
     it("applies the page BEFORE closing the window, proved against a real store", () => {
-      // The order of these two callbacks is load-bearing and the counts cannot
-      // see it. The solicited window is the store's only exemption from its
-      // stale-re-send watermark, so closing it first means a page apply with no
-      // window — which the store now drops WHOLE — and the requested history is
-      // silently lost while every count in this file still reads correct.
-      //
-      // So drive a real store: a cap-bounded fill pushes the eviction watermark
-      // far above the requested range, making the exemption the only way in.
+      // Closing the solicited window before applying the reply lets the eviction
+      // watermark reject the page. Drive a real store with the requested range
+      // below that watermark so this test catches the ordering error.
       const store = new LineStore(100);
       store.applyScroll({
         type: "scroll",

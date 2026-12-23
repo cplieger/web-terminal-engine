@@ -112,3 +112,22 @@ func TestCSISaveRestoreCursor(t *testing.T) {
 		t.Errorf("CSI save/restore = %d,%d, want 4,4", row, col)
 	}
 }
+
+// DECSTR preserves custom tab stops. RIS restores the default stops every eight
+// columns.
+func TestDECSTR_PreservesTabStops(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[1;4H")) // col 3
+	s.Write([]byte("\x1bH"))     // HTS: set a tab stop at col 3
+	if s.tabStops == nil || !s.tabStops[3] {
+		t.Fatalf("precondition: HTS did not set a stop at col 3")
+	}
+	s.Write([]byte("\x1b[!p")) // DECSTR
+	if s.tabStops == nil || !s.tabStops[3] {
+		t.Errorf("DECSTR cleared tab stops; want them preserved")
+	}
+	s.Write([]byte("\x1bc")) // RIS
+	if s.tabStops != nil {
+		t.Errorf("RIS did not reset tab stops (tabStops = %v)", s.tabStops)
+	}
+}

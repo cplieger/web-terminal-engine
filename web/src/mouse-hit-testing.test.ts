@@ -601,9 +601,7 @@ describe("a degenerate grid is refused and diagnosed, not clamped into", () => {
 
 describe("the grid frame is opt-in: a consumer supplying neither member is unaffected", () => {
   it("keeps the top-anchored, unclamped hit test", () => {
-    // Both members are optional because a required member on an exported
-    // interface is a source break for every external implementor. y=200 with a
-    // 16px cell is row 13, past any real screen, which an unclamped consumer gets.
+    // With no grid dimensions, the hit test reports row 13 without clamping.
     enableSGR(1002);
     const { term, sent } = setup();
     term.dispatchEvent(

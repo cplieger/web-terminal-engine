@@ -109,9 +109,8 @@ func TestGridFrame_resumeReannouncesToAToldSocket(t *testing.T) {
 	}
 }
 
-// TestGridFrame_onlyToDeclaringSockets: a client that never declared grid
-// frames (every released client, whose decoder warns on an unknown type) is
-// never sent one, on resume or after a size change.
+// TestGridFrame_onlyToDeclaringSockets checks that a socket that never
+// declares grid frames receives none on resume or after a size change.
 func TestGridFrame_onlyToDeclaringSockets(t *testing.T) {
 	ws, frames := gridSession(t, false)
 	seen := framesThrough(frames, isFullScreenFrame, 5*time.Second)

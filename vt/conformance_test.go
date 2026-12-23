@@ -4,9 +4,8 @@ import (
 	"testing"
 )
 
-// TestDECSC_RoundTrip verifies that DECSC/DECRC saves and restores the DEC STD
-// 070 cursor state: position, style (SGR), origin mode, and charset. It also
-// verifies that DECAWM (autowrap) is deliberately NOT part of that state.
+// DECSC/DECRC saves and restores position, style (SGR), origin mode, and charset.
+// DECAWM (autowrap) is outside that state (DEC STD 070).
 func TestDECSC_RoundTrip(t *testing.T) {
 	s := New(24, 80)
 

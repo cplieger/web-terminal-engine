@@ -13,11 +13,10 @@ import (
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
-// P4 (event-driven flush + zero-client render suspension) completion-criteria
-// tests. The 50 ms ticker is gone: the scheduler sleeps until poked (PTY
-// output, resize, attach/resume, reliable input), flushes the first wake
-// immediately, batches sustained output at flushInterval, and arms a retry at
-// the DEC 2026 hold-release deadline so a held final redraw still lands.
+// Event-driven flush and zero-client render suspension: the scheduler sleeps
+// until poked (PTY output, resize, attach/resume, reliable input), flushes the
+// first wake immediately, batches sustained output at flushInterval, and arms a
+// retry at the DEC 2026 hold-release deadline so a held final redraw still lands.
 
 // dialSession dials a manager-routed WS for the session and returns the conn.
 func dialSession(t *testing.T, srv *httptest.Server, id SessionID) *websocket.Conn {
@@ -124,11 +123,8 @@ func assertNoFrame(t *testing.T, results <-chan wsReadResult, duration time.Dura
 	}
 }
 
-// TestFlushScheduler_isolatedEchoBeatsTickAlignment pins completion criterion
-// (2): an isolated PTY write flushes without waiting out a fixed interval.
-// The old ticker added 0-50 ms of tick alignment to every isolated echo; the
-// event-driven scheduler flushes the first wake immediately, so the frame
-// must arrive well inside flushInterval/2 (25 ms) plus scheduling slack.
+// TestFlushScheduler_isolatedEchoBeatsTickAlignment checks that an isolated
+// PTY write reaches the client in less than one flush interval.
 func TestFlushScheduler_isolatedEchoBeatsTickAlignment(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	t.Cleanup(h.Close)
@@ -160,19 +156,15 @@ func TestFlushScheduler_isolatedEchoBeatsTickAlignment(t *testing.T) {
 	readFrameWithin(t, results, 5*time.Second)
 	elapsed := time.Since(start)
 
-	// Generous slack over the criterion's flushInterval/2 for CI scheduling
-	// noise: the point is "immediate, not tick-aligned" — the old ticker's
-	// WORST case was a full flushInterval (50 ms) and its average 25 ms.
+	// Require delivery within one flush interval, with room for scheduling delay.
 	if elapsed >= flushInterval {
 		t.Fatalf("isolated echo took %v, want < flushInterval (%v): first-wake flush must not be tick-gated", elapsed, flushInterval)
 	}
 }
 
-// TestFlushScheduler_sustainedOutputRetainsBatching pins the other half of
-// completion criterion (2): once a burst is active, another dirty poke waits
-// for the remainder of flushInterval instead of producing an unbounded frame
-// rate. The clock starts before the first poke, because the window opens when
-// the first pass ends, which this reader cannot observe.
+// TestFlushScheduler_sustainedOutputRetainsBatching checks that a second
+// dirty poke in an active burst remains batched. Timing starts at the first
+// poke because the reader cannot observe when the first pass ends.
 func TestFlushScheduler_sustainedOutputRetainsBatching(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
 	t.Cleanup(h.Close)
@@ -206,10 +198,9 @@ func TestFlushScheduler_sustainedOutputRetainsBatching(t *testing.T) {
 	}
 }
 
-// TestFlushScheduler_zeroClientSuspensionRetainsHistory pins completion
-// criterion (3) at the contract level: with no client attached, passes do no
-// render/diff work but STILL drain scrolled-off lines into the retained ring,
-// and a later attach replays that history.
+// TestFlushScheduler_zeroClientSuspensionRetainsHistory checks that an
+// unattached build retains scrolled-off rows and leaves staged clipboard
+// data pending without producing a frame.
 func TestFlushScheduler_zeroClientSuspensionRetainsHistory(t *testing.T) {
 	h := NewHandler([]string{"true"}, WithLogger(nil))
 	// Process-free: drive the screen directly (same pattern as the ED3 test).
@@ -239,10 +230,8 @@ func TestFlushScheduler_zeroClientSuspensionRetainsHistory(t *testing.T) {
 	}
 }
 
-// TestFlushScheduler_heldRedrawFlushesAtDeadline pins completion criterion
-// (4): a DEC 2026 synchronized-output hold with NO subsequent PTY byte still
-// flushes when the hold deadline passes — the scheduler arms a release timer
-// rather than waiting for the next poke (which would never come).
+// TestFlushScheduler_heldRedrawFlushesAtDeadline checks that a DEC 2026
+// hold expires and sends the redraw without another PTY byte to wake it.
 func TestFlushScheduler_heldRedrawFlushesAtDeadline(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })

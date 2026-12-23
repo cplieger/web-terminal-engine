@@ -46,10 +46,7 @@ func TestAutolinkSingleRow(t *testing.T) {
 	}
 }
 
-// TestAutolinkWrappedRow pins the phone-width regression: a URL that soft-wraps
-// onto a second row must yield anchors on BOTH rows, each carrying the FULL
-// href — the old per-row client regex left row 2 unlinked and row 1's href
-// truncated at the wrap column (a broken tap on narrow screens).
+// The wire runs for both halves of a soft-wrapped URL must carry the full URI.
 func TestAutolinkWrappedRow(t *testing.T) {
 	const url = "https://example.com/docs/guide/install?step=12#on-linux-x64"
 	s := New(5, 40) // 59-char URL wraps at col 40 after the 15-char prefix

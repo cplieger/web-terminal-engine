@@ -222,3 +222,31 @@ func TestKittySetNoParamsClears(t *testing.T) {
 		t.Errorf("CSI =u query = %q, want CSI ?0u (defaults clear)", got)
 	}
 }
+
+// CSI ? u reports the current kitty keyboard flags without moving the cursor.
+func TestKittyKeyboardQuery_ReportsFlags(t *testing.T) {
+	s := New(10, 20)
+	s.Write([]byte("\x1b[5;7H")) // row 4, col 6 (0-based)
+	s.Write([]byte("\x1b[?u"))   // kitty flags query
+	if row, col := s.CursorPos(); row != 4 || col != 6 {
+		t.Errorf("CSI ?u moved cursor to %d,%d, want 4,6", row, col)
+	}
+	if got, want := string(s.response), "\x1b[?0u"; got != want {
+		t.Errorf("CSI ?u = %q, want %q (flags 0 initially)", got, want)
+	}
+}
+
+// Kitty keyboard push, pop, and set sequences leave the cursor in place and emit no reply.
+func TestKittyKeyboardVariants_NoCursorMoveNoReply(t *testing.T) {
+	for _, seq := range []string{"\x1b[>1u", "\x1b[<1u", "\x1b[=1;1u"} {
+		s := New(10, 20)
+		s.Write([]byte("\x1b[3;3H"))
+		s.Write([]byte(seq))
+		if row, col := s.CursorPos(); row != 2 || col != 2 {
+			t.Errorf("%q moved cursor to %d,%d, want 2,2", seq, row, col)
+		}
+		if len(s.response) != 0 {
+			t.Errorf("%q produced a response %q, want none (only the query replies)", seq, s.response)
+		}
+	}
+}

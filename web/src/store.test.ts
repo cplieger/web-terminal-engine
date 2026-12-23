@@ -125,11 +125,8 @@ describe("LineStore", () => {
   });
 
   it("a window repaint below the staleness floor is applied (guard 2 exempts the live window)", () => {
-    // Found by the interleaved property test while pinning the cap walk: a
-    // frame stream whose base RETREATS below everEvictedThrough (malformed —
-    // the real server's base is a monotonic committed counter) must degrade
-    // to a DRAWN screen, not to window rows silently dropped forever. The
-    // live window is the terminal's writable region and is never stale.
+    // A retreating base still has to paint the live window. The staleness
+    // watermark cannot reject rows in the application's writable region.
     const s = new LineStore(50);
     s.applyScroll(scrollMsg(0, ["a", "b", "c"]));
     // Push past the cap so rows 0..2 are evicted and marked stale.
@@ -234,12 +231,6 @@ describe("LineStore", () => {
   });
 
   it("an alt-screen frame does not disturb the main window's retention floor", () => {
-    // If updateWindowCursor copied the ALT grid's height into win.height, a
-    // smaller alt frame (12 rows over a 24-row
-    // main screen) lowered the advertised bound below the protected main rows
-    // and pointed the guard-2 exemption at a phantom range. The alt grid's
-    // height lives in altRows; win keeps the MAIN screen's geometry — the
-    // region alt exit must restore.
     const height = 24;
     const winRows = (base: number): Record<number, string> => {
       const out: Record<number, string> = {};
@@ -255,11 +246,9 @@ describe("LineStore", () => {
     s.applyScreen(screenMsg(0, 12, { 0: "alt row" }, { altActive: true }));
     expect(s.isAlt()).toBe(true);
     expect(lineTexts(s).length).toBe(height); // main rows untouched
-    // The separating observable (without it this test passes with the fix
-    // reverted): the window descriptor still reports the MAIN screen's
-    // geometry during alt — the retention floor and the guard-2 exemption are
-    // defined over it, and it is what alt exit restores. The alt grid's own
-    // height lives in the altRows.
+    // The separating observable: the window keeps the MAIN screen's height, which
+    // the retention floor is defined over and alt exit restores; the alt grid's
+    // height lives in altRows.
     expect(s.getWindow().height).toBe(height);
     expect(s.getAltRows().length).toBe(12);
     // Exit alt: the full main screen is still there to restore.
@@ -270,13 +259,8 @@ describe("LineStore", () => {
   });
 
   it("a scroll burst above a stale window cannot escape the cap (the resume-replay shape)", () => {
-    // A window guard that stops the eviction LOOP once the oldest key reaches
-    // the window base lets history committed ABOVE the window — a resume
-    // replay delivered before its window frame, or a malformed stream — escape
-    // the cap entirely (20k lines retained at cap 64), because applyScroll does
-    // not restore the tail invariant (only a screen frame runs
-    // truncateBelowWindow). The skip-over-window walk bounds every apply at
-    // max(cap, window height).
+    // A replay past a stale window can exceed the cap unless the eviction
+    // walk skips the window and continues looking for eligible history.
     const height = 24;
     const winRows = (base: number): Record<number, string> => {
       const out: Record<number, string> = {};
@@ -331,13 +315,8 @@ describe("LineStore", () => {
   });
 
   it("converges to one contiguous block after the window advances past a replay seam", () => {
-    // Eviction direction inside the above-window
-    // band is load-bearing. Oldest-first keeps the NEWEST replay lines
-    // adjacent to the incoming window, so once the window frame lands at the
-    // replay head and output streams on, the stale rows and the seam evict
-    // away and the retained set is contiguous again. (A newest-first trim
-    // instead parked a permanent interior hole that resume — which replays
-    // only above haveThrough — could never backfill.)
+    // Oldest-first eviction preserves the newest replay rows next to the incoming
+    // window. Taking the newest would leave an interior hole above the old rows.
     const height = 24;
     const winRows = (base: number): Record<number, string> => {
       const out: Record<number, string> = {};
@@ -476,10 +455,8 @@ describe("LineStore", () => {
     // and the frozen window region must not be rewritten under vim)...
     s.applyScroll(scrollMsg(4, ["should-not-apply"]));
     expect(s.getLine(4)).toBeUndefined();
-    // ...but history strictly below it applies even during alt (2026-08 — a
-    // resume replay or a post-resume durable chunk racing an alt flip must
-    // not be lost; the write-ordering race's last residual). Alt paints from
-    // the ephemeral grid, so the update surfaces at alt exit's rebuild.
+    // Committed history strictly below the frozen main window still applies.
+    // It appears when alt exit rebuilds the main screen.
     s.applyScroll(scrollMsg(0, ["history0+", "history1+"]));
     expect(s.getLine(0)?.[0]?.t).toBe("history0+");
     expect(s.getLine(1)?.[0]?.t).toBe("history1+");
@@ -557,8 +534,7 @@ describe("LineStore", () => {
     s.applyScreen(screenMsg(0, 5, { 0: "a", 1: "b", 2: "c", 3: "d", 4: "e" }));
     expect(s.highestIndex()).toBe(4);
     s.drainChanges();
-    // Terminal resized shorter: window is now 3 rows [0..2]; abs 3-4 are stranded
-    // below the live window (the phantom-blank-tail bug) and must be evicted.
+    // A shorter window strands rows 3 and 4. Drop them to prevent a stale tail.
     s.applyScreen(screenMsg(0, 3, { 0: "a", 1: "b", 2: "c" }));
     expect(s.highestIndex()).toBe(2);
     expect(s.getLine(3)).toBeUndefined();
@@ -696,14 +672,8 @@ describe("LineStore persistence", () => {
     store.noteResumeBounds(10);
     ackEpoch(store, 7);
     const snap = store.snapshot()!;
-    // Only the documented keys. A future field must be added to StoreSnapshot
-    // deliberately, with its own reasoning, rather than leaking in.
-    //
-    // `unconfirmedFrom` is here because this store has a live window, so its top
-    // rows are provisional and the floor is finite. It is the boundary a hydrated
-    // store needs in order not to claim rows it only ever saw the app draw. Note
-    // what is still absent: the window itself, which is geometry and load-bearing
-    // when stale, while this is one index with one meaning.
+    // Persist the confirmation floor when the window contains provisional rows.
+    // Hydration needs the floor to keep those rows out of its replay claim.
     expect(Object.keys(snap).sort()).toEqual([
       "highest",
       "lines",
@@ -715,10 +685,8 @@ describe("LineStore persistence", () => {
   });
 
   it("omits the provisional floor when nothing held is provisional", () => {
-    // Absent and "all confirmed" are deliberately the same state, which is also
-    // what every snapshot written before the field existed looks like. A store fed
-    // only by durable scroll frames has no provisional rows, so the key must not
-    // appear at all rather than carrying a sentinel JSON cannot express.
+    // With only durable rows, omit the confirmation floor. Absence means all
+    // retained rows are claimable, including when loading older snapshots.
     const store = new LineStore();
     store.applyScroll(scrollMsg(0, ["a", "b", "c"]));
     ackEpoch(store, 7);
@@ -844,10 +812,8 @@ describe("LineStore persistence", () => {
   });
 
   it("gives the hydrated store the SAME cap it trimmed with", () => {
-    // An invalid cap has to fall back for both uses or they disagree: passing the
-    // raw value to the constructor while trimming with the default produced a
-    // store that kept 5000 lines and then evicted almost all of them on the next
-    // append.
+    // Hydration and later appends need the same default cap when the supplied
+    // cap is invalid, or the next append can discard most of the restored tail.
     for (const bad of [0, -1, 1.5, Number.NaN]) {
       const back = LineStore.fromSnapshot(seeded(6).snapshot(), bad);
       expect(back).not.toBeNull();

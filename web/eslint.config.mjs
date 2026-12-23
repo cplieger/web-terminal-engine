@@ -2,14 +2,14 @@
 // this file adds the end-to-end harness's deltas.
 import baseConfig from "./eslint.config.base.mjs";
 
-// By the maintainer's ruling, web-terminal is exempt from the fleet's web UI
-// rules until the web-terminal refactor, so the @cplieger/ui/eslint blocks
-// the synced base adds are dropped here.
+// The @cplieger/ui preset blocks the synced base adds do not apply to this
+// package's client, so they are dropped here.
 const base = baseConfig.filter((c) => c.name !== "cplieger/ui-recommended");
 
-// The harness sits outside every tsconfig. Set on the base's own entry: a later
-// entry naming projectService left every tsconfig file "not found by the project
-// service" (typescript-eslint 8).
+// The harness sits outside the tsconfig.json the project service discovers, so
+// it joins allowDefaultProject on the base's own entry: with a later entry naming
+// projectService, typescript-eslint 8 reports every tsconfig file "not found by
+// the project service".
 const withHarness = (config) => {
   const projectService = config.languageOptions?.parserOptions?.projectService;
   if (!projectService) {

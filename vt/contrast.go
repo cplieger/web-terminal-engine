@@ -112,8 +112,7 @@ func blendToContrast(fg, bg, target int32, ratio float64) (int32, bool) {
 // liftForContrast applies the configured floor to a run's resolved foreground.
 // A DEFAULT foreground (-1) is returned untouched: the client's CSS owns that
 // color (--text) and swaps it with --bg under DECSCNM, so baking a lifted RGB
-// here would freeze the pair and defeat a consumer's own theme override — a
-// consumer whose default pair is illegible fixes its CSS, not its terminal. A
+// here would freeze the pair and defeat a consumer's own theme override. A
 // default BACKGROUND resolves to the theme background (swapped under DECSCNM
 // reverse video) so the lift is computed against what the client actually paints.
 func (s *Screen) liftForContrast(fg, bg int32) int32 {

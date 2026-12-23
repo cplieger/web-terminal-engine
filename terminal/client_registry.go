@@ -67,10 +67,8 @@ func (r *clientRegistry) Add(ws *websocket.Conn) *clientState {
 // Remove unregisters a WebSocket connection. When it was the last socket of
 // the size owner's sender, that sender stays the owner, at the departed size,
 // until EndHold(hold) or its next socket links; hold is 0 otherwise. It stamps
-// lastSeen on the departing client's ledger so the idle-GC window runs from the
-// detach: a tab that only read output never advances lastSeen, and without the
-// stamp its ledger went GC-eligible the instant the socket dropped. A departing
-// owner gives up its ledger, so a later resume there supersedes nobody.
+// lastSeen on detach so idle GC ages a read-only tab's ledger from the detach. A
+// departing owner gives up its ledger, so a later resume there supersedes nobody.
 func (r *clientRegistry) Remove(ws *websocket.Conn) (hold uint64) {
 	var st *clientState
 	var sess *sessionState

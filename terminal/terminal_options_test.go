@@ -23,9 +23,6 @@ import (
 func TestNewHandler_appliesDefaults(t *testing.T) {
 	h := NewHandler([]string{"/bin/sh"})
 
-	// Pinned against the CONSTANT, not a literal: the number is a sizing
-	// decision documented at its definition, and a test repeating the digits
-	// only asserts that someone typed them twice.
 	if h.cfg.scrollbackCapacity != defaultScrollbackCapacity {
 		t.Fatalf("default scrollbackCapacity = %d, want %d", h.cfg.scrollbackCapacity, defaultScrollbackCapacity)
 	}
@@ -73,14 +70,9 @@ func TestNewHandler_appliesDefaults(t *testing.T) {
 	}
 }
 
-// TestNewHandler_WithScrollbackCapacity verifies custom scrollback capacity:
-// the option reaches the ring, the ring allocates NOTHING up front, and the
-// capacity is enforced by eviction once it is actually reached.
-//
-// The no-upfront-allocation half replaced an assertion on cap(buf), which
-// pinned a preallocating ring. Capacity is an operator-set number that is meant
-// to be settable absurdly high (SCROLLBACK), so allocating at it charged
-// every session for history it might never produce.
+// The ring grows on demand, so an operator can set a large limit without
+// reserving that much memory for every session; past capacity it evicts the
+// oldest rows.
 func TestNewHandler_WithScrollbackCapacity(t *testing.T) {
 	h := NewHandler([]string{"/bin/sh"}, WithScrollbackCapacity(500))
 	if h.cfg.scrollbackCapacity != 500 {

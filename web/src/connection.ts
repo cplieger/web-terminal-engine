@@ -143,10 +143,8 @@ const PONG_TIMEOUT_MS = 7_000;
 const HISTORY_BURST = 4;
 
 /**
- * Client-side refill interval. Deliberately SLOWER than the server's floor
- * (1.5 s): independent clocks and latency jitter compress arrival spacing, so
- * identical constants would let a healthy client trip the server's silent drop.
- * The slack absorbs that by construction rather than by coincidence.
+ * Refill slower than the server's 1.5 s floor so arrival jitter cannot turn ordinary
+ * requests into silent drops.
  */
 const HISTORY_REFILL_MS = 2_000;
 
@@ -379,14 +377,12 @@ export interface ConnectionCallbacks {
    */
   onPendingInput?(bytes: number, cancelable: boolean): void;
   /**
-   * Fired instead of onClose for a definitive close, PROCESS_EXITED_CLOSE_CODE
-   * or SESSION_UNKNOWN_CLOSE_CODE, with the server's close reason ("" when
-   * none). A 4001 has one only for a session that ended before its process
-   * started, and it is then a KnownEndReason code for the consumer to word;
-   * a 4004 has none.
-   * When wired, no backoff reconnect follows and `reconnectNow()` is refused
-   * until `connect()`, `setSession()` or `forgetSession()`; when absent, every
-   * close keeps the transient treatment (onClose plus backoff reconnect).
+   * Fired instead of onClose for a 4001 (PROCESS_EXITED_CLOSE_CODE) or 4004
+   * (SESSION_UNKNOWN_CLOSE_CODE) close. A 4001 forwards the server's close reason:
+   * read a non-empty one as a KnownEndReason code, with a fallback for a code this
+   * client does not know; a 4004's is always "". Wired, no backoff reconnect follows and
+   * reconnectNow() is a no-op until connect(), setSession(), disconnect() or
+   * forgetSession() of the active session; unwired, those two closes are transient.
    */
   onProcessExit?(close: { readonly code: number; readonly reason: string }): void;
   /**
@@ -1208,11 +1204,7 @@ export function createConnection(
     modes.setKnown(false);
   }
 
-  // Unconditional teardown, whatever connState says: on iOS wake the socket
-  // reads OPEN for a while but is a zombie the OS froze during sleep, and
-  // trusting that state left content printed during sleep missing until a
-  // manual refresh. The resume protocol aligns by absolute index, so a
-  // reconnect over a healthy socket costs one handshake and no duplicate output.
+  // iOS can leave a suspended socket reporting OPEN after wake, so replace it.
   function reconnectNow(): void {
     if (isDisposed() || connState.status === "incompatible" || connState.status === "ended") {
       return;

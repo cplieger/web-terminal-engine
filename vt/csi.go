@@ -139,11 +139,8 @@ var csiMain = [256]csiHandler{
 			s.xtSaveModes()
 		}
 	},
-	// Plain CSI u is SCORC (restore cursor). The private-marker forms are the
-	// kitty keyboard protocol — query (?), push (>), pop (<) and set (=) the
-	// progressive-enhancement flags. The flags are synced to the client, whose
-	// key encoder produces the matching kitty CSI-u sequences, so advertising
-	// support here is safe. See kitty.go.
+	// Plain CSI u is SCORC (restore cursor). Private forms negotiate kitty
+	// keyboard flags with query (?), push (>), pop (<), and set (=). See kitty.go.
 	'u': func(s *Screen) {
 		switch s.privateMarker {
 		case 0:
@@ -184,10 +181,8 @@ var csiMain = [256]csiHandler{
 }
 
 // csiIntermediate is the dispatch table for CSI sequences carrying an
-// intermediate byte, keyed by {first intermediate, final}. A known
-// intermediate prefix CONSUMES its sequence even when the final byte has no
-// entry (see dispatchCSIIntermediate); an unknown prefix falls through to the
-// main dispatch, preserving the pre-table behavior.
+// intermediate byte, keyed by {first intermediate, final};
+// dispatchCSIIntermediate owns what a missing entry does.
 var csiIntermediate = map[[2]byte]csiHandler{
 	// SL — shift left
 	{' ', '@'}: func(s *Screen) { s.shiftLeft(s.paramVal(0, 1)) },
@@ -242,9 +237,7 @@ var csiIntermediate = map[[2]byte]csiHandler{
 }
 
 func (s *Screen) dispatchCSI(final byte) {
-	// Intermediate-byte sequences dispatch separately. An unrecognized
-	// intermediate returns false and falls through to the main final-byte
-	// dispatch below, preserving the pre-table behavior.
+	// See dispatchCSIIntermediate for which prefixes fall through.
 	if s.numInterm > 0 && s.dispatchCSIIntermediate(final) {
 		return
 	}
@@ -266,9 +259,8 @@ func (s *Screen) dispatchCSI(final byte) {
 // via the csiIntermediate table. It returns true when it consumed the
 // sequence; an unrecognized intermediate PREFIX returns false so the caller
 // falls through to the main final-byte dispatch. A known prefix with an
-// unknown final is consumed (logged per prefix, except '!' which was
-// historically silent), never falling through — matching the pre-table
-// per-prefix default arms — and, being ignored, leaves pending wrap set.
+// unknown final is consumed (logged per prefix, except '!', which stays silent),
+// never falling through, and leaves pending wrap unchanged.
 // Called only when s.numInterm > 0.
 func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 	intermediate := s.pIntermed[0]
@@ -284,7 +276,7 @@ func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 		slog.Info("vt: unhandled CSI SP", "cmd", string(final), "args", s.paramVal(0, 0))
 		return true
 	case '!':
-		return true // historically consumed without logging
+		return true
 	case '$':
 		slog.Info("vt: unhandled CSI $", "cmd", string(final))
 		return true
@@ -729,11 +721,9 @@ func (s *Screen) repeatLastChar(n int) {
 	s.style = saved
 }
 
-// deviceAttributes implements DA (CSI c) for the primary, secondary ('>') and
-// tertiary ('=') variants. The engine now implements a VT500-level feature set
-// (left/right margins, rectangular editing, selective erase, color, DECRQM/
-// DECRQSS status strings), so it advertises xterm's VT525 profile — the same
-// answer real xterm gives at max VT level 5 — rather than a conservative VT220.
+// deviceAttributes answers primary, secondary ('>'), and tertiary ('=') DA.
+// Left/right margins, rectangular editing, selective erase, color, and status
+// queries support advertising xterm's level-5 VT525 profile.
 func (s *Screen) deviceAttributes() {
 	switch s.privateMarker {
 	case '>':
@@ -1169,8 +1159,6 @@ func (s *Screen) setColumnMode() {
 	s.eraseRegion(0, 0, s.Height-1, s.Width-1)
 }
 
-// --- DECRQM handler (uses new param structure) ---
-
 // handleDECRQM answers DECRQM (CSI Ps $ p / CSI ? Ps $ p) with a DECRPM report.
 // DECRQM is a VT level-3 feature, so at conformance level 2 (DECSCL 62) the
 // query is silently ignored — matching xterm, where a level-2 terminal does not
@@ -1281,9 +1269,9 @@ func (s *Screen) deleteColumns(n int) {
 // margin, clear any deferred wrap, and clamp the count to the rows remaining
 // between the cursor and the bottom of the region. Returns the active margins,
 // whether they span the full width, the clamped count, and ok=false when the
-// operation does not apply. The row-shifting loops stay in each caller: their
-// direction is the only thing that differs and it is what the esctest2
-// conformance suite pins, so it is deliberately not parameterised behind a flag.
+// operation does not apply. Each caller keeps its copy loop in its own shift
+// direction, so it reads every source row before overwriting it; IL blanks the
+// cursor row and DL the bottom margin.
 func (s *Screen) prepareLineShift(n int) (left, right, count int, fullWidth, ok bool) {
 	if s.curY < s.scrollTop || s.curY > s.scrollBottom || !s.withinHMargins(s.curX) {
 		return 0, 0, 0, false, false

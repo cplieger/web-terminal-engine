@@ -67,7 +67,7 @@ test.describe("kitty disambiguate encoding in a real browser (real key events ->
   test("core disambiguation with the flag ON", async ({ page }) => {
     await setup(page, true);
     const cases: [string, string][] = [
-      ["Escape", "\x1b[27u"], // unambiguous Esc — the headline feature
+      ["Escape", "\x1b[27u"], // unambiguous Esc
       ["Control+i", "\x1b[105;5u"], // Ctrl+I disambiguated from Tab
       ["Alt+a", "\x1b[97;3u"],
       ["Control+Shift+A", "\x1b[97;6u"], // UNSHIFTED codepoint 97, not 65
@@ -77,10 +77,7 @@ test.describe("kitty disambiguate encoding in a real browser (real key events ->
     for (const [combo, want] of cases) {
       expect(await pressAndRead(page, combo), combo).toEqual({ kind: "send", bytes: want });
     }
-    // DELIBERATE product deviation (mirrors the legacy carve-out and the kitty
-    // terminal's own emulator-shortcut precedence): meta/Cmd-ONLY printables
-    // are browser chrome (Cmd+C / Cmd+R) and are NOT reported to the app —
-    // reporting them ate copy-on-macOS inside kitty apps.
+    // Meta-only printables stay with the browser so shortcuts such as Cmd+C work.
     expect(await pressAndRead(page, "Meta+a"), "Meta+a stays with the browser").toEqual({
       kind: "ignore",
     });

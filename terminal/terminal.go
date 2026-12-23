@@ -414,11 +414,9 @@ func newClientState(ws *websocket.Conn) *clientState {
 
 // resumeBurst / resumeRefillEvery parameterize the per-socket resume
 // throttle: a full bucket serves resumeBurst back-to-back resumes, then one
-// more per resumeRefillEvery. Deliberately generous — the gate exists to
-// bound a hostile flood's amplification (each resume is a full write
-// transaction), not to meter legitimate churn: a reconnect storm, rapid
-// ledger switches and a wire upgrade together stay under the burst, and the
-// sustained rate still caps a 1000/s spammer at 30 batches/min.
+// more per resumeRefillEvery. Each resume can write a full replay: the burst
+// accommodates back-to-back ledger switches, the refill limits sustained replay
+// work on one socket, and each new socket starts with a full bucket.
 const (
 	resumeBurst       = 10
 	resumeRefillEvery = 2 * time.Second
@@ -538,8 +536,7 @@ type Handler struct {
 	// sizeEstablished is latched true once the PTY has real dimensions (the
 	// eager start's default size, or a client resize) and never cleared: the
 	// flush builder emits nothing before it, so clients never see a frame
-	// rendered against the zero-size screen. It does NOT mean "a resize
-	// happened this tick" (its former name, `resized`, invited that reading).
+	// rendered against the zero-size screen.
 	sizeEstablished          bool
 	scrollbackClearedPending bool
 	paletteChangedPending    bool
@@ -987,9 +984,7 @@ func (h *Handler) ScrollbackBounds() (committed, oldest uint64) {
 	return h.scrollback.Committed(), h.scrollback.OldestIndex()
 }
 
-// screenStatus is one atomic read of the status-relevant screen state, returned
-// as a struct rather than a result list so the sweep can grow another status
-// input without either growing a longer tuple or taking the lock twice.
+// screenStatus is one atomic read of the status-relevant screen state.
 type screenStatus struct {
 	notifMsg string // the last OSC 9 notification message
 	title    string // the OSC 0/2 window title
@@ -1656,10 +1651,10 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 
 	clients, writers, gens := h.registry.Snapshot()
 	if len(clients) == 0 {
-		// Zero-client suspension (P4): nobody to render for. Retain history
+		// Zero-client suspension: nobody to render for. Retain history
 		// but skip RenderRowWire/diff entirely. One-shot signals (palette
-		// repaint, ED3 clear, OSC 52 clipboard) stay pending for the next
-		// attach, whose window repaint forces their visible effect.
+		// repaint, ED3 clear, OSC 52 clipboard) stay pending for a later pass
+		// with clients.
 		h.retainSuspendedScrollback()
 		return nil, time.Time{}
 	}
@@ -1823,9 +1818,8 @@ func (h *Handler) waitForHoldRetry(ctx context.Context, holdUntil time.Time) boo
 	}
 }
 
-// waitForBatchWindow preserves the ticker-era sustained-output cadence. A
-// dirty poke during the window waits out its remainder; a quiet window returns
-// gotMore=false so flushLoop can go back to its timer-free idle wait.
+// A dirty poke during the batch window waits out its remainder. A quiet
+// window returns gotMore=false so the scheduler can idle without a timer.
 func (h *Handler) waitForBatchWindow(ctx context.Context) (gotMore, alive bool) {
 	timer := time.NewTimer(flushInterval)
 	select {
@@ -2072,11 +2066,8 @@ func announceTo(st *clientState, ann *announcement, payloads [][]byte) [][]byte 
 	return append(lead, payloads...)
 }
 
-// controlMsg is a JSON control message from the client.
-//
-// Field ORDER is alignment-driven (govet fieldalignment), not semantic: the
-// slice and strings lead, then the pointer, then the 8-byte scalars, then the
-// machine ints. Read the comments for meaning, not the layout.
+// controlMsg is a JSON control message from the client. Its field order follows
+// govet fieldalignment, not meaning.
 type controlMsg struct {
 	// HaveThrough is the client's replay boundary (docs/wire-protocol.md, "The
 	// resume control"): the replay starts after it (replayStart); -1 holds none.
@@ -2292,9 +2283,8 @@ func (h *Handler) handleTextControl(ws *websocket.Conn, state *clientState, msg 
 			armed = true // a text resume keeps the arm current (idempotent)
 		}
 	case !latched:
-		// Valid JSON but an unrecognized type before any latch: refuse
-		// rather than guess (post-latch, unknown types are tolerated and
-		// dropped, matching the binary path's long-standing behavior).
+		// Require a recognized control to latch typed framing. Unknown types
+		// are ignored only after the latch.
 		h.cfg.logger.Warn("terminal: closing on unrecognized text control before upgrade")
 		_ = ws.Close(websocket.StatusUnsupportedData, "unrecognized control before upgrade")
 		return armed, latched, true
@@ -2594,9 +2584,6 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	}
 	// Linking may hand the size back to this sender; resize before the snapshot.
 	h.resizeToOwner("size owner resumed")
-	// Capability declaration for the resumeAck's historyPaging bit. It no longer
-	// gates the replay clamp: that bound is unconditional, so a shallow-ring
-	// server bounds its replay too.
 	paging := h.historyPagingDeclared()
 	ledgerLost := created && sentBytes > 0
 	if ledgerLost {

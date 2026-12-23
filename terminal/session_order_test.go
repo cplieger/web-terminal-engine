@@ -524,12 +524,9 @@ func TestSetOrderRouteRejectsAnOversizedBody(t *testing.T) {
 	}
 }
 
-// TestCreateEchoesTheStoredCreatedAt pins the 201 body against the value every
-// later enumeration reports. handleCreate used to stamp a second time.Now(), so
-// the timestamp a client recorded for its newest tab matched neither List nor
-// the status stream — which a client that orders tabs by age reads as a
-// different session age, and sorts to a different place, until the next
-// reconcile replaced the value.
+// TestCreateEchoesTheStoredCreatedAt pins the 201 body's createdAt to the value
+// List reports: a client that orders tabs by age would otherwise sort its newest
+// tab to a different place until the next reconcile.
 func TestCreateEchoesTheStoredCreatedAt(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })
@@ -676,11 +673,9 @@ func TestSweepReadsTheOrderAfterPhaseTwo(t *testing.T) {
 	// Reorder from INSIDE the sweep, between phase 2 and phase 3, and fire once so
 	// the hold cannot re-enter through the diffStatuses it triggers.
 	want := []SessionID{ids[2], ids[0], ids[1]}
-	// Atomic, and a CAS rather than a plain bool: the seam is a package global, so
-	// any other manager's 250ms sweep in this process can enter it. That cannot
-	// happen today (every test manager gets a Shutdown, and this test is serial),
-	// but the failure mode if it ever does is the worst kind — the reorder lands
-	// outside the phase-2 window and the test passes while testing nothing.
+	// The hook is global: keep other managers from sweeping while it is installed,
+	// so the reorder lands between phases 2 and 3 of this sweep. The CAS also
+	// blocks re-entry through SetSessionOrder.
 	var fired atomic.Bool
 	hold := func() {
 		if !fired.CompareAndSwap(false, true) {
@@ -780,10 +775,8 @@ func TestStatusEventActivityOnTheWire(t *testing.T) {
 }
 
 // TestSetOrderRouteRejectsAMalformedEnvelope covers the shapes a client bug
-// produces rather than a stale view. Each must be a 400 the caller can see, not a
-// 204 that reports success for a request the server did not understand — which is
-// what an absent list did against an empty session set, and what a second JSON
-// value did against any set.
+// produces rather than a stale view. Each must be a 400 the caller can see, not
+// a 204 that reports success for a request the server did not understand.
 func TestSetOrderRouteRejectsAMalformedEnvelope(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -862,9 +855,7 @@ func TestListPublishesDensePositions(t *testing.T) {
 			LogID(ordered), LogID(ids[2]))
 	}
 
-	// BOTH enumerations, because they renumber independently and each one is the
-	// sole source for some client. Dropping snapshot's renumbering alone left the
-	// whole suite green until this loop covered it.
+	// List and snapshot assign positions separately, so check both enumerations.
 	listIDs := make([]SessionID, 0, 3)
 	listPos := make(map[int]SessionID, 3)
 	for i, info := range m.List() {

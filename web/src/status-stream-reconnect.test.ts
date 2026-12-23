@@ -1,16 +1,7 @@
-// Tests for the status stream's RECONNECT DECISION and its default EventSource
-// adapter — the two halves status-stream.test.ts leaves open.
-//
-// The decision is a three-part guard: re-establish only on a PERMANENT close
-// (readyState CLOSED), only while the consumer has not closed the stream, and
-// only when no reconnect is already pending. Each part defends a different
-// failure: reconnecting on a transient drop fights native EventSource
-// auto-reconnect and doubles the streams; reconnecting after close() resurrects
-// a stream the consumer dropped; and re-arming while a timer is pending turns
-// one drop into a reconnect storm.
-//
-// The adapter is the factory that actually ships (tests inject a fake, browsers
-// get this one), and it was reached by no test at all.
+// The status stream's reconnect decision and its default EventSource adapter. A
+// reconnect needs a permanent close (a transient drop is native EventSource's to
+// retry, and reconnecting would double the streams), a stream the consumer has
+// not closed, and no reconnect already pending (else one drop becomes a storm).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 

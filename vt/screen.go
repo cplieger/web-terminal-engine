@@ -1092,9 +1092,8 @@ func (s *Screen) enterAltScreen(mode int) {
 		}
 	}
 	s.Cells = s.altCells
-	// The alt session starts with no wrap chains; a mode-47 re-enter reusing
-	// stashed alt CONTENT loses its old chains (a legacy mode, cosmetic only —
-	// a stale-false flag just skips autolink joining).
+	// Re-entering the alternate screen drops its soft-wrap chains even when
+	// mode 47 reuses the cells. Autolinks then lose those joins.
 	s.wrapped = make([]bool, s.Height)
 	s.scrollTop = 0
 	s.scrollBottom = s.Height - 1

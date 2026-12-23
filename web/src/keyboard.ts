@@ -64,14 +64,7 @@ export function plainCursorKeySeq(
   return appCursor ? `${ESC}O${letter}` : `${ESC}[${letter}`;
 }
 
-/**
- * plainEscapeSeq is THE encoding of an unmodified logical Escape press: CSI
- * 27 u under kitty disambiguate (the protocol's headline unambiguous-Esc
- * feature — the app never has to distinguish a lone ESC byte from the start
- * of an escape sequence), else the bare ESC byte. Shared by the physical-key
- * path and the toolbar's ESC button. The flag is a parameter for the same
- * injected-modes honesty as plainCursorKeySeq.
- */
+/** Encodes unmodified Escape as CSI 27 u with kitty disambiguation or as a single ESC byte. */
 export function plainEscapeSeq(kittyActive: boolean): string {
   return kittyActive ? `${ESC}[27u` : ESC;
 }

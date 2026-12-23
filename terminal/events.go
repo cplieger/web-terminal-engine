@@ -35,12 +35,9 @@ const (
 	// sseKeepAlive is the idle interval between SSE keepalive comments, so
 	// proxies do not close a quiet stream.
 	sseKeepAlive = 15 * time.Second
-	// sseWriteTimeout bounds each SSE write so a wedged subscriber (client
-	// socket dead but not yet FIN'd) is detected in seconds instead of waiting
-	// for the OS TCP timeout. Mirrors the WS per-client write deadline in
-	// dispatchFrame. 10s is far above a healthy client's sub-ms flush of a
-	// small SSE frame and below the 15s keepalive, so a dead client is caught
-	// before the next keepalive fires; a healthy-but-slow client is unaffected.
+	// sseWriteTimeout bounds a stalled write when the response writer supports
+	// deadlines (one without that support gets none). Ten seconds gives a small
+	// event time to flush and is shorter than the 15s keepalive interval.
 	sseWriteTimeout = 10 * time.Second
 	// progressAbsent is the OSC 9;4 marker for "no percentage reported" —
 	// vt.Screen.ProgressValue's absent value, mirrored here so the event path can
@@ -58,7 +55,7 @@ type statusEvent struct {
 	// the whole tick, then sort. It leads the struct for govet fieldalignment.
 	Order     *int      `json:"order,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
-	ID        SessionID `json:"id"` // marshals as a plain string; the wire shape is unchanged
+	ID        SessionID `json:"id"` // see SessionID
 	Status    string    `json:"status"`
 	Title     string    `json:"title"` // resolved display title (effectiveTitle)
 	// ClientTitle is the raw stored client-derived title, carried alongside Title
@@ -297,12 +294,8 @@ type statusRaw struct {
 	endReason string
 	// programState is the folded OSC 7501 state; meaningful only when programSeen.
 	programState string
-	// activity is the consumer's secondary activity for this session, read in
-	// PHASE 2 — the opposite of what the order field below says for itself, so the
-	// difference is worth stating. order is MANAGER state phase 2 can invalidate;
-	// this is FOREIGN state, and phase 3 would hold m.mu across a consumer
-	// callback. Its staleness is bounded by one sweep and self-correcting, since
-	// nothing the manager does can invalidate it behind the tracker's back.
+	// Activity is sampled in phase 2, so it can lag by one sweep; the next sweep
+	// rereads the consumer.
 	activity SessionActivity
 	// autoProbe is read lock-free in phase 2 and zero when no probe ran (an
 	// OSC-titled or exited session). Its place before the scalars is govet
@@ -331,11 +324,10 @@ type statusRaw struct {
 }
 
 // read fills the handler-derived fields (diffStatuses phase 2). It takes only
-// the handler's own locks — never the manager's. The screen-derived fields
+// the handler's own locks, never the manager's. The screen-derived fields
 // (progress, notification, title, OSC 7501 status) come from ONE lock
 // acquisition (statusSnapshot), so a PTY chunk parsed mid-read cannot pair a
-// stale active progress with a fresh turn-end notification (the torn snapshot
-// that lost a done latch).
+// stale active progress with a fresh turn-end notification.
 func (it *statusRaw) read() {
 	sc := it.handler.statusSnapshot()
 	// After the snapshot: the monitor drops an exited program's records only
@@ -812,12 +804,8 @@ func (m *SessionManager) snapshot() []statusEvent {
 			sessionOrder{createdAt: b.ev.CreatedAt, id: b.ev.ID, rank: b.rank},
 		)
 	})
-	// The published position is the index in THIS sequence, not the raw rank, so
-	// the field a client sorts by is 0-based, dense and unique whatever the
-	// manager's internal state happens to be. Deriving it from the rank map
-	// instead would let two sessions the order does not name (an invariant
-	// violation, hence unreachable — but the wire contract should not depend on
-	// that) both claim the same position.
+	// Publish the sorted index so positions are dense, zero-based and unique even
+	// when raw ranks tie.
 	evs := make([]statusEvent, 0, len(out))
 	for i := range out {
 		pos := i
@@ -946,7 +934,7 @@ func writeQueued(ctx context.Context, w http.ResponseWriter, rc *http.ResponseCo
 // writeKeepAlive emits an SSE keepalive comment and flushes, returning false if
 // the client connection is gone (so the stream loop exits).
 func writeKeepAlive(w http.ResponseWriter, rc *http.ResponseController) bool {
-	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // unsupported writer degrades to no deadline (prior behavior)
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 		return false
 	}
@@ -956,7 +944,7 @@ func writeKeepAlive(w http.ResponseWriter, rc *http.ResponseController) bool {
 // writeSSEFlush writes one event frame and flushes, returning false if the
 // client connection is gone.
 func writeSSEFlush(w http.ResponseWriter, rc *http.ResponseController, ev *statusEvent) bool {
-	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // unsupported writer degrades to no deadline (prior behavior)
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	if !writeSSE(w, ev) {
 		return false
 	}

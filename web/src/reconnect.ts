@@ -1,17 +1,7 @@
-// Pure reconnect-delay scheduler for the terminal WebSocket.
-//
-// Reconnect strategy: exponential backoff capped at MAX_DELAY_MS, with
-// uniform random jitter in [0, JITTER_MS) added to each scheduled
-// attempt. The per-attempt jitter prevents thundering-herd reconnects
-// when several browser tabs lose connectivity together; the cap keeps
-// the worst-case wait bounded so a long network outage doesn't push
-// the next retry an hour out.
-//
-// Pulled into a dedicated module so the formula is testable without
-// real timers: callers inject `random()` (typically `Math.random`)
-// and receive both the delay to wait this attempt and the new base
-// delay for the next attempt. This separates the math from the
-// timer-side-effect plumbing in the connection module.
+// Reconnect delay: exponential backoff capped at MAX_DELAY_MS, plus uniform jitter
+// in [0, JITTER_MS) per attempt, so tabs that lose the network together do not
+// reconnect together. A caller can pass a deterministic random() (default
+// Math.random).
 
 /** Initial backoff delay in milliseconds. Used by the first retry after a clean connection. */
 export const INITIAL_DELAY_MS = 500;
@@ -31,17 +21,9 @@ interface BackoffStep {
 }
 
 /**
- * nextBackoffDelay computes the wait time for this attempt and the
- * new base delay for the next attempt. Pure given a deterministic
- * `random` function; pass `Math.random` for production.
- *
- * Formula:
- *   scheduledMs = currentBaseMs + random() * JITTER_MS
- *   nextBaseMs  = min(currentBaseMs * 2, MAX_DELAY_MS)
- *
- * `random` is expected to return a number in [0, 1). When undefined
- * or out of range, the implementation clamps to that interval so
- * malformed inputs don't yield NaN/negative delays.
+ * nextBackoffDelay returns this attempt's wait (currentBaseMs + r * JITTER_MS) and
+ * the next base (min(currentBaseMs * 2, MAX_DELAY_MS)) for a finite, non-negative
+ * currentBaseMs. r is random() clamped into [0, 1), a non-finite sample read as 0.
  */
 export function nextBackoffDelay(
   currentBaseMs: number,

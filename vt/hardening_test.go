@@ -150,10 +150,7 @@ func TestScrollDownLargeN(t *testing.T) {
 	}
 }
 
-// TestWideCharNarrowScreenCursorClamp verifies that a width-2 character
-// on a 1-column screen does not leave curX out of bounds. Regression
-// test for a fuzz-discovered bug where put() failed to clamp curX after
-// the wide-char spacer on screens narrower than 2 columns.
+// A width-2 character must leave the cursor in bounds on a one-column screen.
 func TestWideCharNarrowScreenCursorClamp(t *testing.T) {
 	s := New(5, 1)
 	s.Write([]byte("漢"))

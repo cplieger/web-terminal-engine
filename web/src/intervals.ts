@@ -23,22 +23,16 @@ export interface Interval {
 export function retainedIntervals(keys: Iterable<number>): Interval[] {
   const sorted = [...keys].sort((a, b) => a - b);
   const out: Interval[] = [];
-  let run: Interval | null = null;
   for (const k of sorted) {
-    if (run !== null && k === run.hi) {
-      run.hi = k + 1; // contiguous: extend
+    const last = out.at(-1);
+    if (last?.hi === k) {
+      last.hi = k + 1;
       continue;
     }
-    if (run !== null && k < run.hi) {
-      continue; // duplicate key (defensive; a Map cannot produce one)
+    if (last !== undefined && k < last.hi) {
+      continue;
     }
-    if (run !== null) {
-      out.push(run);
-    }
-    run = { lo: k, hi: k + 1 };
-  }
-  if (run !== null) {
-    out.push(run);
+    out.push({ lo: k, hi: k + 1 });
   }
   return out;
 }

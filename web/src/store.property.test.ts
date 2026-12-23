@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { LineStore } from "./store.js";
 import { ackEpoch } from "./test-helpers/store-epoch.js";
 import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
@@ -17,9 +17,9 @@ function snap(s: LineStore): { abs: number; text: string }[] {
 }
 
 describe("LineStore invariants (property)", () => {
-  it("retained line count never exceeds the cap, for any sequence of scroll batches", () => {
+  it("retained line count never exceeds the cap, for any sequence of scroll batches", async () => {
     const cap = 50;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
@@ -43,7 +43,7 @@ describe("LineStore invariants (property)", () => {
     );
   });
 
-  it("retained count never exceeds max(cap, screen height) with interleaved screen frames", () => {
+  it("retained count never exceeds max(cap, screen height) with interleaved screen frames", async () => {
     // The scroll-only property above never exercises the live-window guard
     // (win.height stays 0), so scroll bursts above a stale window escaping
     // the cap slipped past it.
@@ -58,7 +58,7 @@ describe("LineStore invariants (property)", () => {
       changed: Array.from({ length: height }, (_, y) => y),
       cursor: [0, 0],
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(
           fc.oneof(
@@ -100,8 +100,8 @@ describe("LineStore invariants (property)", () => {
     );
   });
 
-  it("re-delivering an identical batch is a no-op (idempotency: the dedup property resume relies on)", () => {
-    fc.assert(
+  it("re-delivering an identical batch is a no-op (idempotency: the dedup property resume relies on)", async () => {
+    await fc.assert(
       fc.property(
         fc.nat(1000),
         fc.array(fc.string({ maxLength: 8 }), { minLength: 1, maxLength: 20 }),
@@ -119,14 +119,14 @@ describe("LineStore invariants (property)", () => {
     );
   });
 
-  it("every retained line holds the most recent content written to its index (model-based)", () => {
+  it("every retained line holds the most recent content written to its index (model-based)", async () => {
     // The model is a last-writer-wins map from index to text, knowing nothing of
     // the cap or eviction, so it cannot share an eviction bug with the store.
     // Every line the store retains must hold the last text written at its index
     // (catches an off-by-one in `firstIndex + i` or a stale dedup). A small index
     // range and large batches make lines collide and the cap evict.
     const cap = 40;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
@@ -236,8 +236,8 @@ describe("LineStore paging invariants (property)", () => {
     return null;
   }
 
-  it("holds the residency invariants under interleaved frames, pages, acks and TTL drops", () => {
-    fc.assert(
+  it("holds the residency invariants under interleaved frames, pages, acks and TTL drops", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.oneof(
@@ -379,11 +379,11 @@ describe("LineStore paging invariants (property)", () => {
     );
   });
 
-  it("a solicited range is admitted below the watermark and an unsolicited one is not", () => {
+  it("a solicited range is admitted below the watermark and an unsolicited one is not", async () => {
     // The guard-2 split itself, generated: the SAME range at the SAME index, one
     // path refused and the other stored, for any cap/overflow the generator
     // picks. The example test pins one case; this pins the doctrine.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 10, max: 60 }),
         fc.integer({ min: 5, max: 40 }),

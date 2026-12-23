@@ -10,13 +10,13 @@
 // 4. The result is a parseable URL.
 
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { wsURL } from "./wsurl.js";
 
 describe("wsURL property", () => {
-  it("selects wss: only when page protocol is https:, ws: otherwise", () => {
-    fc.assert(
+  it("selects wss: only when page protocol is https:, ws: otherwise", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom("http:", "https:", "file:", "ftp:", ""),
         fc.string({ minLength: 1, maxLength: 100 }),
@@ -32,8 +32,8 @@ describe("wsURL property", () => {
     );
   });
 
-  it("preserves the host verbatim in the URL", () => {
-    fc.assert(
+  it("preserves the host verbatim in the URL", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("http:", "https:"), fc.domain(), (proto, host) => {
         const url = wsURL(proto, host);
         expect(url).toContain(host);
@@ -41,8 +41,8 @@ describe("wsURL property", () => {
     );
   });
 
-  it("defaults to /ws and honors a supplied path", () => {
-    fc.assert(
+  it("defaults to /ws and honors a supplied path", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom("http:", "https:"),
         fc.domain(),
@@ -60,8 +60,8 @@ describe("wsURL property", () => {
     expect(wsURL("https:", "example.com", "api/term/ws")).toBe("wss://example.com/api/term/ws");
   });
 
-  it("produces a parseable URL with the expected scheme and path", () => {
-    fc.assert(
+  it("produces a parseable URL with the expected scheme and path", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom("http:", "https:"),
         fc.domain(),

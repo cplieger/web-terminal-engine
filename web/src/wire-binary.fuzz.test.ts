@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { decodeWireBinary } from "./wire-binary.js";
 
@@ -11,8 +11,8 @@ beforeEach(() => {
 });
 
 describe("wire-binary fuzz: random ArrayBuffers", () => {
-  it("never throws on arbitrary input; parsed messages have well-typed fields", () => {
-    fc.assert(
+  it("never throws on arbitrary input; parsed messages have well-typed fields", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 0, maxLength: 512 }), (bytes) => {
         const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         const msg = decodeWireBinary(buf);
@@ -122,8 +122,8 @@ function buildScreenFrame(o: {
 }
 
 describe("wire-binary fuzz: structured frames and truncation robustness", () => {
-  it("decodes structurally-valid screen frames built from fuzzed fields", () => {
-    fc.assert(
+  it("decodes structurally-valid screen frames built from fuzzed fields", async () => {
+    await fc.assert(
       fc.property(
         fc.record({
           base: fc.nat(1_000_000),
@@ -148,8 +148,8 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
     );
   });
 
-  it("decodes structurally-valid supersede frames built from fuzzed fields", () => {
-    fc.assert(
+  it("decodes structurally-valid supersede frames built from fuzzed fields", async () => {
+    await fc.assert(
       fc.property(
         fc.record({
           ack: fc.nat(1_000_000),
@@ -181,7 +181,7 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
     );
   });
 
-  it("never throws when a valid frame is truncated at any byte offset", () => {
+  it("never throws when a valid frame is truncated at any byte offset", async () => {
     const full = buildScreenFrame({
       base: 12345,
       cursorRow: 2,
@@ -190,7 +190,7 @@ describe("wire-binary fuzz: structured frames and truncation robustness", () => 
       changedIdx: 5,
       text: "hi \u00e9\u4e16",
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.nat(full.byteLength), (len) => {
         expect(() => decodeWireBinary(full.slice(0, len))).not.toThrow();
       }),

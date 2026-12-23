@@ -12,7 +12,7 @@
 //    yields a finite, non-negative scheduledMs.
 
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { nextBackoffDelay, INITIAL_DELAY_MS, MAX_DELAY_MS, JITTER_MS } from "./reconnect.js";
 
@@ -38,8 +38,8 @@ describe("nextBackoffDelay backoff ladder", () => {
 });
 
 describe("nextBackoffDelay property", () => {
-  it("nextBaseMs never exceeds MAX_DELAY_MS", () => {
-    fc.assert(
+  it("nextBaseMs never exceeds MAX_DELAY_MS", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
         (base) => {
@@ -50,8 +50,8 @@ describe("nextBackoffDelay property", () => {
     );
   });
 
-  it("scheduledMs lies in [currentBaseMs, currentBaseMs + JITTER_MS)", () => {
-    fc.assert(
+  it("scheduledMs lies in [currentBaseMs, currentBaseMs + JITTER_MS)", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 100_000, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: 0, max: 0.999, noNaN: true, noDefaultInfinity: true }),
@@ -64,8 +64,8 @@ describe("nextBackoffDelay property", () => {
     );
   });
 
-  it("with random=0, scheduledMs equals currentBaseMs (no jitter)", () => {
-    fc.assert(
+  it("with random=0, scheduledMs equals currentBaseMs (no jitter)", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 100_000, noNaN: true, noDefaultInfinity: true }),
         (base) => {
@@ -86,8 +86,8 @@ describe("nextBackoffDelay property", () => {
     }
   });
 
-  it("repeated calls from any starting base eventually saturate at MAX_DELAY_MS", () => {
-    fc.assert(
+  it("repeated calls from any starting base eventually saturate at MAX_DELAY_MS", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0.5, max: 10_000, noNaN: true, noDefaultInfinity: true }),
         (start) => {
@@ -114,8 +114,8 @@ describe("nextBackoffDelay property", () => {
     expect(nextBackoffDelay(8000, () => 0.5).scheduledMs).toBe(8125);
   });
 
-  it("INITIAL_DELAY_MS first call produces scheduledMs in [500, 750)", () => {
-    fc.assert(
+  it("INITIAL_DELAY_MS first call produces scheduledMs in [500, 750)", async () => {
+    await fc.assert(
       fc.property(fc.double({ min: 0, max: 0.999, noNaN: true, noDefaultInfinity: true }), (r) => {
         const { scheduledMs, nextBaseMs } = nextBackoffDelay(INITIAL_DELAY_MS, () => r);
         expect(scheduledMs).toBeGreaterThanOrEqual(500);

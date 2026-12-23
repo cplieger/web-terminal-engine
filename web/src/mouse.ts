@@ -347,8 +347,11 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     syncContext();
     const p = pendingMotion;
     pendingMotion = null;
+    if (p === null) {
+      return;
+    }
     const at = epoch;
-    if (p !== null && p.key === motionKey() && send(p.seq) && epoch === at) {
+    if (p.key === motionKey() && send(p.seq) && epoch === at) {
       lastMotion = p.key + p.seq;
     }
   }

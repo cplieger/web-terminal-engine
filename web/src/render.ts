@@ -1634,7 +1634,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     const label = topMarkerLabel();
     if (label === null) {
-      if (trimMarkerEl !== null && trimMarkerEl.parentElement === output) {
+      if (trimMarkerEl?.parentElement === output) {
         trimMarkerEl.remove();
       }
       return;

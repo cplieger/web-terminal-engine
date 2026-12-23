@@ -7,7 +7,7 @@
 // Spec: xterm ctlseqs OSC 8 and https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { Renderer } from "./render.js";
 import { createEngineFixture } from "./test-helpers/engine-fixture.js";
 import type { ScreenMessage, WireRun } from "./types.js";
@@ -139,8 +139,8 @@ const safeUri = fc
   .map(([scheme, name, tail]) => scheme + name + tail);
 
 describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
-  it("dangerous-scheme URIs never become anchors; the run text still renders", () => {
-    fc.assert(
+  it("dangerous-scheme URIs never become anchors; the run text still renders", async () => {
+    await fc.assert(
       fc.property(dangerousUri, (uri) => {
         const row = renderRuns([osc8Run(uri)]);
         // Security invariant: no clickable anchor for a non-http(s) scheme.
@@ -159,8 +159,8 @@ describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
     }
   });
 
-  it("safe http(s) URIs render exactly one anchor carrying the serialized href", () => {
-    fc.assert(
+  it("safe http(s) URIs render exactly one anchor carrying the serialized href", async () => {
+    await fc.assert(
       fc.property(safeUri, (uri) => {
         const row = renderRuns([osc8Run(uri)]);
         const anchors = anchorsIn(row);
@@ -180,14 +180,14 @@ describe("hyperlink safety: OSC 8 href scheme allow-list", () => {
     );
   });
 
-  it("mixed safe + dangerous runs in one row: anchor count == safe count, all http(s)", () => {
+  it("mixed safe + dangerous runs in one row: anchor count == safe count, all http(s)", async () => {
     // Interleave dangerous and safe runs in a single frame; only the safe ones
     // may anchor. The count check is two-sided: no dangerous run leaked an
     // anchor (else the count exceeds safeCount) and no safe run was dropped
     // (else it falls short). safeCount is known by construction, not by
     // re-testing render's regex.
-    const dangerous = fc.sample(dangerousUri, 120);
-    const safe = fc.sample(safeUri, 120);
+    const dangerous = await fc.sample(dangerousUri, { numRuns: 120 });
+    const safe = await fc.sample(safeUri, { numRuns: 120 });
     const runs: WireRun[] = [];
     let safeCount = 0;
     const n = Math.max(dangerous.length, safe.length);

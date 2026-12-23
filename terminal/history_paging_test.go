@@ -339,7 +339,7 @@ func TestHistoryPagingDeclared_ringDepthGate(t *testing.T) {
 		want     bool
 	}{
 		{0, false},
-		{1000, false}, // the engine default BEFORE 2026-08; now only a deliberate choice
+		{1000, false},
 		{paginationMinRing - 1, false},
 		{paginationMinRing, true},
 		{defaultScrollbackCapacity, true}, // the default: paging is declared unless a consumer opts down
@@ -442,8 +442,7 @@ func TestHandleResume_boundedReplay(t *testing.T) {
 		// The bound is UNCONDITIONAL: a client that asks for nothing still gets
 		// at most maxReplayLines, because the ring is an operator-sized number
 		// (100k by default) and streaming all of it is tens of megabytes written
-		// under one lock. This case used to assert the opposite ("replays
-		// everything retained"), which was safe only while rings were small.
+		// under one lock.
 		{"an absent bound is still bounded", 20000, -1, 0, maxReplayLines, 3000 - maxReplayLines},
 		{"a client may ask for less", 20000, -1, 1463, 1463, 3000 - 1463},
 		// Nor is the clamp gated on the server declaring paging: a shallow ring
@@ -514,11 +513,9 @@ func TestHistoryControl_servesIntersection(t *testing.T) {
 		t.Fatalf("fixture needs a paging-declaring ring: %d < %d", ringCap, MinPagingCapacity)
 	}
 	// A ring of ringCap filled past capacity, so retention is the newest ringCap
-	// of 8000 committed lines: [3000, 8000). Deliberately a LITERAL rather than
-	// paginationMinRing — the expectations below are arithmetic on the retained
-	// edge, so borrowing the threshold constant made them silently wrong the day
-	// that constant moved (it did: it is now derived from maxReplayLines).
-	// deepEnoughForPaging below keeps the fixture's intent checked instead.
+	// of 8000 committed lines: [3000, 8000). A LITERAL, not paginationMinRing: the
+	// expectations below are arithmetic on the retained edge, independent of that
+	// threshold.
 	tests := []struct {
 		name      string
 		fromAbs   int64

@@ -1656,10 +1656,10 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 
 	clients, writers, gens := h.registry.Snapshot()
 	if len(clients) == 0 {
-		// Zero-client suspension (P4): nobody to render for. Retain history
+		// Zero-client suspension: nobody to render for. Retain history
 		// but skip RenderRowWire/diff entirely. One-shot signals (palette
-		// repaint, ED3 clear, OSC 52 clipboard) stay pending for the next
-		// attach, whose window repaint forces their visible effect.
+		// repaint, ED3 clear, OSC 52 clipboard) stay pending for a later pass
+		// with clients.
 		h.retainSuspendedScrollback()
 		return nil, time.Time{}
 	}
@@ -2594,9 +2594,8 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	}
 	// Linking may hand the size back to this sender; resize before the snapshot.
 	h.resizeToOwner("size owner resumed")
-	// Capability declaration for the resumeAck's historyPaging bit. It no longer
-	// gates the replay clamp: that bound is unconditional, so a shallow-ring
-	// server bounds its replay too.
+	// The resumeAck's historyPaging bit only declares the capability: the replay
+	// clamp is unconditional, so a shallow-ring server bounds its replay too.
 	paging := h.historyPagingDeclared()
 	ledgerLost := created && sentBytes > 0
 	if ledgerLost {

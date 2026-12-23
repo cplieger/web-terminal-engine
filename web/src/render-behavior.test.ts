@@ -1,20 +1,9 @@
-// Behavioral display conformance — the RENDERER half of "does the operation
-// actually look right on screen". esctest2 proves the Go engine's screen MODEL
-// is correct after clear/erase/cursor/insert/delete; this proves render.ts
-// turns that model into the correct DOM. Each case is a real escape SEQUENCE
-// run through the actual engine (terminal/render_golden_test.go
-// TestRenderGoldenBehavior), whose emitted wire frame is decoded here by the
-// real decoder and rendered by the real render.ts. The expected screen grid is
-// SPEC-AUTHORED in the Go generator and asserted there against the engine too,
-// so the same grid pins both halves and they cannot silently disagree.
-//
-// Scope: in-place SCREEN-grid operations (what the renderer paints). Scroll-to-
-// history is covered by render-store.test.ts.
-//
-// The manifest is a Vite `?raw` import rather than a node:fs read, so this file
-// runs in the browser project where the renderer belongs. render-golden/ sits at
-// the repo root above the Vite root, which is what vitest.config.ts's
-// `server.fs.allow` entry is for.
+// Renderer half of behavioural display conformance: each case is an escape sequence
+// run through the engine (TestRenderGoldenBehavior in terminal/render_golden_test.go),
+// whose wire frame is decoded and rendered here. The Go generator authors the
+// expected grid from the spec and asserts the engine against it too, so one grid
+// pins both halves. Scope: in-place screen-grid operations; scrolling into history
+// is render-store.test.ts's.
 import { describe, it, expect, beforeEach } from "vitest";
 import { decodeWireBinary } from "./wire-binary.js";
 import { initHarness, renderScreen, rowSpans } from "./test-helpers/render-harness.js";

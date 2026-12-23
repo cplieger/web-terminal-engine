@@ -946,7 +946,7 @@ func writeQueued(ctx context.Context, w http.ResponseWriter, rc *http.ResponseCo
 // writeKeepAlive emits an SSE keepalive comment and flushes, returning false if
 // the client connection is gone (so the stream loop exits).
 func writeKeepAlive(w http.ResponseWriter, rc *http.ResponseController) bool {
-	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // unsupported writer degrades to no deadline (prior behavior)
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // an unsupported writer gets no deadline
 	if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 		return false
 	}
@@ -956,7 +956,7 @@ func writeKeepAlive(w http.ResponseWriter, rc *http.ResponseController) bool {
 // writeSSEFlush writes one event frame and flushes, returning false if the
 // client connection is gone.
 func writeSSEFlush(w http.ResponseWriter, rc *http.ResponseController, ev *statusEvent) bool {
-	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // unsupported writer degrades to no deadline (prior behavior)
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // an unsupported writer gets no deadline
 	if !writeSSE(w, ev) {
 		return false
 	}

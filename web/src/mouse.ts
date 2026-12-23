@@ -248,8 +248,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
   let attachedEl: HTMLElement | null = null;
   let unsubscribeModes: (() => void) | null = null;
   // One warning per wiring, not per event: a non-positive cell size makes every
-  // report vanish, which is indistinguishable from mouse-tracking being off, and
-  // that silence is why a consumer wiring cellSize to a guess went unnoticed.
+  // report vanish, which looks exactly like mouse tracking being off.
   let warnedDegenerateCell = false;
   // The same silence for the other divisor, and it is worse: an empty grid clamps
   // every coordinate to 0, so instead of vanishing the report becomes a confident

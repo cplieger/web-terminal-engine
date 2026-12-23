@@ -125,13 +125,12 @@ func sidOf(t *testing.T, pid int) int {
 	return sid
 }
 
-// TestContainmentReclaimsSetsidEscapee is THE regression test: the exact defect
-// containment exists for. A cgroup member in its own session is unreachable by
+// TestContainmentReclaimsSetsidEscapee pins the case containment exists for. A
+// cgroup member in its own session is unreachable by
 // kill(-pgid) and by the PTY-close SIGHUP, so nothing but the cgroup can end it.
 //
-// If teardown is gutted this test fails, which is the property that makes it
-// worth having; TestEscapeeSurvivesWithoutContainment records the same bait's
-// behavior with no containment so the baseline is explicit rather than assumed.
+// TestEscapeeSurvivesWithoutContainment is its negative control: the same bait
+// with no containment.
 func TestContainmentReclaimsSetsidEscapee(t *testing.T) {
 	c, rec := newTestContainment(t)
 	sc, err := c.create("escapee")
@@ -178,7 +177,7 @@ func TestContainmentReclaimsSetsidEscapee(t *testing.T) {
 
 // TestEscapeeSurvivesWithoutContainment is the red check. The bait must be
 // something the UNGUARDED code actually loses: without a cgroup, killing the head
-// leaves the escapee running, which is the leak measured in production.
+// leaves the escapee running.
 func TestEscapeeSurvivesWithoutContainment(t *testing.T) {
 	head := exec.Command("sleep", "60")
 	head.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -395,12 +395,6 @@ func TestResizeAllocationCostIsPerRowNotPerCell(t *testing.T) {
 	})
 }
 
-// The alt-screen no-op resize used to cost one allocation per saved row plus one,
-// because resizeSavedMain had no dimension check. A test lived here to record that
-// cost two-sidedly and to name its own deletion once the guard landed. The guard
-// landed (screen.go, resizeSavedMain), so the test is gone and the case moved into
-// TestResizeToTheSameSizeIsAllocationFree above, which now drives both screens.
-
 // TestScreenDimensionsAreCapped pins the memory bound on a caller-supplied
 // size: the grid is allocated eagerly, so an uncapped 65535x65535 request would
 // allocate ~4.3e9 cells. Every path that sizes a grid (New, Resize, and the

@@ -1,39 +1,17 @@
-// Pure wire-format helpers for the client → server WebSocket protocol.
-//
-// v3 framing (the bootstrap/fallback encoding): every client→server message
-// is a binary frame whose first byte tags the message type:
-//
-//   0x00  control message (JSON-encoded {type, ...} payload)
-//   any   raw terminal input bytes
-//
-// Disambiguation rule (amended with the parse-fallback): a solitary [0x00],
-// and any 0x00-leading frame that is not a valid control message, are literal
-// terminal input; 0x00 + valid control JSON is the reserved control channel.
-// The client additionally never emits a multi-byte 0x00-leading input frame
-// in v3 mode (sendInputFrames splits leading NULs into solitary frames), so
-// in practice the reserved channel only ever carries real controls.
-//
-// v4 framing (see WIRE_PROTOCOL_VERSION in wire-compatibility.ts) retires the sentinel once a
-// socket upgrades: control messages travel as WebSocket TEXT frames and
-// binary frames are full-alphabet PTY input. This module's controlFrame stays
-// the encoding for the v3 bootstrap (every socket's first resume) and for
-// v3-mode sockets (older servers).
-//
-// Pulled into a dedicated module so unit tests can exercise the framing
-// without spinning up a WebSocket. Pure: no DOM, no WebSocket, no
-// module-level state.
+// Client-to-server framing, pure (no DOM, no socket). v3 (every socket's first
+// resume, and v3-mode servers): a binary frame of 0x00 plus valid control JSON is a
+// control message; any other frame, a lone 0x00 included, is terminal input, and
+// sendInputFrames splits leading NULs into lone frames so input never reads as a
+// control. From wire revision 4 on, once a socket upgrades, controls travel as TEXT
+// frames and binary frames carry full-alphabet PTY input.
 
 /** Type tag prefix for control messages. */
 export const CONTROL_FRAME_PREFIX = 0x00;
 
 /**
- * controlFrame builds the 0x00-prefixed binary frame containing the
- * JSON encoding of msg. The result is the exact bytes to pass to
- * `WebSocket.send(...)`.
- *
- * Returns a Uint8Array backed by a fresh ArrayBuffer (not a
- * SharedArrayBuffer slice) so it satisfies WebSocket.send's
- * BufferSource parameter.
+ * controlFrame encodes msg, a JSON-serializable control message, as the v3 control
+ * frame: 0x00, then msg as UTF-8 JSON, in a fresh ArrayBuffer ready for a binary
+ * WebSocket.send. An undefined msg encodes to a lone 0x00, which v3 reads as input.
  */
 export function controlFrame(msg: unknown): Uint8Array<ArrayBuffer> {
   const body = new TextEncoder().encode(JSON.stringify(msg));

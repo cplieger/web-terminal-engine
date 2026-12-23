@@ -184,10 +184,8 @@ var csiMain = [256]csiHandler{
 }
 
 // csiIntermediate is the dispatch table for CSI sequences carrying an
-// intermediate byte, keyed by {first intermediate, final}. A known
-// intermediate prefix CONSUMES its sequence even when the final byte has no
-// entry (see dispatchCSIIntermediate); an unknown prefix falls through to the
-// main dispatch, preserving the pre-table behavior.
+// intermediate byte, keyed by {first intermediate, final};
+// dispatchCSIIntermediate owns what a missing entry does.
 var csiIntermediate = map[[2]byte]csiHandler{
 	// SL — shift left
 	{' ', '@'}: func(s *Screen) { s.shiftLeft(s.paramVal(0, 1)) },
@@ -266,9 +264,8 @@ func (s *Screen) dispatchCSI(final byte) {
 // via the csiIntermediate table. It returns true when it consumed the
 // sequence; an unrecognized intermediate PREFIX returns false so the caller
 // falls through to the main final-byte dispatch. A known prefix with an
-// unknown final is consumed (logged per prefix, except '!' which was
-// historically silent), never falling through — matching the pre-table
-// per-prefix default arms — and, being ignored, leaves pending wrap set.
+// unknown final is consumed (logged per prefix, except '!', which stays silent),
+// never falling through, and leaves pending wrap unchanged.
 // Called only when s.numInterm > 0.
 func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 	intermediate := s.pIntermed[0]
@@ -284,7 +281,7 @@ func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 		slog.Info("vt: unhandled CSI SP", "cmd", string(final), "args", s.paramVal(0, 0))
 		return true
 	case '!':
-		return true // historically consumed without logging
+		return true
 	case '$':
 		slog.Info("vt: unhandled CSI $", "cmd", string(final))
 		return true

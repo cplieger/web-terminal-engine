@@ -1,19 +1,8 @@
-// Drift guard + TypeScript half of the three-way conformance check for the
-// generated wire-compatibility manifest (web/wire-compatibility.json).
-//
-// The manifest is a GENERATED artifact that is checked in, because the publish
-// pipeline has no build step. A generated-and-committed file with no guard goes
-// stale the first time someone edits the source constants — which is precisely
-// the "second source of truth" failure the manifest exists to remove — so this
-// test regenerates it and fails on any byte of difference.
-//
-// Regenerate (same code path that compares, so the two can never disagree):
-//
+// Drift guard for the checked-in web/wire-compatibility.json: it regenerates the
+// manifest and fails on any byte of difference. Regenerate through the same path:
 //   cd web && UPDATE_GOLDEN=1 npx vitest --run src/test-helpers/wire-manifest.node.test.ts
-//
-// The third surface, the Go constants, is pinned by
-// terminal/wire_manifest_test.go; between the two, the manifest, the TS
-// constants and the Go constants cannot diverge without a red test.
+// terminal/wire_manifest_test.go pins the Go constants, so the manifest, the
+// TypeScript constants and the Go constants cannot diverge without a red test.
 import { describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

@@ -2,11 +2,6 @@ package vt
 
 import "testing"
 
-// Tests for the VT audit fix batch (P0 marker-dispatch, cursor correctness,
-// P1, and the P2 completeness set). Grouped by concern.
-
-// --- P0: marker-aware CSI dispatch (m / u / s / r) ---
-
 // XTMODKEYS (CSI > Pp ; Pv m) must NOT be routed to SGR: a program that emits
 // ESC[>4;1m at init would otherwise set bold+underline on the live style.
 func TestXTMODKEYS_NotTreatedAsSGR(t *testing.T) {
@@ -89,8 +84,6 @@ func TestXTVERSION_Answered(t *testing.T) {
 	}
 }
 
-// --- Cursor-correctness cluster ---
-
 // RIS homes the cursor and signals a scrollback clear.
 func TestRIS_HomesCursorAndClearsScrollback(t *testing.T) {
 	s := New(10, 20)
@@ -155,8 +148,6 @@ func TestDECSTBM_InvalidRegionNoOp(t *testing.T) {
 		t.Errorf("invalid DECSTBM changed region: top=%d bottom=%d", s.scrollTop, s.scrollBottom)
 	}
 }
-
-// --- P1 ---
 
 // CUU stops at the top margin when the cursor starts inside the region;
 // CUD stops at the bottom margin.
@@ -228,8 +219,6 @@ func TestUnderlineStyleSubparams(t *testing.T) {
 		t.Errorf("4:2m -> Underline=%v Double=%v, want false/true", s.style.Underline, s.style.DoubleUnderline)
 	}
 }
-
-// --- P2 completeness ---
 
 // DECIC inserts blank columns; DECDC deletes columns.
 func TestDECIC_DECDC(t *testing.T) {

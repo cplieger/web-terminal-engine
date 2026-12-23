@@ -234,12 +234,6 @@ describe("LineStore", () => {
   });
 
   it("an alt-screen frame does not disturb the main window's retention floor", () => {
-    // If updateWindowCursor copied the ALT grid's height into win.height, a
-    // smaller alt frame (12 rows over a 24-row
-    // main screen) lowered the advertised bound below the protected main rows
-    // and pointed the guard-2 exemption at a phantom range. The alt grid's
-    // height lives in altRows; win keeps the MAIN screen's geometry — the
-    // region alt exit must restore.
     const height = 24;
     const winRows = (base: number): Record<number, string> => {
       const out: Record<number, string> = {};
@@ -255,11 +249,9 @@ describe("LineStore", () => {
     s.applyScreen(screenMsg(0, 12, { 0: "alt row" }, { altActive: true }));
     expect(s.isAlt()).toBe(true);
     expect(lineTexts(s).length).toBe(height); // main rows untouched
-    // The separating observable (without it this test passes with the fix
-    // reverted): the window descriptor still reports the MAIN screen's
-    // geometry during alt — the retention floor and the guard-2 exemption are
-    // defined over it, and it is what alt exit restores. The alt grid's own
-    // height lives in the altRows.
+    // The separating observable: the window keeps the MAIN screen's height, which
+    // the retention floor is defined over and alt exit restores; the alt grid's
+    // height lives in altRows.
     expect(s.getWindow().height).toBe(height);
     expect(s.getAltRows().length).toBe(12);
     // Exit alt: the full main screen is still there to restore.

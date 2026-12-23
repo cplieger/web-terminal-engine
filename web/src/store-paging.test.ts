@@ -245,10 +245,9 @@ describe("LineStore paging: capability and the cap flip", () => {
 });
 
 describe("LineStore paging: the replay jump", () => {
-  // Every case here holds a tail SMALLER than the resident target, so the cap
-  // flip reclassifies nothing and any cache seen afterwards is the jump's work
-  // alone. (An earlier draft filled past the cap and passed on the flip's band
-  // while claiming to assert the jump — the two have to be isolated.)
+  // A case holding a tail SMALLER than the resident target isolates the jump: the
+  // cap flip reclassifies nothing, so any cache seen afterwards is the jump's work
+  // alone. A case holding more exercises both reclassification steps.
   const HELD = 1000;
 
   it("reclassifies the stranded band when the server's ring moved past haveThrough", () => {

@@ -1,16 +1,7 @@
-// MSG_TITLE wire decoding (the TS half of the OSC 0/1/2 title path).
-//
-// Spec: xterm OSC 0/1/2 set the window/icon title (OSC 0 = icon + window,
-// OSC 1 = icon, OSC 2 = window). That parsing is done by the Go engine; which
-// OSC code maps to which title is a server-side concern. Over the wire the
-// engine emits a resolved title string in a MSG_TITLE frame, and the TS
-// contract under test here is: decode that binary frame into a TitleMessage
-// carrying the exact title (the client then reflects it into document.title).
-//
-// The frames are built by a spec-faithful encoder (the inverse of the
-// documented MSG_TITLE layout in wire-binary.ts) and decoded by the PRODUCTION
-// decoder, so a decoder that mis-reads a field fails the round-trip. The
-// encoder is the inverse-spec, not a copy of the decoder.
+// MSG_TITLE decoding, the TypeScript half of the title path: OSC 0 and 2 set the
+// window title the engine sends (OSC 1 sets only the icon title), and the decoder
+// must yield a TitleMessage with that exact string. Frames come from an encoder
+// written from wire-binary.ts's MSG_TITLE layout, not from the decoder.
 
 import { describe, it, expect } from "vitest";
 import { decodeWireBinary } from "./wire-binary.js";

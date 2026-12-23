@@ -159,9 +159,8 @@ describe("connection: a socket superseded by a reconnect delivers no duplicate m
   // Drives the REAL connection module (init + connect + reconnectNow) with
   // a fake global WebSocket, asserting the observable contract: once a
   // socket is superseded, frames still arriving on it never reach the
-  // onMessage callback. This is the duplicate-output-on-iPad-wake bug —
-  // the fix is the AbortController-per-socket whose signal detaches every
-  // listener when the replacement socket is created.
+  // onMessage callback (duplicate output after an iPad wake). Each socket's
+  // AbortController signal detaches its listeners when the replacement is created.
   let onMessage: ReturnType<typeof vi.fn<(msg: ServerMessage) => void>>;
 
   beforeEach(() => {
@@ -245,14 +244,11 @@ describe("connection: a socket superseded by a reconnect delivers no duplicate m
   });
 });
 
-describe("connection: wake reconnect resumes from the held index (bug 2)", () => {
-  // Bug 2: on iOS wake the socket is frequently a zombie that still reads
-  // OPEN, so the old reconnectNow() early-returned on "connected" and never
-  // resynced — anything printed during sleep stayed missing until a manual
-  // refresh. These pin the two halves of the fix: (a) reconnectNow()
-  // unconditionally tears down a healthy socket and opens a fresh one, and
-  // (b) the resume frame carries the highest absolute line index the client
-  // holds (getHaveThrough), so the server backfills exactly the missed lines.
+describe("connection: wake reconnect resumes from the held index", () => {
+  // On iOS wake the socket is often a zombie that still reads OPEN. These pin
+  // both halves of the resync: (a) reconnectNow() replaces a socket still marked
+  // connected, and (b) the resume frame sends the renderer's committed replay
+  // boundary (getReplayBoundary) as haveThrough.
   let onMessage: ReturnType<typeof vi.fn<(msg: ServerMessage) => void>>;
 
   beforeEach(() => {
@@ -285,8 +281,7 @@ describe("connection: wake reconnect resumes from the held index (bug 2)", () =>
     first.fireOpen(); // status === "connected": the zombie-looking-but-healthy state
     expect(first.closed).toBe(false);
 
-    // Simulate iOS wake. The old code returned early here (status was
-    // "connected") and never resynced — the exact bug-2 smoking gun.
+    // Simulate iOS wake: the socket still reads "connected".
     conn.reconnectNow();
 
     expect(first.closed).toBe(true); // the (possibly zombie) socket is torn down ...

@@ -13,11 +13,10 @@ import (
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
-// P4 (event-driven flush + zero-client render suspension) completion-criteria
-// tests. The 50 ms ticker is gone: the scheduler sleeps until poked (PTY
-// output, resize, attach/resume, reliable input), flushes the first wake
-// immediately, batches sustained output at flushInterval, and arms a retry at
-// the DEC 2026 hold-release deadline so a held final redraw still lands.
+// Event-driven flush and zero-client render suspension: the scheduler sleeps
+// until poked (PTY output, resize, attach/resume, reliable input), flushes the
+// first wake immediately, batches sustained output at flushInterval, and arms a
+// retry at the DEC 2026 hold-release deadline so a held final redraw still lands.
 
 // dialSession dials a manager-routed WS for the session and returns the conn.
 func dialSession(t *testing.T, srv *httptest.Server, id SessionID) *websocket.Conn {

@@ -62,27 +62,13 @@ export interface SessionInfo {
    *  empty means the session has no user-set name. */
   readonly pinnedTitle?: string;
   readonly createdAt: string;
-  /** the session's position in the display order every viewer of this server
-   *  shares: 0-based, dense, and unique across the live set. Order is a property
-   *  of the SESSION SET rather than of one browser, so two devices agree on the
-   *  arrangement and a reorder made on one appears on the other. Set it with
-   *  `PUT /api/sessions/order`, which takes every live id in the wanted order.
-   *
-   *  Sort by this FIELD, not by the sequence sessions arrived in. The REST list
-   *  and the status stream are both served in this order, but a consumer that
-   *  merges them (subscribing before its bootstrap list resolves, which is how to
-   *  avoid double-adopting a session) sees neither sequence intact.
-   *
-   *  Absent from a server before 3.10.0, and from a status event carrying
-   *  `removed` (the session has left the order). Treat absent as "this server has
-   *  no shared order" and fall back to `createdAt`; do not read it as position 0,
-   *  which belongs to a real session.
-   *
-   *  One reorder arrives as one status event PER MOVED SESSION, so until you have
-   *  applied a whole tick two sessions can hold the same position. Apply the tick,
-   *  then sort. And never derive an order you WRITE BACK from a partly applied
-   *  view: a list built from that hybrid still names the live set exactly, so the
-   *  server accepts it and it becomes the arrangement every device sees. */
+  /** the session's 0-based, dense, unique position in the display order every
+   *  viewer shares. Sort by this field, not by arrival: a consumer merging the list
+   *  and the stream sees neither sequence intact. A reorder arrives as one event per
+   *  moved session, so ranks can repeat until the whole tick is applied. Absent on a
+   *  `removed` event (drop the session) and from a server before 3.10.0 (no shared
+   *  order: fall back to `createdAt`). `PUT /api/sessions/order` takes every live id
+   *  once and accepts any complete list: build it from a fresh session list. */
   readonly order?: number;
   /** true once the session has emitted a genuine activity signal — an OSC 7501
    *  report, OSC 9;4 progress or a classified OSC 9 notification.

@@ -396,8 +396,6 @@ describe("mode gating (DECSET 1000/1002/1003)", () => {
   });
 });
 
-// Deviations from the xterm spec, as it.skip: each body asserts the SPEC value,
-// so un-skipping reproduces the finding verbatim. Do NOT edit them to pass.
 // Aux mouse buttons (DOM back/forward). Spec: xterm encodes the "additional
 // buttons" (X11 8-11) with the +128 extended-button bit, DOM 3 (Back = X11 8)
 // → 128, DOM 4 (Forward = X11 9) → 129.
@@ -414,7 +412,9 @@ describe("aux buttons → xterm extended-button codes (spec)", () => {
   });
 });
 
-describe("DEVIATIONS from xterm spec (skipped — see report)", () => {
+// Deviations from the xterm spec, kept as it.skip: each body asserts the spec value,
+// never the current output, so it fails if un-skipped.
+describe("DEVIATIONS from xterm spec (skipped)", () => {
   it.skip("DEVIATION: DOM metaKey (Cmd/Win) - spec Meta bit +8, got +0", () => {
     // The spec's +8 "Meta" bit; the encoder derives it from altKey only and
     // ignores the DOM metaKey. This matches the xterm.js reference (it also

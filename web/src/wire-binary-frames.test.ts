@@ -1,18 +1,9 @@
-// Binary-frame decoder tests for the fields the existing wire suites leave
-// unpinned: little-endian colour words, an OSC-8 URI inside a run, the sparse
-// row array's declared height, the bell flag, the full modes bitmap, and the
-// two frames that carry no payload (pong and an unknown type).
-//
-// The frames are BUILT here from the layout documented in wire-binary.ts's
-// header and mirrored from the Go encoder (terminal/wire_binary.go): the
-// builder is the wire SPEC, so encode-then-decode is a real round trip rather
-// than the decoder checked against a copy of itself. Every multi-byte integer
-// is little-endian.
-//
-// Why these fields: wire-v2.test.ts and wire.test.ts write every colour as -1
-// (0xFFFFFFFF), which reads identically in either byte order, and never set a
-// run's url length, so a mis-decoded colour or a dropped hyperlink is invisible
-// to them.
+// Decoder tests for fields the other wire suites leave unpinned: little-endian
+// colour words, an OSC 8 URI inside a run, the sparse row array's declared height,
+// the bell flag, the full modes bitmap, and the payload-less pong and unknown
+// frames. The frames are built from the layout of terminal/wire_binary.go, so
+// encode-then-decode is a real round trip. wire-v2.test.ts and wire.test.ts write
+// every colour as -1, the same in either byte order, and set no url length.
 
 import { describe, it, expect, vi } from "vitest";
 import { decodeWireBinary } from "./wire-binary.js";

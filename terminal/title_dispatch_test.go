@@ -9,15 +9,12 @@ import (
 	"github.com/coder/websocket"
 )
 
-// TestWindowTitleReachesClient is a regression test: the flush builder
-// computes and encodes the window-title payload (set via OSC 0/1/2), but the
-// fan-out previously wrote only the modes/screen/scroll payloads and dropped
-// the title, so window-title updates never reached the browser. A child that
-// emits OSC 2 must now produce a title wire frame (wireMsgTitle) carrying the
-// title.
+// TestWindowTitleReachesClient pins that the fan-out writes the flush builder's
+// window-title payload: a child that emits OSC 2 produces a wireMsgTitle frame
+// carrying the title.
 func TestWindowTitleReachesClient(t *testing.T) {
-	// /bin/sh emits the OSC 2 "set window title" sequence, then idles so the
-	// connection stays open long enough for the 50ms flush ticker to fire.
+	// /bin/sh emits the OSC 2 "set window title" sequence, then stays alive long
+	// enough for the output-driven flush to carry the title to the client.
 	ws, cleanup := dialHandler(t, []string{"/bin/sh", "-c", `printf '\033]2;vterm-title-ok\007'; sleep 2`})
 	defer cleanup()
 

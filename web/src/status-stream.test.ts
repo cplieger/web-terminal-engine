@@ -137,9 +137,8 @@ describe("connectStatusStream", () => {
 
   it("re-establishes the stream on a permanent close and cancels reconnect on close()", () => {
     vi.useFakeTimers();
-    // The reconnect delay is now jittered (base + Math.random()*250, matching
-    // the WS reconnect). Pin Math.random to 0.5 so the first attempt's delay is
-    // exactly 500 + 0.5*250 = 625ms and the test stays deterministic.
+    // The reconnect delay is base + Math.random()*250; pinning Math.random to 0.5
+    // makes the first attempt's delay exactly 500 + 0.5*250 = 625ms.
     const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
     const onOpen = vi.fn();
     const fakes: FakeEventSource[] = [];

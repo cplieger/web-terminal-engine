@@ -1,14 +1,3 @@
-// Property-based test for wsURL.
-//
-// Invariants tested:
-// 1. The `wss://` scheme is selected exactly when the page protocol is
-//    "https:"; for any other protocol value, `ws://` is selected.
-// 2. The host is preserved verbatim in the result (no encoding,
-//    truncation, or rewriting).
-// 3. The default path suffix `/ws` is present when no path is given,
-//    and a supplied path is honored verbatim.
-// 4. The result is a parseable URL.
-
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 

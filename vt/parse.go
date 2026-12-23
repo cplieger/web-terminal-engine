@@ -296,7 +296,7 @@ func (s *Screen) execControl(b byte) {
 			s.scrollIfNeeded()
 			s.tabOnce()
 		default:
-			// Without the fix, a TAB in the deferred-wrap position is a no-op:
+			// With mode 41 off, a TAB in the deferred-wrap position is a no-op:
 			// the cursor stays at the right margin and the pending wrap is
 			// preserved, so the NEXT printable still wraps. This reproduces the
 			// curses/more(1) behavior xterm's mode 41 works around.

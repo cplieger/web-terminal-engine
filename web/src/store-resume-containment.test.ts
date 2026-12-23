@@ -109,7 +109,7 @@ describe("resume-ack budget pass: containment for a following reader", () => {
   });
 
   it("keeps the full cache for a reader parked INSIDE the reclassified band", () => {
-    // The other half, so the fix cannot be "always take the small target": a deep
+    // The other half, so "always take the small target" fails: a deep
     // reader's rows must survive the transition, and the TTL cleans up later.
     const s = withTail(3000);
     const viewportAbs = 1200; // parked in history, inside [0, 3000)

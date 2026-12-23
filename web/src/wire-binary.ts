@@ -138,10 +138,8 @@ export function decodeWireBinary(buf: ArrayBuffer): ServerMessage | null {
   try {
     return decodeWireBinaryInner(buf);
   } catch (err) {
-    // Graceful frame drop: a RangeError means the frame was truncated
-    // or malformed (e.g. network split mid-frame). Returning null lets
-    // the caller skip this frame rather than crashing the decode loop.
-    // The next flush will carry a complete snapshot anyway.
+    // A RangeError means the payload is truncated or malformed: drop the frame
+    // rather than end the caller's decode loop.
     if (err instanceof RangeError) {
       console.warn("vterm: dropped malformed/truncated wire frame", buf.byteLength);
       return null;

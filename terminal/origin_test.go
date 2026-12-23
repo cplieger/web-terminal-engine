@@ -289,10 +289,10 @@ func TestOriginPolicy_handlerSocket(t *testing.T) {
 	})
 }
 
-// TestOriginPolicy_managerUnknownSessionSocket exercises the SessionManager's
-// unknown-session upgrade — the site that used to hardcode nil options and so
-// silently ignored a configured allowlist. An allowed origin must reach the
-// definitive 4004 close; a foreign one must be refused before the upgrade.
+// TestOriginPolicy_managerUnknownSessionSocket pins that the SessionManager's
+// unknown-session upgrade applies the configured origin allowlist: an allowed
+// origin reaches the definitive 4004 close, a foreign one is refused before the
+// upgrade.
 func TestOriginPolicy_managerUnknownSessionSocket(t *testing.T) {
 	p, invalid := NewOriginPolicy("https://embed.example.com")
 	if len(invalid) != 0 {

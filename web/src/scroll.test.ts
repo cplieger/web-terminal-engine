@@ -474,7 +474,7 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
 
     scroll.noteContentShrink(before);
     scroll.reconcileScrollRange();
-    expect(f.el.scrollTop).toBe(0); // the whole bug: this used to stay at 84400
+    expect(f.el.scrollTop).toBe(0);
   });
 
   it("keeps a following reader following across the correction", () => {
@@ -577,7 +577,7 @@ describe("reconcileScrollRange (a container that does not reconcile a shrink)", 
     // The two questions are independent, which is why neither test returns early
     // on the other: a partial reconciliation moved the offset (so the event it
     // produced is a clamp, not a gesture) AND left it out of range (so a
-    // correction is still owed). Answering only the first is what shipped.
+    // correction is still owed).
     const f = makeDeferredClampScrollEl(85000, 600);
     scroll = registerForDispose(createScrollController({ scrollEl: f.el }));
     f.userScrollTo(84400);

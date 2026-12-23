@@ -204,11 +204,9 @@ describe("replayBoundary: across persistence", () => {
 
 describe("replayBoundary: the floor must never wedge", () => {
   // Three ordinary events deliver content far above the floor and leave nothing
-  // that can reach it from below. Before these cases existed the floor stayed put
-  // for the rest of the epoch, every attach asked for a maximal replay, and
-  // `snapshot()` carried the wedge across reloads: strictly worse than the defect
-  // the floor exists to fix. Measured at the time: a floor of 99 surviving
-  // `highest` reaching 297, and 5223.
+  // that can reach it from below. A floor that stays put wedges the epoch: every
+  // attach asks for a maximal replay, and `snapshot()` carries the wedge across
+  // reloads.
 
   it("heals across an ED3, which drops the floor's own neighbourhood", () => {
     const s = new LineStore();

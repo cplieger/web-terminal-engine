@@ -524,12 +524,9 @@ func TestSetOrderRouteRejectsAnOversizedBody(t *testing.T) {
 	}
 }
 
-// TestCreateEchoesTheStoredCreatedAt pins the 201 body against the value every
-// later enumeration reports. handleCreate used to stamp a second time.Now(), so
-// the timestamp a client recorded for its newest tab matched neither List nor
-// the status stream — which a client that orders tabs by age reads as a
-// different session age, and sorts to a different place, until the next
-// reconcile replaced the value.
+// TestCreateEchoesTheStoredCreatedAt pins the 201 body's createdAt to the value
+// List reports: a client that orders tabs by age would otherwise sort its newest
+// tab to a different place until the next reconcile.
 func TestCreateEchoesTheStoredCreatedAt(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })

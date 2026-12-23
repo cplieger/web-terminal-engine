@@ -44,9 +44,8 @@ function screenMsg(base: number, rows: WireRun[][], changed: number[]): ScreenMe
     cursorBlink: false,
   };
 }
-// `altActive`, NOT `alt`. An earlier version of this file used `alt: true`, which
-// the store simply ignores, so every "alt" assertion here ran against a
-// main-screen store and proved nothing at all.
+// `altActive`, NOT `alt`: the store ignores an `alt` field, so an "alt" assertion
+// on such a message would run against a main-screen store and prove nothing.
 function altMsg(rows: WireRun[][]): ScreenMessage {
   return {
     ...screenMsg(

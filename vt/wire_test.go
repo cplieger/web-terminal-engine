@@ -144,7 +144,7 @@ func TestRenderRowWireWidePlaceholder(t *testing.T) {
 	s := New(3, 10)
 	s.Write([]byte("A漢B"))
 	got := wireRowText(s.RenderRowWire(0))
-	// Exact, not Contains: the row's six trailing padding cells no longer reach
+	// Exact, not Contains: the row's six trailing padding cells never reach
 	// the wire (trimTrailingBlanks), so this pins both the placeholder and the
 	// trim in one comparison.
 	if got != "A漢\uFFFFB" {
@@ -152,7 +152,7 @@ func TestRenderRowWireWidePlaceholder(t *testing.T) {
 	}
 	// Column alignment is the property the placeholder exists for: rune index
 	// == cell column, which is what the client's caret positioner (glyphAt)
-	// counts. Trailing padding no longer reaches the wire, so pin it on a row
+	// counts. Trailing padding is trimmed from the wire, so pin it on a row
 	// whose LAST column is written — which also pins that MID-line blanks are
 	// never trimmed.
 	s2 := New(1, 10)

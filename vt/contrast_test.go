@@ -47,11 +47,10 @@ func TestContrastRatioIsSymmetric(t *testing.T) {
 	}
 }
 
-// TestEnsureContrastReachesTheFloor is the core guarantee: whatever the input,
-// the returned color meets the requested ratio. The cases walk the palette slots
-// that fail on black, the VGA blue this engine used to resolve SGR 34 to (the
-// reported bug: 1.58:1, unreadable), and a light background so the darkening
-// direction is covered too.
+// TestEnsureContrastReachesTheFloor pins the floor on attainable cases: the returned
+// color meets the requested ratio for the palette slots that fail on black, VGA
+// blue (1.58:1 on black), and a light background, so lightening and darkening are
+// both covered.
 func TestEnsureContrastReachesTheFloor(t *testing.T) {
 	cases := []struct {
 		name   string

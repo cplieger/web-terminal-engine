@@ -82,8 +82,7 @@ describe("render (store-backed, brick 3)", () => {
     const rows = [row("line A"), row("line B"), blank(), blank(), blank()];
     render.handleScreen(screenMsg(0, rows, [0, 1, 2, 3, 4]));
     await tick();
-    // The old renderer trimmed to 2 visible rows (the oscillation source);
-    // the new one keeps all 5 so scrollHeight is stable across redraws.
+    // Trailing blank rows stay built, so scrollHeight is stable across redraws.
     expect(outputEl.children.length).toBe(5);
     expect(absList(outputEl)).toEqual([0, 1, 2, 3, 4]);
   });

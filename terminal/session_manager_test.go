@@ -86,8 +86,8 @@ func TestSessionManagerCreateListClose(t *testing.T) {
 	}
 }
 
-// TestSessionManagerReaperOwnershipKeyed is the N4 regression guard: the reaper
-// keys on client presence, not on a per-session socket, so a socketless session
+// TestSessionManagerReaperOwnershipKeyed pins that the reaper keys on client
+// presence, not on a per-session socket, so a socketless session
 // is NOT reaped while any client is connected, and all sessions are reaped only
 // after no client for the idle window. Drives maybeReap directly (in-package)
 // with a forced idleSince so it is deterministic and does not depend on the
@@ -477,9 +477,9 @@ func TestSessionTitlesDropUnsafeRunes(t *testing.T) {
 // contract: a real WebSocket dial to an id the manager does not know is
 // ACCEPTED and then closed with the definitive 4004 application code, which
 // the browser client reads and routes to its ended state. A pre-upgrade 404
-// is unreadable from browser JS (an opaque code-1006 failed connect), so the
-// old behavior condemned a client with a stale id (reaped session, restarted
-// server) to an endless reconnect loop.
+// is unreadable from browser JS (an opaque code-1006 failed connect), so a
+// client with a stale id (reaped session, restarted server) would reconnect
+// forever.
 func TestWebSocketUnknownSessionClosesDefinitively(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })

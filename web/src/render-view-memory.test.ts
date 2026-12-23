@@ -503,8 +503,8 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
 
     // A font load / zoom / CSS change lands mid-restore. It must SHRINK the rows:
     // taller rows make the container taller, so nothing clamps and the hazard
-    // never arises — which is how the first version of this test passed against
-    // the bug. Shorter rows lower the maximum and the clamp is destructive.
+    // never arises, and the test could not fail. Shorter rows lower the maximum
+    // and the clamp is destructive.
     geom.setRowHeight(8);
     render.updateFontMetrics();
 
@@ -694,9 +694,8 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
 
     // Park the viewport exactly on the marker. The 40 rows after it are what let
     // a CLAMPING container put it at the top at all; with only a few, the marker
-    // is always inside the last viewport-full and the search never lands on it —
-    // which is how the first draft of this test passed against the very bug it
-    // was written to catch.
+    // is always inside the last viewport-full, the park below cannot reach
+    // markerTop, and its scrollTop assertion fails.
     const markerTop = (marker as HTMLElement).offsetTop;
     userScrollTo(markerTop);
     expect(termWrap.scrollTop).toBe(markerTop); // the park actually took
@@ -716,7 +715,7 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     // back at HIGHER absolute indices while the old copies are dropped. The
     // anchored index is then not merely missing — the nearest surviving row is
     // content from a different region, and holding it at the reader's screen
-    // position is the "random jump on resize" they reported. A cap trim is the
+    // position is a random jump on resize. A cap trim is the
     // opposite case and must still re-resolve (pinned by render-read-anchor).
     const s = new LineStore();
     const texts: string[] = [];
@@ -759,11 +758,11 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     // 204 surviving rows against a 10-row viewport, so there is real scroll range
     // and a wrong correction is visible. (With only a screenful left, every
     // candidate position clamps to 0 and no assertion can tell a stand-down from
-    // a re-anchor — the trap the first draft of this test fell into.)
+    // a re-anchor.)
     expect(termWrap.scrollHeight - VIEWPORT_H).toBeGreaterThan(0);
     // The reader's line is gone, so there is nothing to HOLD: the discard
     // collapsed the content under them and the browser's clamp already destroyed
-    // the offset — that part is unrecoverable and is not what this fix claims.
+    // the offset — that part is unrecoverable and is not what this test claims.
     // What it claims is that no FURTHER correction is invented: the viewport is
     // left exactly where the clamp put it, instead of being dragged so that
     // unrelated reprinted text sits at the old reading position.
@@ -772,7 +771,7 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     expect(before).toBeGreaterThan(0); // the reader really was mid-history
     // No correction invented. Without the stand-down, firstRowAtOrAfter resolves
     // to the reprint's first line — unrelated content at a new index — and pins it
-    // to the reader's old screen position, which is the jump they reported.
+    // to the reader's old screen position: a visible jump.
     expect(corrections.filter((d) => d !== 0)).toEqual([]);
     expect(scroll.isUserScrolledUp()).toBe(true); // and still holding
   });

@@ -1981,9 +1981,9 @@ func TestTypedFraming_textPolicyCloses(t *testing.T) {
 
 // TestTypedFraming_preLatchKeepsV3Semantics verifies that an ARMED (but not
 // latched) connection still runs the exact v3 binary path: sentinel controls
-// dispatch, and the parse-fallback delivers a 0x00-leading non-JSON frame to
-// the PTY whole (the P2 closure) — so a v4-capable client that never upgrades
-// (v3 server pairing) loses nothing.
+// dispatch, and a 0x00-leading non-JSON frame is input whose text the PTY echoes,
+// so a v4-capable client that never upgrades (v3 server pairing) loses nothing.
+// TestParseFallback_countsBytes pins that the full frame, NUL included, counts.
 func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	ws, cleanup := dialHandler(t, []string{"/bin/cat"})
 	defer cleanup()
@@ -1994,7 +1994,7 @@ func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	// Sentinel control still consumed as control (resize does not reach the PTY).
 	sendControl(t, ws, map[string]any{"type": "resize", "cols": 90, "rows": 30})
 
-	// P2 parse-fallback: 0x00-leading non-JSON binary is INPUT, delivered whole.
+	// Parse-fallback: 0x00-leading non-JSON binary is INPUT.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := ws.Write(ctx, websocket.MessageBinary, []byte{0x00, 'Z', 'Q', '7'}); err != nil {
@@ -2003,7 +2003,7 @@ func TestTypedFraming_preLatchKeepsV3Semantics(t *testing.T) {
 	readUntil(t, ws, []byte("ZQ7"), 2*time.Second)
 }
 
-// TestParseFallback_countsBytes pins the P2 accounting contract: a fallback
+// TestParseFallback_countsBytes pins the parse-fallback accounting: a fallback
 // frame increments the session ledger by the FULL frame length (leading NUL
 // included), so client and server byte counts stay aligned and acks land on
 // frame boundaries.

@@ -379,14 +379,12 @@ export interface ConnectionCallbacks {
    */
   onPendingInput?(bytes: number, cancelable: boolean): void;
   /**
-   * Fired instead of onClose for a definitive close, PROCESS_EXITED_CLOSE_CODE
-   * or SESSION_UNKNOWN_CLOSE_CODE, with the server's close reason ("" when
-   * none). A 4001 has one only for a session that ended before its process
-   * started, and it is then a KnownEndReason code for the consumer to word;
-   * a 4004 has none.
-   * When wired, no backoff reconnect follows and `reconnectNow()` is refused
-   * until `connect()`, `setSession()` or `forgetSession()`; when absent, every
-   * close keeps the transient treatment (onClose plus backoff reconnect).
+   * Fired instead of onClose for a 4001 (PROCESS_EXITED_CLOSE_CODE) or 4004
+   * (SESSION_UNKNOWN_CLOSE_CODE) close. A 4001 forwards the server's close reason:
+   * read a non-empty one as a KnownEndReason code, with a fallback for a code this
+   * client does not know; a 4004's is always "". Wired, no backoff reconnect follows and
+   * reconnectNow() is a no-op until connect(), setSession(), disconnect() or
+   * forgetSession() of the active session; unwired, those two closes are transient.
    */
   onProcessExit?(close: { readonly code: number; readonly reason: string }): void;
   /**

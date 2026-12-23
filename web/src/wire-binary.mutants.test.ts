@@ -1,18 +1,8 @@
-// The decoder's two DROP paths, told apart by what they report.
-//
-// Both answer null, so a caller cannot distinguish them and no existing test
-// does: the frames are dropped either way. The diagnostic is the whole
-// difference, and it is the only thing an operator has when a session starts
-// losing frames — "undersized" says a frame arrived that is too short to be a
-// frame at all (a proxy or a mock speaking the wrong protocol), while
-// "malformed/truncated" says the header parsed and the body ran out (a real
-// frame cut by a network split, which the next full flush repairs). Reading the
-// second where the first belongs sends the reader looking for a network fault
-// that is not there.
-//
-// The frames are BUILT here from the layout in wire-binary.ts's header, the same
-// way wire-binary-frames.test.ts does it, so the header this file calls a header
-// is the wire's and not the decoder's.
+// Two of the decoder's drop paths, told apart by their diagnostic: both return
+// null, and the diagnostic is all an operator has when a session loses frames.
+// "undersized" is a message shorter than the header; "malformed/truncated" is one
+// whose payload the decoder cannot read. The frames are built from the layout in
+// wire-binary.ts's header, as wire-binary-frames.test.ts does.
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 
@@ -104,8 +94,7 @@ describe("wire-binary: which drop the decoder reports", () => {
 
   it("reports a header that outlives its body as MALFORMED/TRUNCATED", () => {
     // A complete 27-byte screen header claiming one changed row, and no row
-    // data: the frame is long enough to parse as a frame and still runs out
-    // mid-body, which is what a network split mid-frame looks like.
+    // data: the message is long enough to parse as a frame and runs out mid-body.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const truncated = screenHeader(1).buffer();
     expect(truncated.byteLength).toBe(27);

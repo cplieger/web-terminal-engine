@@ -1,20 +1,9 @@
-// Types for the Vite import suffixes the two cross-language conformance suites
-// use to reach the Go-generated goldens in ../../render-golden/. Those files sit
-// at the REPO root, outside this npm package, and used to be read with node:fs —
-// which forced a DOM test into a Node environment. As Vite imports they are
-// served to the browser instead, so the tests run where the renderer does.
-//
-// Declared here rather than by adding "vite/client" to tsconfig.test.json's
-// `types`: vite is a transitive dependency of vitest, not a direct one, so
-// naming it there would make this package depend on a package it does not
-// declare. Only the two suffixes actually used are declared, so a mistyped
-// `?inline` import must fail to compile rather than silently resolve — and
-// ?inline in particular does NOT work on a .bin, which is not in Vite's default
-// assetsInclude.
-//
-// This lives under test-helpers/ because package.json's `files` excludes that
-// directory: an ambient `*?raw` module declaration must not be published into a
-// consumer's type space.
+// Types for the two Vite import suffixes the conformance suites use to reach the
+// Go-generated goldens in ../../render-golden/, outside this npm package, so the
+// tests run in the browser. Declared here, not through "vite/client" in
+// tsconfig.test.json: vite is only a transitive dependency. Only the suffixes in
+// use are declared, so a mistyped `?inline` fails to compile. test-helpers/ is
+// outside package.json `files`, so these ambient modules never reach a consumer.
 
 /** `?raw` yields the file's contents as a UTF-8 string. */
 declare module "*?raw" {

@@ -152,8 +152,8 @@ func TestWideCharWireRuns(t *testing.T) {
 	}
 }
 
-// TestPutWideEmoji verifies a single-codepoint emoji occupies two cells (glyph
-// + spacer) like a CJK wide char — the fix for emoji clipping into the next cell.
+// TestPutWideEmoji verifies a single-codepoint emoji takes two cells (glyph +
+// spacer), like a CJK wide char.
 func TestPutWideEmoji(t *testing.T) {
 	s := New(3, 10)
 	s.Write([]byte("🟢")) // U+1F7E2, emoji presentation → 2 cells

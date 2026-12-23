@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { interiorGaps, retainedIntervals, type Interval } from "./intervals.js";
 
 /** A readable `[lo,hi)` list, so a failure diff names the shape not the objects. */
@@ -94,8 +94,8 @@ describe("intervals: retainedIntervals (the gap source)", () => {
 });
 
 describe("intervals: properties", () => {
-  it("retainedIntervals round-trips any key set", () => {
-    fc.assert(
+  it("retainedIntervals round-trips any key set", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.nat(300), { maxLength: 60 }), (keys) => {
         const runs = retainedIntervals(keys);
         assertNormalized(runs, "retainedIntervals");
@@ -131,8 +131,8 @@ describe("intervals: properties", () => {
     return true;
   }
 
-  it("interiorGaps are exactly the holes between the lowest and highest key", () => {
-    fc.assert(
+  it("interiorGaps are exactly the holes between the lowest and highest key", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.nat(300), { maxLength: 60 }), (keys) => {
         expect(gapsAreExactHoles(keys), `keys ${JSON.stringify(keys)}`).toBe(true);
       }),

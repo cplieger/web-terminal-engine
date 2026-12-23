@@ -6,7 +6,7 @@
 // listeners, frame requests), with the expected side derived from the input
 // history alone: which touch stopped a fling comes from a flick the history
 // knows launched one, never from the frames the controller asked for.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createModeState, POWER_ON_MODES } from "./modes.js";
@@ -1040,8 +1040,8 @@ function replay(
 let replayClock = 1000;
 
 describe("the mouse controller over generated touch input", SLOW, () => {
-  it("sends wheel reports only under tracking, none while a finger from before a reset is down, and none to a terminal no touch reached", () => {
-    fc.assert(
+  it("sends wheel reports only under tracking, none while a finger from before a reset is down, and none to a terminal no touch reached", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, caps, bystander, commands }) => {
         const r = replay(history, caps, bystander, commands);
         expect(r.otherSent).toEqual([]);
@@ -1054,9 +1054,9 @@ describe("the mouse controller over generated touch input", SLOW, () => {
     );
   });
 
-  it("cancels the end of a touch that stopped a fling or outlived its session, and of no ordinary touch", () => {
+  it("cancels the end of a touch that stopped a fling or outlived its session, and of no ordinary touch", async () => {
     let seen = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(sequences, ({ history, caps, bystander, commands }) => {
         const r = replay(history, caps, bystander, commands);
         expect(r.wrongCancels).toBe(0);
@@ -1076,9 +1076,9 @@ describe("the mouse controller over generated touch input", SLOW, () => {
     expect(seen).toBeGreaterThan(0);
   });
 
-  it("turns a stopping or outlived touch's compatibility events into nothing, a plain tap's into its press and release, and leaves an untracked tap's alone", () => {
+  it("turns a stopping or outlived touch's compatibility events into nothing, a plain tap's into its press and release, and leaves an untracked tap's alone", async () => {
     const seen = new Map<string, number>();
-    fc.assert(
+    await fc.assert(
       fc.property(sequences, ({ history, caps, bystander, commands }) => {
         for (const ev of replay(history, caps, bystander, commands).compat) {
           seen.set(ev.expect, (seen.get(ev.expect) ?? 0) + 1);
@@ -1116,8 +1116,8 @@ describe("the mouse controller over generated touch input", SLOW, () => {
     expect(reached).toEqual([true, true, true, true, true, true, true]);
   });
 
-  it("holds no row listener and no frame once every lift is known and the motion ran out", () => {
-    fc.assert(
+  it("holds no row listener and no frame once every lift is known and the motion ran out", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, caps, bystander, commands }) => {
         const r = replay(history, caps, bystander, commands);
         expect([r.leftListeners, r.leftFrames]).toEqual([0, 0]);
@@ -1157,8 +1157,8 @@ const crossTaps = fc.record({
 });
 
 describe("tap events across two terminals of one page", SLOW, () => {
-  it("reach their own tap's terminal, or none when they cannot be told apart or land elsewhere", () => {
-    fc.assert(
+  it("reach their own tap's terminal, or none when they cannot be told apart or land elsewhere", async () => {
+    await fc.assert(
       fc.property(crossTaps, ({ caps, taps, order, lands }) => {
         const page = document.createElement("div");
         document.body.append(page);

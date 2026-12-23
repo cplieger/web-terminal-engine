@@ -8,7 +8,7 @@
 // from invisible-island.net xterm docs for compliance with licensing restrictions.
 
 import { describe, it, expect, beforeEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   bracketTextForPaste,
   ctrlByteFor,
@@ -65,11 +65,11 @@ describe("mapKeyboardEvent: cursor-key encoding invariants (property)", () => {
     modes.applySnapshot(POWER_ON_MODES);
   });
 
-  it("modified cursor key → CSI 1;{1+bitmask}{letter}", () => {
+  it("modified cursor key → CSI 1;{1+bitmask}{letter}", async () => {
     // Structure: ESC [ 1 ; <param> <letter>. Parsed by slicing (rather than a
     // control-char regex) so the modifier param can be checked against 1+bitmask.
     const prefix = "\x1b[1;";
-    fc.assert(
+    await fc.assert(
       fc.property(arrowArb, modifiedArb, (key, m) => {
         const bytes = sent(mapKeyboardEvent(ev({ key, ...m })));
         expect(bytes.startsWith(prefix)).toBe(true);
@@ -82,8 +82,8 @@ describe("mapKeyboardEvent: cursor-key encoding invariants (property)", () => {
     );
   });
 
-  it("every cursor key in normal mode is CSI-form (never SS3)", () => {
-    fc.assert(
+  it("every cursor key in normal mode is CSI-form (never SS3)", async () => {
+    await fc.assert(
       fc.property(arrowArb, modsArb, (key, m) => {
         const bytes = sent(mapKeyboardEvent(ev({ key, ...m })));
         expect(bytes.startsWith("\x1b[")).toBe(true);
@@ -93,9 +93,9 @@ describe("mapKeyboardEvent: cursor-key encoding invariants (property)", () => {
     );
   });
 
-  it("a modifier forces CSI even under application cursor mode (DECCKM)", () => {
+  it("a modifier forces CSI even under application cursor mode (DECCKM)", async () => {
     modes.applySnapshot({ ...POWER_ON_MODES, applicationCursor: true }); // DECCKM on
-    fc.assert(
+    await fc.assert(
       fc.property(arrowArb, modifiedArb, (key, m) => {
         const bytes = sent(mapKeyboardEvent(ev({ key, ...m })));
         expect(bytes.startsWith("\x1b[1;")).toBe(true);
@@ -106,8 +106,8 @@ describe("mapKeyboardEvent: cursor-key encoding invariants (property)", () => {
 });
 
 describe("ctrlByteFor: C0 folding invariant (property)", () => {
-  it("A-Z / a-z fold to 0x01..0x1a", () => {
-    fc.assert(
+  it("A-Z / a-z fold to 0x01..0x1a", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 25 }), (i) => {
         const expected = String.fromCharCode(1 + i);
         expect(ctrlByteFor(String.fromCharCode(97 + i))).toBe(expected); // lower
@@ -139,8 +139,8 @@ describe("bracketTextForPaste: paste-injection safety (property)", () => {
     modes.applySnapshot({ ...POWER_ON_MODES, bracketedPaste: true });
   });
 
-  it("wraps in sentinels and the body never contains a raw ESC or a literal paste-end", () => {
-    fc.assert(
+  it("wraps in sentinels and the body never contains a raw ESC or a literal paste-end", async () => {
+    await fc.assert(
       fc.property(pasteText, (text) => {
         const out = bracketTextForPaste(text, modes);
         expect(out.startsWith(OPEN)).toBe(true);
@@ -152,9 +152,9 @@ describe("bracketTextForPaste: paste-injection safety (property)", () => {
     );
   });
 
-  it("returns text unchanged when bracketed-paste mode is off", () => {
+  it("returns text unchanged when bracketed-paste mode is off", async () => {
     modes.applySnapshot({ ...POWER_ON_MODES, bracketedPaste: false });
-    fc.assert(
+    await fc.assert(
       fc.property(pasteText, (text) => {
         expect(bracketTextForPaste(text, modes)).toBe(text);
       }),

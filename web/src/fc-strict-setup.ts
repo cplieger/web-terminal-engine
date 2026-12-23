@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 // The shared budget is the run count: a global wall-clock interrupt can fail a
 // property with no counterexample on a busy runner. Vitest fails a property

@@ -4,7 +4,7 @@
 // side of each rule comes from the input history and the effects already
 // emitted, never from the machine's state: which touch stopped a fling comes
 // from a flick the history knows took, never from the frames the machine asked for.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -571,8 +571,8 @@ const wheels = (fx: readonly GestureEffect[]) =>
   fx.filter((e) => e.type === "wheel" || e.type === "history");
 
 describe("touch gesture machine properties", () => {
-  it("sends no wheel report while tracking is off", () => {
-    fc.assert(
+  it("sends no wheel report while tracking is off", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           if (a.effects.some((e) => e.type === "wheel")) {
@@ -583,8 +583,8 @@ describe("touch gesture machine properties", () => {
     );
   });
 
-  it("moves nothing while a finger down at a session or mode change is still down", () => {
-    fc.assert(
+  it("moves nothing while a finger down at a session or mode change is still down", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           if (a.tainted) {
@@ -620,10 +620,10 @@ describe("touch gesture machine properties", () => {
     ],
   ];
 
-  it("lets no compatibility event out of a touch that stopped a fling or outlived a reset, and keeps every other touch's", () => {
+  it("lets no compatibility event out of a touch that stopped a fling or outlived a reset, and keeps every other touch's", async () => {
     const owners = new Map<Cause, number>();
     let free = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           const l = a.compatOf;
@@ -650,8 +650,8 @@ describe("touch gesture machine properties", () => {
     expect(seen.map((n) => n > 0)).toEqual([true, true, true, true]);
   });
 
-  it("cancels the end of a touch that stopped a fling or outlived its session", () => {
-    fc.assert(
+  it("cancels the end of a touch that stopped a fling or outlived its session", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           if (a.event.type === "end" && a.event.cancelable && a.lifting?.suppressed === true) {
@@ -662,8 +662,8 @@ describe("touch gesture machine properties", () => {
     );
   });
 
-  it("starts no fling and moves nothing once the gesture is released to the browser", () => {
-    fc.assert(
+  it("starts no fling and moves nothing once the gesture is released to the browser", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         for (const a of deliver(history, commands)) {
           const e = a.event;
@@ -688,8 +688,8 @@ describe("touch gesture machine properties", () => {
     );
   });
 
-  it("holds no listener and wants no frame once idle", () => {
-    fc.assert(
+  it("holds no listener and wants no frame once idle", async () => {
+    await fc.assert(
       fc.property(sequences, ({ history, commands }) => {
         const listened = new Set<number>();
         let frames = false;
@@ -712,8 +712,8 @@ describe("touch gesture machine properties", () => {
     );
   });
 
-  it("takes a flick under tracking after any history of touches, modes and lifts", () => {
-    fc.assert(
+  it("takes a flick under tracking after any history of touches, modes and lifts", async () => {
+    await fc.assert(
       fc.property(sequences, id, fc.constantFrom(-60, 60), ({ history, commands }, flickId, dy) => {
         const applied = [
           ...deliver(history, [
@@ -762,8 +762,8 @@ const taps = fc.record({
 });
 
 describe("compatibility events arbitrated across the terminals of one document", () => {
-  it("are the terminal's for a tap that is, and reach the host for a tap no such tap is near", () => {
-    fc.assert(
+  it("are the terminal's for a tap that is, and reach the host for a tap no such tap is near", async () => {
+    await fc.assert(
       fc.property(taps, ({ shared, taps: list, order }) => {
         const tapsOf: readonly Tap[] = list.map((t) => (shared ? { ...t, k: 0 } : t));
         let states = [0, 1].map(

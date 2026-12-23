@@ -8,7 +8,7 @@
 // 5. Non-ASCII inputs survive: control characters, emoji, surrogate pairs.
 
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { controlFrame, CONTROL_FRAME_PREFIX } from "./wire.js";
 
@@ -21,8 +21,8 @@ describe("controlFrame property", () => {
     expect(CONTROL_FRAME_PREFIX).toBe(0x00);
   });
 
-  it("first byte is always the control prefix 0x00", () => {
-    fc.assert(
+  it("first byte is always the control prefix 0x00", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (msg) => {
         const frame = controlFrame(msg);
         // Assert the concrete spec value (0x00), not the imported constant:
@@ -33,8 +33,8 @@ describe("controlFrame property", () => {
     );
   });
 
-  it("body bytes equal JSON.stringify(msg) in UTF-8", () => {
-    fc.assert(
+  it("body bytes equal JSON.stringify(msg) in UTF-8", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (msg) => {
         const frame = controlFrame(msg);
         const body = new TextDecoder().decode(frame.slice(1));
@@ -43,8 +43,8 @@ describe("controlFrame property", () => {
     );
   });
 
-  it("round-trip: parsing the body recovers the original value via JSON equality", () => {
-    fc.assert(
+  it("round-trip: parsing the body recovers the original value via JSON equality", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (msg) => {
         const frame = controlFrame(msg);
         const body = new TextDecoder().decode(frame.slice(1));
@@ -60,8 +60,8 @@ describe("controlFrame property", () => {
     );
   });
 
-  it("frame length matches 1 + UTF-8 byte length of the JSON encoding", () => {
-    fc.assert(
+  it("frame length matches 1 + UTF-8 byte length of the JSON encoding", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (msg) => {
         const frame = controlFrame(msg);
         const expected = 1 + new TextEncoder().encode(JSON.stringify(msg)).length;
@@ -70,8 +70,8 @@ describe("controlFrame property", () => {
     );
   });
 
-  it("survives the resize ControlMessage shape (regression on the actual call site)", () => {
-    fc.assert(
+  it("survives the resize ControlMessage shape (regression on the actual call site)", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 1000 }),
         fc.integer({ min: 1, max: 1000 }),

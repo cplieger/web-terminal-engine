@@ -455,8 +455,7 @@ function classify(p: Provenance, e: MouseEvent, kind: Kind): boolean {
   }
   const at = p.pointer;
   const physical =
-    at !== null &&
-    at.kind === kind &&
+    at?.kind === kind &&
     (kind === "move" || at.button === e.button) &&
     Math.abs(at.x - e.clientX) <= 1 &&
     Math.abs(at.y - e.clientY) <= 1;

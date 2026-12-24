@@ -292,6 +292,21 @@ const lateOnUnheardLift: Sequence = {
   ],
 };
 
+// A tap whose release comes while the modes are unknown, as across a dropped
+// connection: its click, once they are known again, reports no release.
+const releasedWhileUnknown: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "tap", id: 1, cancelable: false, far: false },
+    { c: "compat", pick: 0, heard: true },
+    { c: "known", known: false },
+    { c: "compat", pick: 0, heard: true },
+    { c: "known", known: true },
+  ],
+};
+
 const sequences = fc.record({
   history: fc.boolean(),
   // Whether the browser reports `sourceCapabilities` (Chromium) or not (Safari, Firefox).
@@ -755,7 +770,7 @@ function replay(
     const at = sent.length;
     // One button: any mouseup may end a press another lift's events interleaved with.
     const pressed = kind === "mouseup" && owed.some((o) => o.pressed === true);
-    const releases = l.pressed === true && !l.overlapped && tracking();
+    const releases = kind === "mouseup" && l.pressed === true && !l.overlapped && tracking();
     const ev = mouseEvent(kind, l.x, l.y, true, kind !== "mouseup" || heard);
     const buttons = sent.slice(at).reduce((n, s) => n + (s.bytes.match(BUTTON)?.length ?? 0), 0);
     if (kind === "mousedown") {
@@ -1106,6 +1121,7 @@ describe("the mouse controller over generated touch input", SLOW, () => {
           [lateOnHeldFinger],
           [lateOnUnheardMove],
           [lateOnUnheardLift],
+          [releasedWhileUnknown],
         ],
       },
     );

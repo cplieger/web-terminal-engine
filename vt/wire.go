@@ -3,6 +3,7 @@ package vt
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // WireRun is a contiguous run of cells with the same style.
@@ -11,6 +12,8 @@ import (
 // 16=strikethrough, 32=dim, 64=hidden, 128=blink, 256=overline,
 // 512=double-underline, 1024=autolink (heuristic URL, see AttrAutolink).
 type WireRun struct {
+	// T is one character per cell, each followed by its combining marks; a wide
+	// character's second cell is U+FFFF.
 	T string `json:"t"`
 	// U is the hyperlink URI (empty means no link): an app-provided OSC 8
 	// link, or — when A carries AttrAutolink — the full URL of a
@@ -20,6 +23,67 @@ type WireRun struct {
 	B  int32  `json:"b,omitempty"`
 	Uc int32  `json:"uc,omitempty"`
 	A  uint16 `json:"a,omitempty"`
+}
+
+// CombiningMarks is the combining marks of one cell of a run.
+type CombiningMarks struct {
+	Marks string
+	Cell  int
+}
+
+// SplitCombining separates r's text into one rune per cell and the combining
+// marks of the cells that carry any.
+func (r *WireRun) SplitCombining() (text string, marks []CombiningMarks) {
+	if !hasCombining(r.T) {
+		return r.T, nil
+	}
+	var b strings.Builder
+	for i, cell := range cellTexts(r.T) {
+		_, n := utf8.DecodeRuneInString(cell)
+		b.WriteString(cell[:n])
+		if n < len(cell) {
+			marks = append(marks, CombiningMarks{Marks: cell[n:], Cell: i})
+		}
+	}
+	return b.String(), marks
+}
+
+// hasCombining is on the path of every run sent, so it calls isCombining only
+// for a character that can be a mark.
+func hasCombining(t string) bool {
+	for _, r := range t {
+		if r >= 0x300 && isCombining(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// cellTexts splits a run's text into its cells.
+func cellTexts(t string) []string {
+	cells := make([]string, 0, len(t))
+	for t != "" {
+		n := cellTextLen(t)
+		cells, t = append(cells, t[:n]), t[n:]
+	}
+	return cells
+}
+
+// cellTextLen is the byte length of the first cell of a run's text t: a
+// character and its combining marks.
+func cellTextLen(t string) int {
+	if len(t) == 1 || t[0]|t[1] < utf8.RuneSelf {
+		return 1
+	}
+	_, n := utf8.DecodeRuneInString(t)
+	for n < len(t) {
+		r, size := utf8.DecodeRuneInString(t[n:])
+		if !isCombining(r) {
+			break
+		}
+		n += size
+	}
+	return n
 }
 
 // Default flag for FG/BG meaning "use theme default".
@@ -74,7 +138,7 @@ func (s *Screen) softWrapsBelow(y int) bool {
 // A styled blank is painted background, a linked blank is part of an anchor,
 // and Ch == 0 is a wide glyph's second half, so none of them may be trimmed.
 func trimmableBlank(c Cell) bool {
-	return c.Ch == ' ' && c.Style == (Style{}) && c.Hyperlink == ""
+	return c.Ch == ' ' && c.combining[0] == 0 && c.Style == (Style{}) && c.Hyperlink == ""
 }
 
 // trimTrailingBlanks returns row without its trailing run of trimmable blanks.
@@ -117,6 +181,7 @@ func (s *Screen) cellsToRuns(row []Cell, continuesBelow bool) []WireRun {
 			ch = '\uFFFF'
 		}
 		buf.WriteRune(ch)
+		cell.writeCombining(&buf)
 	}
 	if buf.Len() > 0 {
 		runs = append(runs, s.makeRunWithURL(buf.String(), prev, prevURL))
@@ -179,13 +244,15 @@ func (s *Screen) makeRunWithURL(text string, st Style, url string) WireRun {
 // rowMatchText renders a row's cells as match text for the URL scanner: one
 // rune per cell (column index == rune index), with wide-char continuation
 // cells as U+FFFF exactly like cellsToRuns — a URL cannot contain a wide
-// glyph, so the placeholder correctly breaks any match that would cross one.
+// glyph, so the placeholder correctly breaks any match that would cross one. A
+// cell with combining marks reads as one too: like a precomposed accented
+// letter, it is not a URL character.
 func rowMatchText(row []Cell) string {
 	var b strings.Builder
 	b.Grow(len(row))
 	for _, cell := range row {
 		ch := cell.Ch
-		if ch == 0 {
+		if ch == 0 || cell.combining[0] != 0 {
 			ch = '\uFFFF'
 		}
 		b.WriteRune(ch)
@@ -218,7 +285,7 @@ type chainRow struct {
 // half — a URL cannot contain one, so treating it as blank only ever declines
 // a join).
 func blankCell(c Cell) bool {
-	return c.Ch == 0 || c.Ch == ' '
+	return c.Ch == 0 || c.Ch == ' ' && c.combining[0] == 0
 }
 
 // leadingBlankCells counts a row's leading blank columns.
@@ -391,31 +458,31 @@ func applyLinkSpans(runs []WireRun, spans []linkSpan) []WireRun {
 	out := make([]WireRun, 0, len(runs)+2*len(spans))
 	col := 0
 	for _, run := range runs {
-		runes := []rune(run.T)
+		cells := cellTexts(run.T)
 		if run.U != "" { // app link is authoritative
 			out = append(out, run)
-			col += len(runes)
+			col += len(cells)
 			continue
 		}
-		segStart := 0 // rune index within this run of the pending segment
-		for segStart < len(runes) {
+		segStart := 0 // cell index within this run of the pending segment
+		for segStart < len(cells) {
 			absCol := col + segStart
 			sp := spanCovering(spans, absCol)
 			if sp == nil {
 				// Plain segment: extend to the next span start (or run end).
-				segEnd := len(runes)
+				segEnd := len(cells)
 				if next := nextSpanStart(spans, absCol); next-col < segEnd {
 					segEnd = next - col
 				}
-				out = append(out, runSlice(run, runes, segStart, segEnd, "", 0))
+				out = append(out, runSlice(run, cells, segStart, segEnd, "", 0))
 				segStart = segEnd
 				continue
 			}
-			segEnd := min(sp.endCol-col, len(runes))
-			out = append(out, runSlice(run, runes, segStart, segEnd, sp.url, AttrAutolink))
+			segEnd := min(sp.endCol-col, len(cells))
+			out = append(out, runSlice(run, cells, segStart, segEnd, sp.url, AttrAutolink))
 			segStart = segEnd
 		}
-		col += len(runes)
+		col += len(cells)
 	}
 	return out
 }
@@ -442,11 +509,11 @@ func nextSpanStart(spans []linkSpan, col int) int {
 	return next
 }
 
-// runSlice builds a copy of run covering runes [start, end) with the given
+// runSlice builds a copy of run covering cells [start, end) with the given
 // link URL and extra attribute bits.
-func runSlice(run WireRun, runes []rune, start, end int, url string, attr uint16) WireRun {
+func runSlice(run WireRun, cells []string, start, end int, url string, attr uint16) WireRun {
 	r := run
-	r.T = string(runes[start:end])
+	r.T = strings.Join(cells[start:end], "")
 	r.U = url
 	r.A |= attr
 	return r

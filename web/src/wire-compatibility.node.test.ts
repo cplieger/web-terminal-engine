@@ -58,6 +58,7 @@ const currentExpectedForV3 = new Map<string, string | null>([
   ["resumeack-ledgerlost", "resumeAck"],
   ["screen", "screen"],
   ["scroll", "scroll"],
+  ["scroll-marks", "scroll"],
   ["title", "title"],
 ]);
 
@@ -101,4 +102,12 @@ describe("previous published v3 decoder against current fixtures", () => {
       warn.mockRestore();
     });
   }
+
+  it("reads one character per column from a frame that carries combining marks", () => {
+    const decoded = decodePublishedV3(loadCurrent("scroll-marks"));
+    expect(decoded?.type === "scroll" && decoded.lines.map((l) => l.map((r) => r.t))).toEqual([
+      ["a", "fex"],
+      ["か\uFFFF\u26A0"],
+    ]);
+  });
 });

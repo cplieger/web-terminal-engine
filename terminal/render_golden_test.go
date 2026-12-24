@@ -233,6 +233,8 @@ var behaviorScenarios = []struct {
 	{"erase_whole_line_el2", "HELLOWOR\x1b[2K", []string{"", "", "", ""}},
 	// CUP positions the cursor; the next glyph must land at that cell.
 	{"cursor_position_write", "\x1b[2;4HX", []string{"", "   X", "", ""}},
+	// A combining mark joins the character before it and takes no column.
+	{"combining_marks", "cafe\u0301 \u26a0\ufe0f!", []string{"cafe\u0301 \u26a0\ufe0f!", "", "", ""}},
 	// Repositioning mid-line and writing overwrites in place.
 	{"overwrite_middle", "AAAAAAAA\x1b[1;3HBB", []string{"AABBAAAA", "", "", ""}},
 	// CR returns to column 0; the following text overwrites from the start.

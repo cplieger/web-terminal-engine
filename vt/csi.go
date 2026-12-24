@@ -493,7 +493,7 @@ func (s *Screen) rectBounds(pt, pl, pb, pr int) (y1, x1, y2, x2 int) {
 // rectangle with the character Pch, using the current SGR/protection.
 func (s *Screen) fillRect() {
 	ch := rune(s.paramVal(0, 0)) //nolint:gosec // paramVal is capped at 65535, well within rune range
-	if ch < 0x20 {
+	if ch < 0x20 || isCombining(ch) {
 		ch = ' '
 	}
 	y1, x1, y2, x2 := s.rectBounds(s.paramVal(1, 0), s.paramVal(2, 0), s.paramVal(3, 0), s.paramVal(4, 0))

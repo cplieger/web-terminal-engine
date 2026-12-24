@@ -60,6 +60,7 @@ Every server-to-client frame starts with the same header. Integers are fixed-wid
 For each changed row:
   [2B] row_idx     uint16
   [row payload]
+[combining marks]
 ```
 
 ### scroll (1)
@@ -69,6 +70,7 @@ For each changed row:
 [2B] num_lines    uint16
 For each line:
   [row payload]
+[combining marks]
 ```
 
 ### resumeAck (2)
@@ -152,7 +154,7 @@ The server sends the frame ahead of the screen frame of the first pass after a w
 [2B] num_runs    uint16
 For each run:
   [2B] text_byte_len  uint16
-  [N B] text          UTF-8 bytes
+  [N B] text          UTF-8 bytes, one code point per cell; U+FFFF is a wide character's second cell
   [4B] fg             int32   -1 = default foreground
   [4B] bg             int32   -1 = default background
   [2B] attrs          uint16  bit flags, see vt.WireRun.A
@@ -160,6 +162,19 @@ For each run:
   [2B] url_len        uint16  UTF-8 byte length of the OSC 8 URL; 0 = no link
   [N B] url           UTF-8 bytes of the OSC 8 hyperlink URI
 ```
+
+### Combining marks
+
+```text
+For each cell that carries combining marks, until the end of the frame:
+  [2B] row             uint16  the row's place in this frame, from 0
+  [2B] run             uint16  the run's place in that row
+  [2B] cell            uint16  the cell's place in that run
+  [2B] marks_byte_len  uint16
+  [N B] marks          UTF-8 bytes, drawn on that cell's character
+```
+
+A mark is an accent sent apart from its letter, the selector that turns a symbol into an emoji, or a Hangul vowel or final. It takes no column, so it stays out of the row's text. A frame without marks ends after its last row. A client that predates the marks stops reading there and shows the characters without them, so the marks need no revision bump.
 
 The modes (3), title (4) and pong (5) bodies are defined by their encoders in `terminal/wire_binary.go`.
 

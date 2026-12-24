@@ -265,7 +265,7 @@ func placeChar(row []Cell, x int, char []Cell, span int) int {
 	row[x-1].wideCut = len(row) == 1 && (len(char) == 2 || char[0].wideCut)
 	if span > len(char) {
 		half := char[0]
-		half.Ch, half.wideCut = 0, false
+		half.Ch, half.combining, half.wideCut = 0, [maxCombining]rune{}, false
 		row[x] = half
 		x++
 	}

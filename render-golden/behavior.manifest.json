@@ -91,6 +91,19 @@
     "frame": "AAAAAAAAAAAAAAAAAAAAAAABAAQABAAEAAABAAAAAAEAAQAEACAgIFj//////////wAA/////wAAAgAAAAMAAAA="
   },
   {
+    "name": "combining_marks",
+    "input": "café ⚠️!",
+    "want": [
+      "café ⚠️!",
+      "",
+      "",
+      ""
+    ],
+    "curRow": 0,
+    "curCol": 7,
+    "frame": "AAAAAAAAAAAAAAAAAAAAAAAAAAcABAAEAAABAAABAAkAY2FmZSDimqAh//////////8AAP////8AAAEAAAACAAAAAwAAAAAAAAADAAIAzIEAAAAABQADAO+4jw=="
+  },
+  {
     "name": "overwrite_middle",
     "input": "AAAAAAAA\u001b[1;3HBB",
     "want": [

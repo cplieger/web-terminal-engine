@@ -715,6 +715,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // --- Build row DOM ---
   function buildRowSpans(runs: readonly WireRun[]): (HTMLSpanElement | HTMLAnchorElement)[] {
     const out: (HTMLSpanElement | HTMLAnchorElement)[] = [];
+    let lastChar = ""; // the last character laid out, with its combining marks
     for (const run of runs) {
       if (!run.t) {
         continue;
@@ -805,22 +806,23 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         out.push(span);
         buffer = "";
       };
-      for (const ch of run.t) {
-        if (ch === "\uFFFF") {
+      let cell = 0;
+      for (const base of run.t) {
+        const ch = base + (run.m?.[cell++] ?? "");
+        if (base === "\uFFFF") {
           // Wide-char continuation placeholder: mark previous span as double-width.
-          // Flush any buffered text first so the wide char is in its own span.
+          // The wide char gets a span of its own: a character before it can share
+          // its spacing (an emoji the terminal gave one cell).
+          if (buffer.length > lastChar.length) {
+            buffer = buffer.slice(0, -lastChar.length);
+            flush();
+            buffer = lastChar;
+          }
           flush();
-          if (out.length > 0) {
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- length checked above
-            const prev = out[out.length - 1]!;
-
-            const prevText = prev.textContent;
-            if (prevText.length > 0) {
-              // eslint-disable-next-line @typescript-eslint/no-non-null-assertion, @typescript-eslint/no-misused-spread -- terminal text is ASCII/CJK, safe to spread; .at(-1) guaranteed by length check
-              const lastChar = [...prevText].at(-1)!;
-              const w = measureChar(lastChar, isBold, isItalic);
-              prev.style.letterSpacing = `${cellWidth * 2 - w}px`;
-            }
+          const prev = out.at(-1);
+          if (prev !== undefined) {
+            const w = measureChar(lastChar, isBold, isItalic);
+            prev.style.letterSpacing = `${cellWidth * 2 - w}px`;
           }
           // The spacer occupies the wide char's second cell. (Column arithmetic
           // for the caret lives in glyphAt, which mirrors this advance rule —
@@ -837,6 +839,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
           prevSpacing = spacing;
         }
         buffer += ch;
+        lastChar = ch;
       }
       flush();
       // Decorative cells inside an open OSC 8 link stay plain spans (see
@@ -1988,26 +1991,29 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     return cursorEl;
   }
 
-  // The character at `col`, advancing columns exactly like buildRowSpans (the
-  // \uFFFF placeholder occupies a wide char's second cell). A miss reads as a
-  // space, so the block cursor paints an inverted blank like a real terminal.
-  function glyphAt(runs: readonly WireRun[] | undefined, col: number): string {
-    if (!runs) {
-      return " ";
-    }
+  // The character at `col` and whether it is wide, advancing columns exactly like
+  // buildRowSpans (the \uFFFF placeholder occupies a wide char's second cell). A
+  // miss reads as a space, so the block cursor paints an inverted blank like a
+  // real terminal.
+  function glyphAt(
+    runs: readonly WireRun[] | undefined,
+    col: number,
+  ): { ch: string; wide: boolean } {
+    let found: string | null = null;
     let c = 0;
-    for (const run of runs) {
-      if (!run.t) {
-        continue;
-      }
+    for (const run of runs ?? []) {
+      const start = c;
       for (const ch of run.t) {
+        if (found !== null) {
+          return { ch: found, wide: ch === "\uFFFF" };
+        }
         if (c === col) {
-          return ch === "\uFFFF" ? " " : ch;
+          found = ch === "\uFFFF" ? " " : ch + (run.m?.[c - start] ?? "");
         }
         c++;
       }
     }
-    return " ";
+    return { ch: found ?? " ", wide: false };
   }
 
   // `runs` is the cursor row's content (main: store.getLine; alt: the grid row);
@@ -2021,9 +2027,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     const { padL } = termPadding();
     const top = rowTopFor(cursorAbs);
-    const ch = glyphAt(runs, cursorCol);
     // A wide glyph (CJK, emoji) owns two cells; the overlay covers both.
-    const wide = measureChar(ch, false, false) > cellWidth * 1.5;
+    const { ch, wide } = glyphAt(runs, cursorCol);
     el.textContent = ch === " " ? "\u00a0" : ch;
     el.className = `term-cursor-overlay visible ${cursorClassName()}`;
     el.style.left = `${Math.round(padL + cursorCol * cellWidth)}px`;

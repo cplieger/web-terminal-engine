@@ -1,5 +1,7 @@
 package vt
 
+import "strings"
+
 // Color represents a terminal color (default, 8-color, 256-color, or RGB).
 type Color struct {
 	// Type selects the color space: 0=default, 1=basic(0-7), 2=256, 3=rgb.
@@ -66,7 +68,10 @@ type titleEntry struct {
 
 // Cell is a single character cell in the screen grid.
 type Cell struct {
-	Hyperlink    string
+	Hyperlink string
+	// combining is the combining marks written on the character, in order, up
+	// to the first zero (putCombining).
+	combining    [maxCombining]rune
 	Ch           rune
 	Style        Style
 	Protected    bool
@@ -84,6 +89,20 @@ type Cell struct {
 	// alternate-screen widening gives the half back. A wide glyph DECFRA
 	// fills into one cell lacks the mark and stays one cell.
 	wideCut bool
+}
+
+// maxCombining bounds the combining marks a cell keeps. Written text needs at
+// most three or four.
+const maxCombining = 4
+
+// writeCombining appends the cell's combining marks to b.
+func (c *Cell) writeCombining(b *strings.Builder) {
+	for _, r := range c.combining {
+		if r == 0 {
+			return
+		}
+		b.WriteRune(r)
+	}
 }
 
 // ParserState holds the VT500-style state machine state used by the

@@ -29,7 +29,7 @@ Use the floor together with a palette that suits your background. The palette ke
 
 ## Character width
 
-The `vt` screen follows Unicode's East Asian Width rules, [UAX #11](https://www.unicode.org/reports/tr11/). Wide and fullwidth characters, such as Chinese, Japanese and Korean text, take two cells. A single emoji shown in emoji style also takes two cells. Ambiguous-width characters take one cell, and combining marks take none. Joined emoji sequences are the exception, as [Unsupported VT features](non-goals.md) describes.
+The `vt` screen follows Unicode's East Asian Width rules, [UAX #11](https://www.unicode.org/reports/tr11/). Wide and fullwidth characters, such as Chinese, Japanese and Korean text, take two cells. A single emoji shown in emoji style also takes two cells. Ambiguous-width characters take one cell, and combining marks take none: up to four are kept with the character they follow, and shown and copied with it. A symbol that a variation selector turns into an emoji keeps its one cell, so the emoji may overlap the next one. Joined emoji sequences are the exception, as [Unsupported VT features](non-goals.md) describes.
 
 ## Links
 

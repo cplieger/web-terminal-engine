@@ -5,8 +5,10 @@
  * as flat arrays per row; the renderer reconstructs cells from them.
  */
 export interface WireRun {
-  /** UTF-8 text content of this run. */
+  /** Text of this run, one code point per cell; U+FFFF is a wide character's second cell. */
   t: string;
+  /** Combining marks by cell of this run: an accent, or the selector that makes a symbol an emoji. */
+  m?: Record<number, string>;
   /** Foreground color (palette index or RGB packed); -1 means default. */
   f?: number;
   /** Background color (palette index or RGB packed); -1 means default. */

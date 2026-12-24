@@ -239,15 +239,16 @@ func encodeScreenMsg(base uint64, screenHeight, curRow, curCol int, ack uint64, 
 		cursorFlags |= 16
 	}
 	buf = append(buf, cursorFlags)
-	for _, idx := range changed {
+	var marks []byte
+	for i, idx := range changed {
 		buf = binary.LittleEndian.AppendUint16(buf, clampU16(idx))
 		if idx >= 0 && idx < len(rows) {
-			buf = appendRowRuns(buf, rows[idx])
+			buf, marks = appendRowRuns(buf, marks, i, rows[idx])
 		} else {
 			buf = binary.LittleEndian.AppendUint16(buf, 0) // num_runs = 0
 		}
 	}
-	return buf
+	return append(buf, marks...)
 }
 
 // encodeScrollMsg builds a binary scroll frame carrying committed
@@ -261,10 +262,11 @@ func encodeScrollMsg(ack, firstIndex uint64, lines [][]vt.WireRun) []byte {
 	buf = binary.LittleEndian.AppendUint64(buf, ack)
 	buf = binary.LittleEndian.AppendUint64(buf, firstIndex)
 	buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(lines)))
-	for _, line := range lines {
-		buf = appendRowRuns(buf, line)
+	var marks []byte
+	for i, line := range lines {
+		buf, marks = appendRowRuns(buf, marks, i, line)
 	}
-	return buf
+	return append(buf, marks...)
 }
 
 // encodeResumeAck builds a resumeAck frame: the ledger's received count, the
@@ -401,6 +403,9 @@ const (
 	// encodedRunFixedSize is the per-run fixed cost: 2 text_len + 4 fg +
 	// 4 bg + 2 attrs + 4 uc + 2 url_len. Only text and url are variable.
 	encodedRunFixedSize = 18
+	// encodedMarksFixedSize is the fixed cost of one cell's combining marks:
+	// 2 row + 2 run + 2 cell + 2 marks_len.
+	encodedMarksFixedSize = 8
 	// encodedScrollHeaderSize is encodeScrollMsg's header: 1 type + 8 ack +
 	// 8 firstIndex + 2 numLines. A one-row reply is header + row payload, so
 	// the largest row that can fit a budgeted reply is budget minus this.
@@ -411,20 +416,25 @@ const (
 	pageByteBudget = 256 * 1024
 	// rowByteCeiling is the page budget minus the scroll header. A row above it
 	// is re-encoded with hyperlink URIs stripped, which always fits: the maximum
-	// width bounds it to one UTF-8 rune and at most one run header per cell.
+	// width bounds it to one UTF-8 rune, its few combining marks and at most one
+	// run header per cell.
 	rowByteCeiling = pageByteBudget - encodedScrollHeaderSize
 )
 
 // encodedRowSize returns the exact number of bytes appendRowRuns will write
-// for runs, including the leading num_runs field. It applies the same
-// truncation the encoder applies, so the answer is the real wire size rather
-// than an estimate.
+// for runs, including the leading num_runs field and the marks. It applies the
+// same truncation the encoder applies, so the answer is the real wire size
+// rather than an estimate.
 func encodedRowSize(runs []vt.WireRun) int {
 	size := encodedRowCountSize
-	for _, run := range runs {
+	for i := range runs {
+		text, marks := runs[i].SplitCombining()
 		size += encodedRunFixedSize
-		size += len(truncateUTF8(run.T))
-		size += len(truncateUTF8(run.U))
+		size += len(truncateUTF8(text))
+		size += len(truncateUTF8(runs[i].U))
+		for _, m := range marks {
+			size += encodedMarksFixedSize + len(truncateUTF8(m.Marks))
+		}
 	}
 	return size
 }
@@ -456,14 +466,26 @@ func capRowRuns(runs []vt.WireRun) []vt.WireRun {
 	return stripRowURIs(runs)
 }
 
-// appendRowRuns writes one row payload. The per-row ceiling lives here, in the
-// encoder every row path shares, so an oversized row renders the same on
-// screen as in scrollback.
-func appendRowRuns(buf []byte, runs []vt.WireRun) []byte {
+// appendRowRuns writes one row payload to buf, and to marks an entry for each
+// cell of the row that carries combining marks. row is the row's place in the
+// frame. The frame ends with the marks of all its rows, where a client that
+// predates them has stopped reading: in the text each would take a column
+// there. The per-row ceiling lives here, in the encoder every row path shares,
+// so an oversized row renders the same on screen as in scrollback.
+func appendRowRuns(buf, marks []byte, row int, runs []vt.WireRun) (rowBuf, marksBuf []byte) {
 	runs = capRowRuns(runs)
 	buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(runs)))
-	for _, run := range runs {
-		text := truncateUTF8(run.T)
+	for i, run := range runs {
+		text, combining := run.SplitCombining()
+		for _, c := range combining {
+			m := truncateUTF8(c.Marks)
+			marks = binary.LittleEndian.AppendUint16(marks, clampU16(row))
+			marks = binary.LittleEndian.AppendUint16(marks, clampU16(i))
+			marks = binary.LittleEndian.AppendUint16(marks, clampU16(c.Cell))
+			marks = binary.LittleEndian.AppendUint16(marks, clampU16(len(m)))
+			marks = append(marks, m...)
+		}
+		text = truncateUTF8(text)
 		buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(text)))
 		buf = append(buf, text...)
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(run.F)) // #nosec G115 -- bit-cast
@@ -474,7 +496,7 @@ func appendRowRuns(buf []byte, runs []vt.WireRun) []byte {
 		buf = binary.LittleEndian.AppendUint16(buf, clampU16(len(url)))
 		buf = append(buf, url...)
 	}
-	return buf
+	return buf, marks
 }
 
 func clampU16(n int) uint16 {

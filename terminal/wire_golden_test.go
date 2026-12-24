@@ -26,6 +26,12 @@ func goldenFrames() map[string][]byte {
 		"screen": encodeScreenMsg(100, 3, 1, 2, 0, []int{0, 2}, screenRows, 2, false, true, false, false, false),
 		// scroll: two history lines starting at absolute index 50.
 		"scroll": encodeScrollMsg(0, 50, [][]vt.WireRun{row("h0"), row("h1")}),
+		// scroll-marks: the same with combining marks, on the second cell of a
+		// row's second run and on a wide character.
+		"scroll-marks": encodeScrollMsg(0, 50, [][]vt.WireRun{
+			{{T: "a", F: -1, B: -1, Uc: -1, A: 1}, {T: "fe\u0302\u0301x", F: -1, B: -1, Uc: -1}},
+			row("か\u3099\uffff\u26a0\ufe0f"),
+		}),
 		// resumeAck: ack=7, epoch, committed=200, oldest=10, no flags set;
 		// carries the third length-gated tail (serverWireVersion + ackFlags).
 		"resumeack": encodeResumeAck(7, 1234567890, 200, 10, resumeAckFlags{}),

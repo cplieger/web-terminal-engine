@@ -46,6 +46,31 @@ describe("wire golden frames (Go encoder ↔ TS decoder contract)", () => {
     expect(m.lines[1]?.[0]?.t).toBe("h1");
   });
 
+  it("decodes combining marks beside the text, by cell of their run", () => {
+    const m = decodeWireBinary(load("scroll-marks"));
+    if (m?.type !== "scroll") {
+      throw new Error(`decoded as ${String(m?.type)}`);
+    }
+    expect(m.lines.map((runs) => runs.map((r) => [r.t, r.m]))).toEqual([
+      [
+        ["a", undefined],
+        ["fex", { 1: "\u0302\u0301" }],
+      ],
+      [["か\uFFFF\u26A0", { 0: "\u3099", 2: "\uFE0F" }]],
+    ]);
+  });
+
+  it("skips marks for a row the frame does not hold, and reads the next", () => {
+    const frame = new Uint8Array(load("scroll-marks"));
+    const first = frame.length - (8 + 4) - 2 * (8 + 3);
+    frame[first] = 9; // the first entry's row
+    const m = decodeWireBinary(frame.buffer);
+    expect(m?.type === "scroll" && m.lines.map((runs) => runs.map((r) => r.m))).toEqual([
+      [undefined, undefined],
+      [{ 0: "\u3099", 2: "\uFE0F" }],
+    ]);
+  });
+
   it("decodes the resumeAck frame", () => {
     const m = decodeWireBinary(load("resumeack"));
     expect(m?.type).toBe("resumeAck");

@@ -2,10 +2,9 @@
 // Over the wire a wide char is a base cell plus a spacer cell, which
 // vt/wire.go cellsToRuns serializes as U+FFFF after the glyph ("漢\uFFFF"); the
 // renderer must never show the sentinel and must stretch the glyph across two
-// cells through letterSpacing. Two facts from the Go source: combining marks are
-// DROPPED server-side (vt/screen.go put() returns on width 0), so the bare-mark
-// case is a raw-render robustness guard; single-codepoint emoji are width 1 by
-// design (vt/width.go), so the astral-wide case uses CJK Extension B (U+20000).
+// cells through letterSpacing. Combining marks take no cell: they travel beside
+// the text, by cell (WireRun.m). Single-codepoint emoji are width 1 by design
+// (vt/width.go), so the astral-wide case uses CJK Extension B (U+20000).
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Renderer } from "./render.js";
@@ -17,8 +16,9 @@ let render: Renderer;
 // Deterministic cell metrics, declared rather than measured: a real Canvas2D and
 // real layout both answer from whatever font the machine has installed, and the
 // letterSpacing (double-width) assertions below need an exact cell. measureText
-// counts CODE POINTS (matching a real font's per-glyph advance, so an astral
-// char measures one cell, not two UTF-16 units), and getBoundingClientRect
+// counts CODE POINTS bar combining marks (matching a real font's per-glyph
+// advance, so an astral char measures one cell, not two UTF-16 units), except
+// that an emoji selector widens its symbol to two, and getBoundingClientRect
 // reports width proportional to text length so measureCellWidth yields a stable
 // non-zero cell (CELL_PX).
 const CELL_PX = 8;
@@ -37,7 +37,9 @@ function installMetricStubs(): void {
   HTMLCanvasElement.prototype.getContext = function fakeGetContext(): unknown {
     const ctx: FakeCtx = {
       font: "",
-      measureText: (text: string) => ({ width: [...text].length * CELL_PX }),
+      measureText: (text: string) => ({
+        width: [...text.replace(/(?!\uFE0F)\p{Mn}/gu, "")].length * CELL_PX,
+      }),
     };
     return ctx;
   } as typeof HTMLCanvasElement.prototype.getContext;
@@ -187,17 +189,38 @@ describe("render: wide-char and zero-width handling", () => {
     expect(glyph!.style.letterSpacing).toBe(cellW);
   });
 
-  it("tolerates a bare combining mark in wire text (robustness)", async () => {
-    // Combining marks are width-0 and DROPPED server-side (vt/screen.go put()),
-    // so this input never occurs in real wire text; the renderer must still not
-    // crash or emit a sentinel if it somehow appears. Raw-render robustness only.
-    await flush(makeMsg([row("e\u0301" + " ".repeat(9))], [0, 0]));
+  it("draws a combining mark with its character, in that character's cells", async () => {
+    // The emoji the selector makes is two cells wide in the font, and the
+    // terminal gave it one: negative spacing keeps the next column in place.
+    const run: WireRun = { t: "cafeか\uFFFF \u26A0!", f: -1, b: -1, a: 0, uc: -1 };
+    run.m = { 3: "\u0301", 4: "\u3099", 7: "\uFE0F" };
+    await flush(makeMsg([[run]], [0, 0]));
 
     const rowEl = outputEl.children[0] as HTMLElement;
-    expect(rowEl).toBeDefined();
-    const fullText = rowEl.textContent ?? "";
-    expect(fullText).toContain("e");
-    expect(fullText).not.toContain("\uFFFF");
+    expect(rowEl.textContent).toBe("cafe\u0301か\u3099 \u26A0\uFE0F!");
+    expect(childSpans(rowEl).map((s) => [s.textContent, s.style.letterSpacing])).toEqual([
+      ["cafe\u0301", ""],
+      ["か\u3099", `${CELL_PX}px`],
+      [" ", ""],
+      ["\u26A0\uFE0F", `-${CELL_PX}px`],
+      ["!", ""],
+    ]);
+  });
+
+  it("repaints a row whose only change is a mark, and shows it under the cursor", async () => {
+    await flush({ ...makeMsg([row("e")], [0, 0]), cursorHidden: false });
+    const marked: WireRun = { ...row("e")[0]!, m: { 0: "\u0301" } };
+    await flush({ ...makeMsg([[marked]], [0, 0]), cursorHidden: false });
+    expect(outputEl.children[0]?.textContent).toBe("e\u0301");
+    expect(document.querySelector(".term-cursor-overlay")?.textContent).toBe("e\u0301");
+  });
+
+  it("keeps the cursor one cell wide on a symbol its selector draws two cells wide", async () => {
+    const run: WireRun = { ...row("\u26A0X")[0]!, m: { 0: "\uFE0F" } };
+    await flush({ ...makeMsg([[run]], [0, 0]), cursorHidden: false });
+    const overlay = document.querySelector<HTMLElement>(".term-cursor-overlay");
+    expect(overlay?.textContent).toBe("\u26A0\uFE0F");
+    expect(overlay?.style.width).toBe(`${CELL_PX}px`);
   });
 
   it("row of all wide chars: every glyph present, no sentinel leaks", async () => {
@@ -272,5 +295,6 @@ describe("render: wide-char and zero-width handling", () => {
     expect(overlay, "the caret overlay must be rendered").not.toBeNull();
     // The caret carries the wide glyph itself.
     expect(overlay!.textContent).toBe("漢");
+    expect(overlay!.style.width).toBe(`${2 * CELL_PX}px`);
   });
 });

@@ -34,19 +34,25 @@ func runeWidth(r rune) int {
 }
 
 // isZeroWidth reports whether r is a combining or zero-width character that
-// does not advance the cursor: the Unicode nonspacing/enclosing marks (Mn, Me)
-// and format characters (Cf) from the stdlib's current Unicode tables, plus the
-// Hangul conjoining jamo (U+1160–U+11FF, category Lo, which combine onto the
-// leading consonant), minus SOFT HYPHEN (U+00AD) — the one Cf character
-// terminals advance over (the wcwidth/glibc convention).
+// does not advance the cursor: the combining marks and the format characters
+// (Cf) from the stdlib's current Unicode tables, minus SOFT HYPHEN (U+00AD) —
+// the one Cf character terminals advance over (the wcwidth/glibc convention).
 func isZeroWidth(r rune) bool {
 	if r == 0x00AD { // SOFT HYPHEN — printable, width 1
 		return false
 	}
-	if r >= 0x1160 && r <= 0x11FF { // Hangul Jamo medial/final (conjoining)
-		return true
+	return isCombining(r) || unicode.Is(unicode.Cf, r)
+}
+
+// isCombining reports whether r is a combining mark, drawn on the character
+// before it: a nonspacing or enclosing mark (Mn, Me), such as an accent or a
+// variation selector, or a Hangul conjoining jamo (U+1160–U+11FF, category Lo,
+// which combine onto the leading consonant).
+func isCombining(r rune) bool {
+	if r < 0x300 { // the first mark
+		return false
 	}
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf)
+	return r >= 0x1160 && r <= 0x11FF || unicode.In(r, unicode.Mn, unicode.Me)
 }
 
 func isWide(r rune) bool {

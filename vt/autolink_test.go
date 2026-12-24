@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,27 @@ func TestAutolinkSingleRow(t *testing.T) {
 }
 
 // The wire runs for both halves of a soft-wrapped URL must carry the full URI.
+// A cell with a combining mark ends a URL as a precomposed accented letter
+// does, and takes one column when the link spans are laid over the row.
+func TestAutolinkBesideCombiningMarks(t *testing.T) {
+	s := New(2, 40)
+	writeString(t, s, "e\u0301 https://ex.com/a https://ex.com/cafe\u0301 z")
+	var links []string
+	var text strings.Builder
+	for _, r := range s.RenderRowWire(0) {
+		text.WriteString(r.T)
+		if r.A&AttrAutolink != 0 {
+			links = append(links, r.T, r.U)
+		}
+	}
+	if want := []string{"https://ex.com/a", "https://ex.com/a", "https://ex.com/caf", "https://ex.com/caf"}; !slices.Equal(links, want) {
+		t.Errorf("links = %q, want %q", links, want)
+	}
+	if want := "e\u0301 https://ex.com/a https://ex.com/cafe\u0301"; !strings.HasPrefix(text.String(), want) {
+		t.Errorf("row text = %q, want prefix %q", text.String(), want)
+	}
+}
+
 func TestAutolinkWrappedRow(t *testing.T) {
 	const url = "https://example.com/docs/guide/install?step=12#on-linux-x64"
 	s := New(5, 40) // 59-char URL wraps at col 40 after the 15-char prefix

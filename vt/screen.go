@@ -17,6 +17,7 @@ package vt
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -131,6 +132,7 @@ type Screen struct {
 	// otherwise (a dark scheme matching web-terminal-ui).
 	theme            Theme
 	lastPrintedRune  rune
+	lastPrintedX     int
 	MouseMode        uint16
 	lastPrintedStyle Style
 	charsetState
@@ -397,6 +399,7 @@ func (s *Screen) MainScreenText() (rows []string, wrapped []bool) {
 		for _, cell := range row {
 			if cell.Ch != 0 {
 				buf.WriteRune(cell.Ch)
+				cell.writeCombining(&buf)
 			}
 		}
 		text := buf.String()
@@ -521,7 +524,7 @@ func (s *Screen) resizeAltWidth(cols int) {
 			row[cols-1].wideCut = true
 		case cols > len(old) && old[last].wideCut:
 			half := old[last]
-			half.Ch, half.wideCut = 0, false
+			half.Ch, half.combining, half.wideCut = 0, [maxCombining]rune{}, false
 			row[last].wideCut = false
 			row[len(old)] = half
 		}
@@ -663,6 +666,7 @@ func (s *Screen) RenderViewport() string {
 				ch = ' '
 			}
 			buf.WriteRune(ch)
+			cell.writeCombining(&buf)
 		}
 		buf.WriteString("\x1b[0m")
 		if y < len(s.Cells)-1 {
@@ -714,6 +718,7 @@ func (s *Screen) RowString(y int) string {
 			ch = ' '
 		}
 		buf.WriteRune(ch)
+		cell.writeCombining(&buf)
 	}
 	return strings.TrimRight(buf.String(), " ")
 }
@@ -770,11 +775,36 @@ func (s *Screen) wideWrapsFirst() bool {
 	return s.AutoWrap && s.curX >= s.wrapEdge() && s.curX > s.wrapColumn()
 }
 
+// putCombining adds the combining mark r to the character before the cursor. A
+// mark at the start of a row, or past maxCombining, is dropped.
+func (s *Screen) putCombining(r rune) {
+	x := s.curX - 1
+	// After a character in the last column the cursor stays on it.
+	if s.pendingWrap || !s.AutoWrap && s.curX == s.lastPrintedX {
+		x = s.curX
+	}
+	if x < 0 || x >= s.Width || s.curY >= s.Height {
+		return
+	}
+	row := s.Cells[s.curY]
+	if row[x].Ch == 0 && x > 0 {
+		x-- // the right half of a wide character
+	}
+	c := &row[x]
+	if i := slices.Index(c.combining[:], 0); i >= 0 {
+		c.combining[i] = r
+		c.drawn = true
+	}
+}
+
 func (s *Screen) put(r rune) {
 	w := runeWidth(r)
 
-	// Width-0: combining mark — no column consumed.
+	// Width-0: no column consumed.
 	if w == 0 {
+		if isCombining(r) {
+			s.putCombining(r)
+		}
 		return
 	}
 
@@ -804,6 +834,7 @@ func (s *Screen) put(r rune) {
 		s.Cells[s.curY][s.curX] = Cell{Ch: r, Style: s.style, Hyperlink: s.hyperlink, Protected: s.curProtected, IsoProtected: s.curIsoProtected, drawn: true, wideCut: w == 2 && s.curX == s.Width-1}
 	}
 	s.lastPrintedRune = r
+	s.lastPrintedX = s.curX
 	s.lastPrintedStyle = s.style
 
 	if w == 2 {

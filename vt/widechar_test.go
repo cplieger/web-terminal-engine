@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -101,6 +102,39 @@ func TestCombiningCharOnWidth1Screen(t *testing.T) {
 	}
 	if row < 0 || row >= s.Height {
 		t.Fatalf("cursor row %d out of bounds", row)
+	}
+}
+
+func TestCombiningMarkStaysWithItsCharacter(t *testing.T) {
+	const acute, dakuten, emoji = "\u0301", "\u3099", "\ufe0f"
+	tests := map[string]struct{ input, want string }{
+		"accent":                       {"e" + acute + "x", "e" + acute + "x"},
+		"two marks":                    {"e\u0302\u0301", "e\u0302\u0301"},
+		"emoji selector":               {"\u26a0" + emoji + " x", "\u26a0" + emoji + " x"},
+		"wide character":               {"か" + dakuten + "x", "か" + dakuten + "\uffffx"},
+		"Hangul syllable in parts":     {"\u1112\u1161\u11ab", "\u1112\u1161\u11ab\uffff"},
+		"last column":                  {"abcde" + acute + "f", "abcde" + acute},
+		"last column, no autowrap":     {"\x1b[?7labcde" + acute, "abcde" + acute},
+		"before the last, no autowrap": {"\x1b[?7labcd" + acute, "abcd" + acute},
+		"wide in the last columns":     {"abcか" + dakuten, "abcか" + dakuten + "\uffff"},
+		"written space at the end":     {"a " + acute, "a " + acute},
+		"start of a row":               {acute + "a", "a"},
+		"past the limit":               {"e" + strings.Repeat(acute, 9), "e" + strings.Repeat(acute, maxCombining)},
+		"overwritten":                  {"e" + acute + "\rx", "x"},
+		"format characters":            {"a\u200d\u202e\u200bb", "ab"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := New(2, 5)
+			writeString(t, s, tc.input)
+			var got strings.Builder
+			for _, run := range s.RenderRowWire(0) {
+				got.WriteString(run.T)
+			}
+			if got.String() != tc.want {
+				t.Errorf("row 0 of %q = %q, want %q", tc.input, got.String(), tc.want)
+			}
+		})
 	}
 }
 

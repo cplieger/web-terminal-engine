@@ -125,6 +125,23 @@ function readRowRuns(c: Cursor): WireRun[] {
 }
 
 /**
+ * Read the combining marks that follow the last row, up to the end of the
+ * frame. A server that predates them sends none.
+ */
+function readMarks(c: Cursor, rows: readonly WireRun[][]): void {
+  while (c.off < c.bytes.length) {
+    const row = c.u16();
+    const index = c.u16();
+    const cell = c.u16();
+    const marks = c.utf8(c.u16());
+    const run = rows[row]?.[index];
+    if (run !== undefined) {
+      (run.m ??= {})[cell] = marks;
+    }
+  }
+}
+
+/**
  * Decode one binary WebSocket frame (the Go `vt` package's wire encoding: a
  * 1-byte type tag, an 8-byte little-endian inputAck, then the type's body)
  * into a `ServerMessage`. Returns `null` for an undersized (< 9 bytes),
@@ -238,11 +255,15 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     const rows: WireRun[][] = new Array(screenHeight);
     // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- pre-allocated array filled below
     const changed: number[] = new Array(numChanged);
+    const sent: WireRun[][] = [];
     for (let i = 0; i < numChanged; i++) {
       const idx = c.u16();
       changed[i] = idx;
-      rows[idx] = readRowRuns(c);
+      const runs = readRowRuns(c);
+      rows[idx] = runs;
+      sent.push(runs);
     }
+    readMarks(c, sent);
     const msg: ScreenMessage = {
       type: "screen",
       rows,
@@ -267,6 +288,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     for (let i = 0; i < numLines; i++) {
       lines[i] = readRowRuns(c);
     }
+    readMarks(c, lines);
     const msg: ScrollMessage = { type: "scroll", firstIndex, lines, inputAck };
     return msg;
   }

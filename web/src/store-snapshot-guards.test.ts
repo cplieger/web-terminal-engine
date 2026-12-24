@@ -55,6 +55,7 @@ describe("LineStore.fromSnapshot: the untrusted payload boundary", () => {
 
   it("rejects a colour field that is not a number", () => {
     expect(LineStore.fromSnapshot(envelope([[0, [{ t: "hi", f: "red" }]]]))).toBeNull();
+    expect(LineStore.fromSnapshot(envelope([[0, [{ t: "hi", m: { 0: 7 } }]]]))).toBeNull();
   });
 
   it("rejects a colour field that is a non-finite number", () => {

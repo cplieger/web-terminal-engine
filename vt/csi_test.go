@@ -769,6 +769,16 @@ func TestOriginModeColumnRelativeToLeftMargin(t *testing.T) {
 	}
 }
 
+// A combining mark cannot fill a cell: the row's columns would no longer be its
+// characters.
+func TestDECFRAFillsNoCellWithACombiningMark(t *testing.T) {
+	s := New(1, 8)
+	writeString(t, s, "A\x1b[769;1;2;1;7$x\x1b[1;8HX")
+	if got := s.RenderRowWire(0); len(got) != 1 || got[0].T != "A      X" {
+		t.Errorf("row 0 = %+v, want one run %q", got, "A      X")
+	}
+}
+
 // --- DECFRA rectangle resolution ---
 
 // TestDECFRAOmittedBottomRightFillsToScreenEdge verifies an omitted Pb/Pr

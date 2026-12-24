@@ -135,6 +135,15 @@ func TestText_wideCharacterSpacersAreDropped(t *testing.T) {
 	}
 }
 
+func TestText_combiningMarksAreKept(t *testing.T) {
+	h := newTextHandler(2, 10)
+	h.handlePTYData([]byte("cafe\u0301\r\nx\r\ncafe\u0301"))
+	commitHistory(t, h)
+	if got, want := readText(t, h, 0).Text, "cafe\u0301\nx\ncafe\u0301"; got != want {
+		t.Errorf("Text(0) = %q, want %q", got, want)
+	}
+}
+
 func TestText_maxLinesKeepsTheNewestLines(t *testing.T) {
 	h := newTextHandler(3, 10)
 	h.handlePTYData([]byte("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n"))

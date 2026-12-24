@@ -238,11 +238,7 @@ func historyChainText(rows []HistoryRow, topWrapped bool) []string {
 	}
 	var tail []string
 	for i := len(rows) - 1; i >= 0 && len(tail) < maxAutolinkRows-1; i-- {
-		var b strings.Builder
-		for _, run := range rows[i].Runs {
-			b.WriteString(run.T)
-		}
-		tail = append(tail, b.String())
+		tail = append(tail, rowMatchText(historyCells(rows[i], 0, false)))
 		if !rows[i].Wrapped {
 			break
 		}
@@ -267,12 +263,15 @@ func historyCells(r HistoryRow, width int, continued bool) []Cell {
 		if run.A&AttrAutolink != 0 {
 			link = ""
 		}
-		for _, ch := range run.T {
+		for t := run.T; t != ""; x++ {
+			cell := t[:cellTextLen(t)]
+			ch, size := utf8.DecodeRuneInString(cell)
 			if ch == wireSpacer {
 				ch = 0
 			}
 			row[x] = Cell{Ch: ch, Style: st, Hyperlink: link}
-			x++
+			copy(row[x].combining[:], []rune(cell[size:]))
+			t = t[len(cell):]
 		}
 	}
 	for x := range text {
@@ -298,7 +297,13 @@ const (
 func runCells(runs []WireRun) int {
 	n := 0
 	for _, run := range runs {
-		n += utf8.RuneCountInString(run.T)
+		if c := utf8.RuneCountInString(run.T); c == len(run.T) { // ASCII
+			n += c
+			continue
+		}
+		for t := run.T; t != ""; t = t[cellTextLen(t):] {
+			n++
+		}
 	}
 	return n
 }
@@ -335,8 +340,8 @@ func wireColor(v int32) Color {
 	return Color{Type: 3, R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v)} // #nosec G115 -- 0xRRGGBB bytes
 }
 
-// lineSeg is a run's text, or part of it, laid out one cell per rune: an
-// ASCII stretch or a single rune.
+// lineSeg is a run's text, or part of it: an ASCII stretch laid out one cell
+// per byte, or a single cell.
 type lineSeg struct {
 	run  *WireRun
 	text string
@@ -345,7 +350,7 @@ type lineSeg struct {
 	n   int
 }
 
-func (g lineSeg) ascii() bool { return g.text[0] < utf8.RuneSelf }
+func (g lineSeg) ascii() bool { return len(g.text) == g.n }
 
 func (g lineSeg) spacer() bool { return g.text == wireSpacerText }
 
@@ -353,19 +358,19 @@ func (g lineSeg) spacer() bool { return g.text == wireSpacerText }
 func appendSegs(segs []lineSeg, run *WireRun) (out []lineSeg, cells int) {
 	t := run.T
 	for i := 0; i < len(t); {
-		j := i + 1
-		if t[i] < utf8.RuneSelf {
-			for j < len(t) && t[j] < utf8.RuneSelf {
+		j, n := i+cellTextLen(t[i:]), 1
+		if j == i+1 {
+			for j+1 < len(t) && t[j]|t[j+1] < utf8.RuneSelf {
 				j++
 			}
-			segs = append(segs, lineSeg{run, t[i:j], i, j - i})
-			cells += j - i
-		} else {
-			_, size := utf8.DecodeRuneInString(t[i:])
-			j = i + size
-			segs = append(segs, lineSeg{run, t[i:j], i, 1})
-			cells++
+			// The stretch ends before a character that carries combining marks.
+			if j < len(t) && cellTextLen(t[j:]) == 1 {
+				j++
+			}
+			n = j - i
 		}
+		segs = append(segs, lineSeg{run, t[i:j], i, n})
+		cells += n
 		i = j
 	}
 	return segs, cells

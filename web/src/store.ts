@@ -90,6 +90,13 @@ function isWireRunArray(value: unknown): value is WireRun[] {
     if (r["u"] !== undefined && typeof r["u"] !== "string") {
       return false;
     }
+    const m = r["m"];
+    if (
+      m !== undefined &&
+      (typeof m !== "object" || m === null || !Object.values(m).every((v) => typeof v === "string"))
+    ) {
+      return false;
+    }
   }
   return true;
 }
@@ -178,7 +185,15 @@ function emptyWindow(): WindowState {
 
 /** Deep-equality for two style runs (all wire fields). */
 function runEqual(a: WireRun, b: WireRun): boolean {
-  return a.t === b.t && a.f === b.f && a.b === b.b && a.a === b.a && a.uc === b.uc && a.u === b.u;
+  return (
+    a.t === b.t &&
+    a.f === b.f &&
+    a.b === b.b &&
+    a.a === b.a &&
+    a.uc === b.uc &&
+    a.u === b.u &&
+    (a.m === b.m || JSON.stringify(a.m) === JSON.stringify(b.m))
+  );
 }
 
 /** Deep-equality for two rows of runs. */

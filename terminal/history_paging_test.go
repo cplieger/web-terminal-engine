@@ -227,12 +227,14 @@ func TestEncodedRowSize_matchesEncoder(t *testing.T) {
 		"empty":            {},
 		"one plain run":    plainRow("hello"),
 		"multibyte text":   {{T: "héllo→", F: -1, B: -1, Uc: -1}},
+		"combining marks":  {{T: "cafe\u0301 か\u3099\uffff", F: -1, B: -1, Uc: -1}},
 		"with a hyperlink": {{T: "click", U: "https://example.com/x", F: 1, B: 2, Uc: 3, A: 4}},
 		"many runs":        oversizedRow(3),
 	}
 	for name, runs := range tests {
 		t.Run(name, func(t *testing.T) {
-			want := len(appendRowRuns(nil, runs))
+			row, marks := appendRowRuns(nil, nil, 0, runs)
+			want := len(row) + len(marks)
 			if got := encodedRowSize(capRowRuns(runs)); got != want {
 				t.Errorf("encodedRowSize = %d, encoder wrote %d bytes", got, want)
 			}

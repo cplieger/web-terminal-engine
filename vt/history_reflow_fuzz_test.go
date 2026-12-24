@@ -8,11 +8,11 @@ import (
 )
 
 // lineText keeps data's letters, digits and spaces, and turns each newline
-// into CR LF, 0x01 into a wide character and 0x02 into a wide character that
-// ends its line, written with autowrap off when cut: soft wraps, written
-// blanks, real newlines, the pad a wide character leaves at a row's end and
-// the cut one DECAWM leaves in the last column, with no URL for the
-// autolinker to stamp.
+// into CR LF, 0x01 into a wide character, 0x02 into a wide character that
+// ends its line, written with autowrap off when cut, and 0x03 into a combining
+// mark: soft wraps, written blanks, real newlines, the pad a wide character
+// leaves at a row's end and the cut one DECAWM leaves in the last column, with
+// no URL for the autolinker to stamp.
 func lineText(data []byte, cut bool) string {
 	var b strings.Builder
 	for _, c := range data {
@@ -25,6 +25,8 @@ func lineText(data []byte, cut bool) string {
 			b.WriteString("\x1b[?7l中\x1b[?7h\r\n")
 		case c == 0x02:
 			b.WriteString("中\r\n")
+		case c == 0x03:
+			b.WriteString("\u0301")
 		case c == ' ' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z':
 			b.WriteByte(c)
 		}
@@ -92,6 +94,8 @@ func FuzzResizeHistory_pathIndependent(f *testing.F) {
 	f.Add([]byte("\x01"), uint8(0), uint8(19), uint8(0), uint8(29))
 	f.Add([]byte("00\x01\x02"), uint8(0), uint8(22), uint8(4), uint8(4))
 	f.Add([]byte("\x01\x01\x01\na\nb\nc"), uint8(0), uint8(4), uint8(0), uint8(4))
+	f.Add([]byte("ab\x03c\x01\x03de\x03f \x03\ngh\x01\x03i\x03\n\x03jk"), uint8(1), uint8(3), uint8(9), uint8(0))
+	f.Add([]byte("a\x01\x03\x01\x03\n\x01\x03\nb"), uint8(0), uint8(0), uint8(4), uint8(1))
 	f.Fuzz(func(t *testing.T, data []byte, h, w0, w1, w2 uint8) {
 		if len(data) > 300 {
 			return

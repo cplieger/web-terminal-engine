@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -157,6 +158,50 @@ func TestProcessExit_finalOutputReachesTheScreenBeforeTheCallback(t *testing.T) 
 	}
 	if !strings.Contains(atCallback, marker) {
 		t.Errorf("screen at onProcessExit = %q, want it to contain the child's final output %q", atCallback, marker)
+	}
+}
+
+// TestProcessExit_finalOutputReachesAnAttachedClient: the last output lands
+// inside the scheduler's batch window, or inside a synchronized update the
+// program never ends, and must still arrive before the 4001 close.
+func TestProcessExit_finalOutputReachesAnAttachedClient(t *testing.T) {
+	const marker = "goodbye"
+	for name, script := range map[string]string{
+		"after a burst":                "seq 1 3000; printf " + marker,
+		"inside a synchronized update": `printf 'ready\033[?2026h` + marker + `'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHandler([]string{"/bin/sh", "-c", script}, WithWorkDir("/"), WithLogger(nil))
+			defer h.Close()
+			mux := http.NewServeMux()
+			h.RegisterRoutes(mux)
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
+			defer cancel()
+			//nolint:bodyclose // coder/websocket Dial nils resp.Body on success
+			ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer ws.CloseNow()
+			ws.SetReadLimit(1 << 24)
+			sendControl(t, ws, map[string]any{"type": "resize", "cols": 80, "rows": 24})
+			seen := false
+			for {
+				_, frame, err := ws.Read(ctx)
+				if err != nil {
+					if got := websocket.CloseStatus(err); got != statusProcessExited {
+						t.Fatalf("read ended with %v, want close status %d", err, statusProcessExited)
+					}
+					break
+				}
+				seen = seen || bytes.Contains(frame, []byte(marker))
+			}
+			if !seen {
+				t.Errorf("the socket closed before a frame carried the final output %q", marker)
+			}
+		})
 	}
 }
 

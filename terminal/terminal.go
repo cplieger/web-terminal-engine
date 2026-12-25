@@ -463,6 +463,9 @@ type Handler struct {
 	exit        atomic.Pointer[exitLatch]
 	exitLatched chan struct{}
 	procExitCh  chan struct{}
+	// finalFlush, when non-nil, is closed by the first scheduler pass that began
+	// after it was set (flushFinalOutput). Guarded by h.mu.
+	finalFlush chan struct{}
 	// done closes once every goroutine this handler started, teardown included,
 	// has returned. It is derived from h.wg, never closed by hand, so it cannot
 	// claim teardown finished while a loop still unwinds. Nil until
@@ -1364,6 +1367,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 		// ahead of the teardown defer below.
 		h.latchExit(werr, reapedAt)
 		awaitReadDrain(readDone)
+		h.flushFinalOutput(ctx)
 		// Retain the outcome BEFORE procExitCh closes, so any reader that sees
 		// Exited() == true also sees the final exit error (exitOutcome reads
 		// the pair).
@@ -1492,6 +1496,25 @@ func awaitReadDrain(readDone <-chan struct{}) {
 	defer t.Stop()
 	select {
 	case <-readDone:
+	case <-t.C:
+	}
+}
+
+// flushFinalOutput waits for one scheduler pass over the drained screen, so
+// attached clients get the child's last output before their 4001 close. The wait
+// ends with ctx, so a session the server closes is not held up, and a client that
+// stopped reading delays the exit by exitDrainBound at most.
+func (h *Handler) flushFinalOutput(ctx context.Context) {
+	done := make(chan struct{})
+	h.mu.Lock()
+	h.finalFlush = done
+	h.mu.Unlock()
+	h.markDirty()
+	t := time.NewTimer(exitDrainBound)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	case <-t.C:
 	}
 }
@@ -1666,15 +1689,7 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 		h.builder.RepaintWindow()
 		h.paletteChangedPending = false
 	}
-	if h.screen.IsFlushHeld() {
-		holdUntil = h.screen.FlushHoldUntil
-	}
-	// The redraw-settle hold (armRedrawSettle) gates frames exactly like a
-	// DEC 2026 hold but is immune to the child's ESU; fold its deadline in so
-	// the scheduler arms a retry at whichever hold lapses last.
-	if hu := h.redrawHoldUntil(time.Now()); hu.After(holdUntil) {
-		holdUntil = hu
-	}
+	holdUntil = h.flushHoldLocked()
 	committedBefore := h.scrollback.Committed()
 	if holdUntil.IsZero() {
 		if h.redrawCoalesceNow {
@@ -1709,6 +1724,27 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 		frame.historyFloor = h.historyFloor
 	}
 	return frame, holdUntil
+}
+
+// flushHoldLocked returns the deadline of the active flush hold, or zero for
+// none. Caller holds h.mu.
+func (h *Handler) flushHoldLocked() time.Time {
+	if h.exit.Load() != nil {
+		// A hold waits for the rest of a redraw, which an exited child never sends.
+		h.screen.ReleaseFlush()
+		return time.Time{}
+	}
+	var until time.Time
+	if h.screen.IsFlushHeld() {
+		until = h.screen.FlushHoldUntil
+	}
+	// The redraw-settle hold (armRedrawSettle) gates frames exactly like a
+	// DEC 2026 hold but is immune to the child's ESU; fold its deadline in so
+	// the scheduler arms a retry at whichever hold lapses last.
+	if hu := h.redrawHoldUntil(time.Now()); hu.After(until) {
+		until = hu
+	}
+	return until
 }
 
 // attachRelayoutLocked moves the pending width change onto frame, with the
@@ -1748,6 +1784,13 @@ func (h *Handler) attachClipboardLocked(frame *flushFrame, clients map[*websocke
 // bare acks (input into a silent app must still trim the client outbox).
 // Returns the DEC 2026 hold deadline when the pass was suppressed by a hold.
 func (h *Handler) flushPass() (holdUntil time.Time) {
+	h.mu.Lock()
+	final := h.finalFlush
+	h.finalFlush = nil
+	h.mu.Unlock()
+	if final != nil {
+		defer close(final)
+	}
 	frame, holdUntil := h.buildFrame()
 	if frame != nil {
 		h.dispatchFrame(frame)

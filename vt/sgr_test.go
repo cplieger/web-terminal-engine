@@ -274,20 +274,41 @@ func TestSGRSubparamNonColorAttrPreservesFollowingGroups(t *testing.T) {
 	}
 }
 
-// Underline style subparams: 4:0 = off, 4:2 = double, 4:3 (curly) = single.
-func TestUnderlineStyleSubparams(t *testing.T) {
-	s := New(2, 10)
-	s.Write([]byte("\x1b[4:3m")) // curly -> single underline
-	if !s.style.Underline || s.style.DoubleUnderline {
-		t.Errorf("4:3m -> Underline=%v Double=%v, want true/false", s.style.Underline, s.style.DoubleUnderline)
+// The last underline SGR decides the underline, whatever came before, in one
+// CSI or two (ECMA-48 8.3.117: 4 single, 21 double, 24 neither; kitty's
+// styles: a bare 4 is 4:1, 4:0 off, 4:2 double). Styles from 3 up are single,
+// unknown ones included, as in xterm.js: the wire carries single and double.
+func TestUnderlineStyleLastSGRDecides(t *testing.T) {
+	type underline struct{ single, double bool }
+	sets := []struct {
+		param string
+		want  underline
+	}{
+		{"4", underline{true, false}},
+		{"4:1", underline{true, false}},
+		{"4:2", underline{false, true}},
+		{"21", underline{false, true}},
+		{"4:3", underline{true, false}},
+		{"4:4", underline{true, false}},
+		{"4:5", underline{true, false}},
+		{"4:9", underline{true, false}},
+		{"4:0", underline{false, false}},
+		{"24", underline{false, false}},
 	}
-	s.Write([]byte("\x1b[4:0m")) // off
-	if s.style.Underline || s.style.DoubleUnderline {
-		t.Errorf("4:0m -> Underline=%v Double=%v, want false/false", s.style.Underline, s.style.DoubleUnderline)
-	}
-	s.Write([]byte("\x1b[4:2m")) // double
-	if s.style.DoubleUnderline != true || s.style.Underline {
-		t.Errorf("4:2m -> Underline=%v Double=%v, want false/true", s.style.Underline, s.style.DoubleUnderline)
+	for _, before := range sets {
+		for _, last := range sets {
+			for _, seq := range []string{
+				"\x1b[" + before.param + "m\x1b[" + last.param + "m",
+				"\x1b[" + before.param + ";" + last.param + "m",
+			} {
+				s := New(2, 10)
+				s.Write([]byte(seq))
+				if got := (underline{s.style.Underline, s.style.DoubleUnderline}); got != last.want {
+					t.Errorf("%q: Underline=%v Double=%v, want %v/%v",
+						seq, got.single, got.double, last.want.single, last.want.double)
+				}
+			}
+		}
 	}
 }
 

@@ -30,23 +30,22 @@ func (s *Screen) applySGR() {
 		case p == 3:
 			s.style.Italic = true
 		case p == 4:
-			// Underline style 4:0 is off and 4:2 is double. Curly, dotted and
-			// dashed (4:3 through 4:5) use single underline, as do 4:1 and a bare
-			// SGR 4, because the wire carries only single and double underline.
+			// A bare SGR 4 is style 1. Curly, dotted, dashed and unknown styles
+			// draw single, because the wire carries only single and double.
+			style := uint16(1)
 			if g.Len >= 2 {
-				switch g.Params[1] {
-				case 0:
-					s.style.Underline = false
-					s.style.DoubleUnderline = false
-				case 2:
-					s.style.DoubleUnderline = true
-					s.style.Underline = false
-				default:
-					s.style.Underline = true
-					s.style.DoubleUnderline = false
-				}
-			} else {
+				style = g.Params[1]
+			}
+			switch style {
+			case 0:
+				s.style.Underline = false
+				s.style.DoubleUnderline = false
+			case 2:
+				s.style.DoubleUnderline = true
+				s.style.Underline = false
+			default:
 				s.style.Underline = true
+				s.style.DoubleUnderline = false
 			}
 		case p == 5:
 			s.style.Blink = true

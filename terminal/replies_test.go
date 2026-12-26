@@ -86,21 +86,20 @@ func TestReplies_fullInputQueueNeverStallsTheReadLoop(t *testing.T) {
 	}
 }
 
-// TestReplies_shownTextNeverReachesTheInput shows a session a text that stores a
+// TestReplies_gatedReportsNeverReachTheChild shows a session a text that stores a
 // title, an icon label and a selection and asks for each back, along with a
-// checksum of the screen. The replies are the child's input, so only the cursor
-// report that ends the text may be among them.
-func TestReplies_shownTextNeverReachesTheInput(t *testing.T) {
-	h := NewHandler([]string{"true"}, WithLogger(nil))
+// checksum of the screen. Of the bytes written to the child's input, only the
+// answer to the cursor query that ends the text may be there.
+func TestReplies_gatedReportsNeverReachTheChild(t *testing.T) {
+	h, pr := focusPipeHandler(t)
 	h.handlePTYData([]byte("\x1b]2;echo title\x07\x1b[21t" +
 		"\x1b]1;echo icon\x07\x1b[20t" +
 		"\x1b]52;c;ZWNobyBjbGlw\x07\x1b]52;c;?\x07" +
 		"\x1b[1;0;1;1;1;1*y" +
 		"\x1b[6n"))
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if got, want := string(h.pendingReplies), "\x1b[1;1R"; got != want {
-		t.Errorf("replies queued for the child = %q, want only %q", got, want)
+	const cursor = "\x1b[1;1R"
+	if got := readPipeUntil(t, pr, cursor); got != cursor {
+		t.Errorf("written to the child = %q, want only %q", got, cursor)
 	}
 }
 

@@ -154,24 +154,28 @@ type Screen struct {
 	// pendingClipboard are never both set. A later copy or refusal replaces
 	// the one still waiting; an empty or non-base64 payload (a clear) changes
 	// neither.
-	clipboardRefused  bool
-	MouseSGR          bool
-	FocusReporting    bool
-	AppKeypad         bool
-	ReverseVideo      bool
-	pendingWrap       bool
-	AppCursorKeys     bool
-	InsertMode        bool
-	LRMarginMode      bool
-	MousePixels       bool
-	LineFeedNewLine   bool
-	ReverseWrap       bool
-	curIsoProtected   bool
-	CursorHidden      bool
-	BracketedPaste    bool
-	allow80To132      bool
-	curProtected      bool
-	moreFix           bool
+	clipboardRefused bool
+	MouseSGR         bool
+	FocusReporting   bool
+	AppKeypad        bool
+	ReverseVideo     bool
+	pendingWrap      bool
+	AppCursorKeys    bool
+	InsertMode       bool
+	LRMarginMode     bool
+	MousePixels      bool
+	LineFeedNewLine  bool
+	ReverseWrap      bool
+	curIsoProtected  bool
+	CursorHidden     bool
+	BracketedPaste   bool
+	allow80To132     bool
+	curProtected     bool
+	moreFix          bool
+	// AllowScreenReport turns on the replies that put a title, an icon label,
+	// the OSC 52 selection or a DECRQCRA checksum into the program's input. Set
+	// it only when all output comes from a trusted program: any shown text can
+	// ask for them.
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool

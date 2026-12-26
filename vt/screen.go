@@ -9,8 +9,9 @@
 // 104, 105), hyperlinks (8), notifications and progress (9), theme colors (10
 // to 19, 110 to 119), the clipboard (52) and program status (7501). Of OSC 133
 // only mark A acts, ending unfinished OSC 7501 records; others are ignored. The
-// OSC 52 read-back and DECRQCRA answer only with [Screen.AllowScreenReport] on.
-// docs/non-goals.md lists what is left out on purpose.
+// OSC 52 read-back, DECRQCRA and the title reports (XTWINOPS 20 and 21) answer
+// only with [Screen.AllowScreenReport] on. docs/non-goals.md lists what is left
+// out on purpose.
 //
 // The screen buffer derives from github.com/tonistiigi/vt100 (MIT license).
 package vt

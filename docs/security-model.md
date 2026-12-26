@@ -72,4 +72,15 @@ Records never reach a client. The REST list and the status stream leave them out
 
 ## Replies that write into the PTY
 
-Two terminal features send their answer back into the program's input. They are the DECRQCRA rectangle checksum and the OSC 52 clipboard read-back. Both are answered only when `Screen.AllowScreenReport` is enabled, and they are off by default.
+A terminal answers a program's queries by writing into the program's input. Text that is only shown, such as a file read with `cat`, can hold the same queries, and at a shell prompt the answer stands where a typed command would.
+
+The answers to these four queries hold text or screen content that the shown text can choose:
+
+- the window title report, XTWINOPS 21
+- the icon label report, XTWINOPS 20
+- the OSC 52 clipboard read-back
+- the DECRQCRA rectangle checksum
+
+They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup.
+
+Every other answer consists of fixed text, numbers and hexadecimal digits.

@@ -96,7 +96,7 @@ func (s *sessionReap) teardownOnce() {
 	survivors := len(members)
 	var termed []int
 	for _, pid := range members {
-		if reapTerm(pid) {
+		if s.term(pid) {
 			termed = append(termed, pid)
 		}
 	}
@@ -104,7 +104,7 @@ func (s *sessionReap) teardownOnce() {
 	// Unconditional: a SIGTERM handler can fork and then exit, so the snapshot
 	// draining proves nothing about the domain.
 	s.waitGone(members, containGrace)
-	forced := s.killUntilGone(reapKill)
+	forced := s.killUntilGone(s.kill)
 
 	// Logged only when something was reclaimed.
 	s.log.Warn("terminal: session reap reclaimed escaped processes",

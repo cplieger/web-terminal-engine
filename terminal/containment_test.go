@@ -4,10 +4,40 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+// The cgroup path looks again before it signals, as the marker path does: a pid
+// its cgroup.procs no longer lists belongs to somebody else.
+func TestContainmentSignalSparesAPidThatLeft(t *testing.T) {
+	sc := &sessionCgroup{dir: t.TempDir()}
+	list := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(sc.dir, "cgroup.procs"), []byte(content), 0o600); err != nil {
+			t.Fatalf("write cgroup.procs: %v", err)
+		}
+	}
+	p := startStranger(t)
+
+	list("")
+	if signalMember(p.Process.Pid, unix.SIGTERM, sc.holds) {
+		t.Error("the signal was reported as sent to a pid the cgroup does not list")
+	}
+	time.Sleep(100 * time.Millisecond) // a delivered signal needs a moment to act
+	requireRunning(t, p)
+
+	list(strconv.Itoa(p.Process.Pid) + "\n")
+	if !signalMember(p.Process.Pid, unix.SIGTERM, sc.holds) {
+		t.Error("no signal reached a pid the cgroup lists")
+	}
+}
 
 // TestSanitizeCgroupName pins the whitelist. A sanitized id becomes a directory
 // name under a root the server owns, so a traversal or an absolute path must be

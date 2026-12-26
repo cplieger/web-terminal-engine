@@ -60,7 +60,7 @@ func startMarked(t *testing.T, s *sessionReap, script string) *exec.Cmd {
 	t.Cleanup(func() {
 		// Debian's dash 0.5.12 forks even a lone `sleep 60`, so a one-pass
 		// kill races the shell's fork and orphans the sleep.
-		s.killUntilGone(reapKill)
+		s.killUntilGone(s.kill)
 		if left := reapFindByMarker(s.marker); len(left) != 0 {
 			t.Errorf("marked tree still alive after cleanup: %v", left)
 		}
@@ -346,7 +346,7 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 		if attempts == 1 {
 			return false
 		}
-		return reapKill(p)
+		return s.kill(p)
 	})
 
 	if left := reapFindByMarker(s.marker); len(left) != 0 {
@@ -576,6 +576,54 @@ func TestReapAliveRejectsAPidOutsideTheDomain(t *testing.T) {
 	}
 	if reapAlive(os.Getpid(), "") {
 		t.Fatal("an empty marker matched a process; that would make every domain universal")
+	}
+}
+
+// startStranger runs a process no session owns: it carries no marker, as a
+// process that took over a member's pid does.
+func startStranger(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start stranger: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	return cmd
+}
+
+// requireRunning fails when cmd's process has ended. It asks through the
+// process's own state, because a killed child stays visible as a zombie.
+func requireRunning(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
+	if err != nil {
+		t.Fatalf("read the stranger's state: %v", err)
+	}
+	if statExecPhase(stat) == phaseGone {
+		t.Errorf("process %d of another owner was ended", cmd.Process.Pid)
+	}
+}
+
+// Between the scan and the signal a member can exit and its pid can go to
+// another process. The signal must look again, or it ends that one.
+func TestReapSignalSparesAPidThatChangedHands(t *testing.T) {
+	s, _ := newTestReap(t)
+	for name, signal := range map[string]func(int) bool{
+		"SIGTERM": s.term,
+		"SIGKILL": s.kill,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stranger := startStranger(t)
+			if signal(stranger.Process.Pid) {
+				t.Error("the signal was reported as sent")
+			}
+			time.Sleep(100 * time.Millisecond) // a delivered signal needs a moment to act
+			requireRunning(t, stranger)
+		})
 	}
 }
 

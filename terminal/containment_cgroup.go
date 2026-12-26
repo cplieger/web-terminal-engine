@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -439,23 +440,18 @@ func eventsPopulated(body string) bool {
 }
 
 // termLive sends SIGTERM to every live member and returns the pids signalled.
-//
-// A pidfd keeps signalling tied to the opened process even if its numeric PID
-// is reused after the open.
 func (s *sessionCgroup) termLive() []int {
 	var sent []int
 	for _, pid := range s.liveProcs() {
-		pidfd, err := unix.PidfdOpen(pid, 0)
-		if err != nil {
-			continue // already gone
-		}
-		if err := unix.PidfdSendSignal(pidfd, unix.SIGTERM, nil, 0); err == nil {
+		if signalMember(pid, unix.SIGTERM, s.holds) {
 			sent = append(sent, pid)
 		}
-		_ = unix.Close(pidfd)
 	}
 	return sent
 }
+
+// holds reports whether pid is in this cgroup or a sub-cgroup right now.
+func (s *sessionCgroup) holds(pid int) bool { return slices.Contains(s.liveProcs(), pid) }
 
 // killAll is the backstop: cgroup.kill SIGKILLs every member of this cgroup and
 // of every descendant in one write, and the kernel documents it as handling

@@ -218,21 +218,29 @@ func reapAlive(pid int, marker string) bool {
 	return reapMembership(pid, []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)) != reapOutside
 }
 
-// reapTerm sends SIGTERM to pid and reapKill sends SIGKILL; each reports
-// whether the kernel accepted the signal.
-//
-// sessionCgroup.termLive documents why reapSignal uses a pidfd.
-func reapTerm(pid int) bool { return reapSignal(pid, unix.SIGTERM) }
+// term sends SIGTERM to a member of this domain and kill sends SIGKILL; each
+// reports whether the kernel accepted the signal.
+func (s *sessionReap) term(pid int) bool { return signalMember(pid, unix.SIGTERM, s.holds) }
 
-func reapKill(pid int) bool { return reapSignal(pid, unix.SIGKILL) }
+func (s *sessionReap) kill(pid int) bool { return signalMember(pid, unix.SIGKILL, s.holds) }
 
-func reapSignal(pid int, sig unix.Signal) bool {
+// holds reports whether pid is a proven member: one caught mid-execve is not,
+// and the next scan finds it.
+func (s *sessionReap) holds(pid int) bool {
+	return reapMembership(pid, []byte(reapMarkerEnv+"="+s.marker), make([]byte, reapEnvMaxBytes)) == reapMember
+}
+
+// signalMember signals pid if holds(pid) is still true once a pidfd pins the
+// process. A member can exit after the scan that listed it and its pid can go to
+// a stranger. Asked before the open, holds could be about another process than
+// the one signalled.
+func signalMember(pid int, sig unix.Signal, holds func(pid int) bool) bool {
 	pidfd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
 		return false // gone, or no descriptor to signal through
 	}
 	defer func() { _ = unix.Close(pidfd) }()
-	return unix.PidfdSendSignal(pidfd, sig, nil, 0) == nil
+	return holds(pid) && unix.PidfdSendSignal(pidfd, sig, nil, 0) == nil
 }
 
 // reapResident sums the resident memory of the given pids, in bytes.

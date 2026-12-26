@@ -114,7 +114,7 @@ func Run(ctx context.Context, opts *Options) (*Result, error) {
 		Background: vt.RGB(0xff, 0xff, 0xff),
 		Cursor:     vt.RGB(0, 0, 0),
 	}))
-	screen.AllowScreenReport = true // enable DECRQCRA so esctest can read the screen back
+	screen.AllowScreenReport = true // esctest reads the screen back with DECRQCRA and asks for the titles
 
 	done := make(chan struct{})
 	go func() {

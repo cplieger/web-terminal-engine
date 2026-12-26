@@ -457,6 +457,7 @@ func TestTitleSetHexInvalidFallsBackToRaw(t *testing.T) {
 // With query-hex (mode 1) on, the WINOP 21 title report is hex-encoded.
 func TestTitleQueryHexEncodes(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b]2;ab\x07")) // title "ab" (set-hex off)
 	s.Write([]byte("\x1b[>1t"))      // XTSMTITLE query-hex
 	s.response = nil
@@ -506,6 +507,32 @@ func TestWindowTitleDropsUnsafeRunes(t *testing.T) {
 			s.Write([]byte(c.seq))
 			if s.Title != c.want {
 				t.Errorf("Title = %q, want %q", s.Title, c.want)
+			}
+		})
+	}
+}
+
+// The title and icon label reports are gated: with AllowScreenReport off (the
+// default) shown text cannot set a title that reads like a command and have the
+// report put it at a shell prompt.
+func TestTitleReportsGatedOff(t *testing.T) {
+	cases := []struct{ name, set, query, wantOn string }{
+		{"window title", "\x1b]2;echo hi\x07", "\x1b[21t", "\x1b]lecho hi\x1b\\"},
+		{"icon label", "\x1b]1;echo hi\x07", "\x1b[20t", "\x1b]Lecho hi\x1b\\"},
+		{"window title, query-hex", "\x1b[>1t\x1b]2;echo hi\x07", "\x1b[21t", "\x1b]l6563686f206869\x1b\\"},
+		{"icon label, query-hex", "\x1b[>1t\x1b]1;echo hi\x07", "\x1b[20t", "\x1b]L6563686f206869\x1b\\"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := New(2, 10)
+			s.Write([]byte(c.set + c.query))
+			if got := string(s.TakeResponse()); got != "" {
+				t.Errorf("report with AllowScreenReport off = %q, want none", got)
+			}
+			s.AllowScreenReport = true
+			s.Write([]byte(c.query))
+			if got := string(s.TakeResponse()); got != c.wantOn {
+				t.Errorf("report with AllowScreenReport on = %q, want %q", got, c.wantOn)
 			}
 		})
 	}
@@ -583,6 +610,7 @@ func TestTitleReportStripsControlRunes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(2, 10)
+			s.AllowScreenReport = true
 			s.Write([]byte("\x1b[>0t")) // XTSMTITLE set-hex on (admits raw bytes)
 			s.Write([]byte(tc.setSeq))
 			s.response = nil
@@ -599,6 +627,7 @@ func TestTitleReportStripsControlRunes(t *testing.T) {
 // PTY input, still holds no CR, LF or bidi control.
 func TestTitleReportStripsAssignedTitle(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	s.Title = "a\r\nb\u202ec"
 	s.Write([]byte("\x1b[21t"))
 	if got, want := string(s.response), "\x1b]labc\x1b\\"; got != want {

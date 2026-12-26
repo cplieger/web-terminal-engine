@@ -9,8 +9,9 @@
 // 104, 105), hyperlinks (8), notifications and progress (9), theme colors (10
 // to 19, 110 to 119), the clipboard (52) and program status (7501). Of OSC 133
 // only mark A acts, ending unfinished OSC 7501 records; others are ignored. The
-// OSC 52 read-back and DECRQCRA answer only with [Screen.AllowScreenReport] on.
-// docs/non-goals.md lists what is left out on purpose.
+// OSC 52 read-back, DECRQCRA and the title reports (XTWINOPS 20 and 21) answer
+// only with [Screen.AllowScreenReport] on. docs/non-goals.md lists what is left
+// out on purpose.
 //
 // The screen buffer derives from github.com/tonistiigi/vt100 (MIT license).
 package vt
@@ -153,24 +154,28 @@ type Screen struct {
 	// pendingClipboard are never both set. A later copy or refusal replaces
 	// the one still waiting; an empty or non-base64 payload (a clear) changes
 	// neither.
-	clipboardRefused  bool
-	MouseSGR          bool
-	FocusReporting    bool
-	AppKeypad         bool
-	ReverseVideo      bool
-	pendingWrap       bool
-	AppCursorKeys     bool
-	InsertMode        bool
-	LRMarginMode      bool
-	MousePixels       bool
-	LineFeedNewLine   bool
-	ReverseWrap       bool
-	curIsoProtected   bool
-	CursorHidden      bool
-	BracketedPaste    bool
-	allow80To132      bool
-	curProtected      bool
-	moreFix           bool
+	clipboardRefused bool
+	MouseSGR         bool
+	FocusReporting   bool
+	AppKeypad        bool
+	ReverseVideo     bool
+	pendingWrap      bool
+	AppCursorKeys    bool
+	InsertMode       bool
+	LRMarginMode     bool
+	MousePixels      bool
+	LineFeedNewLine  bool
+	ReverseWrap      bool
+	curIsoProtected  bool
+	CursorHidden     bool
+	BracketedPaste   bool
+	allow80To132     bool
+	curProtected     bool
+	moreFix          bool
+	// AllowScreenReport turns on the replies that put a title, an icon label,
+	// the OSC 52 selection or a DECRQCRA checksum into the program's input. Set
+	// it only when all output comes from a trusted program: any shown text can
+	// ask for them.
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool

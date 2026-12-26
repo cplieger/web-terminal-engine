@@ -4,6 +4,12 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## The title reports need `AllowScreenReport`
+
+A `vt.Screen` now answers the icon label and window title reports (XTWINOPS 20 and 21) only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. A program in a session of the `terminal` package that asks for its title gets no answer.
+
+1. Go code that uses `vt` directly and needs these reports sets `screen.AllowScreenReport = true`. The same switch turns on the OSC 52 read-back and DECRQCRA, so set it only for trusted output.
+
 ## The Go module builds for Linux only
 
 The Go module now builds only for Linux: the code that let it compile on other systems is gone, along with its tests. Nothing changes on Linux. The npm package, which runs in the browser, is unchanged.

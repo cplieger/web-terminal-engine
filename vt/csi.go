@@ -809,9 +809,9 @@ func (s *Screen) windowManipulation() {
 	case 19: // report screen size in characters (no separate window chrome here)
 		s.response = fmt.Appendf(s.response, "\x1b[9;%d;%dt", s.Height, s.Width)
 	case 20: // report icon label: OSC L <icon> ST
-		s.response = fmt.Appendf(s.response, "\x1b]L%s\x1b\\", s.encodeTitle(s.iconTitle))
+		s.reportTitle('L', s.iconTitle)
 	case 21: // report window title: OSC l <title> ST
-		s.response = fmt.Appendf(s.response, "\x1b]l%s\x1b\\", s.encodeTitle(s.Title))
+		s.reportTitle('l', s.Title)
 	case 22: // push icon and/or window title onto the respective stack
 		s.pushTitle(s.paramVal(1, 0))
 	case 23: // pop icon and/or window title from the respective stack
@@ -824,6 +824,15 @@ func (s *Screen) windowManipulation() {
 			s.linesPerPage = s.paramVal(0, 0)
 		}
 	}
+}
+
+// reportTitle answers XTWINOPS 20 and 21, only with AllowScreenReport: any
+// output can set the title, and the report is PTY input.
+func (s *Screen) reportTitle(kind byte, title string) {
+	if !s.AllowScreenReport {
+		return
+	}
+	s.response = fmt.Appendf(s.response, "\x1b]%c%s\x1b\\", kind, s.encodeTitle(title))
 }
 
 // setTitleModes implements XTSMTITLE (CSI > Pm t, set=true) and XTRMTITLE

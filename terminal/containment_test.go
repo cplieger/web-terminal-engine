@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,29 +15,46 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The cgroup path looks again before it signals, as the marker path does: a pid
-// its cgroup.procs no longer lists belongs to somebody else.
-func TestContainmentSignalSparesAPidThatLeft(t *testing.T) {
+func TestContainmentTermLiveEndsWhatIsListed(t *testing.T) {
 	sc := &sessionCgroup{dir: t.TempDir()}
-	list := func(content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(sc.dir, "cgroup.procs"), []byte(content), 0o600); err != nil {
-			t.Fatalf("write cgroup.procs: %v", err)
+	member, stranger := startStranger(t), startStranger(t)
+	pid := member.Process.Pid
+	if err := os.WriteFile(filepath.Join(sc.dir, "cgroup.procs"), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		t.Fatalf("write cgroup.procs: %v", err)
+	}
+
+	if got := sc.termLive(); !slices.Equal(got, []int{pid}) {
+		t.Fatalf("termLive() = %v, want the listed pid %d", got, pid)
+	}
+	if got := endedBy(t, member); got != unix.SIGTERM {
+		t.Errorf("the member was ended by %v, want SIGTERM", got)
+	}
+	requireUntouched(t, stranger)
+}
+
+// A pid that has left the cgroup when its pidfd is open may be a stranger's. A
+// fifo stands in for cgroup.procs, so the second read can differ from the first.
+func TestContainmentTermLiveSparesAPidThatLeft(t *testing.T) {
+	sc := &sessionCgroup{dir: t.TempDir()}
+	procs := filepath.Join(sc.dir, "cgroup.procs")
+	if err := unix.Mkfifo(procs, 0o600); err != nil {
+		t.Fatalf("make the fifo: %v", err)
+	}
+	stranger := startStranger(t)
+	pid := stranger.Process.Pid
+	before := pidfdsOf(pid)
+	go func() {
+		_ = os.WriteFile(procs, []byte(strconv.Itoa(pid)+"\n"), 0o600)
+		for deadline := time.Now().Add(2 * time.Second); pidfdsOf(pid) == before && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
 		}
-	}
-	p := startStranger(t)
+		_ = os.WriteFile(procs, nil, 0o600)
+	}()
 
-	list("")
-	if signalMember(p.Process.Pid, unix.SIGTERM, sc.holds) {
-		t.Error("the signal was reported as sent to a pid the cgroup does not list")
+	if got := sc.termLive(); len(got) != 0 {
+		t.Errorf("termLive() = %v, want nothing signalled", got)
 	}
-	time.Sleep(100 * time.Millisecond) // a delivered signal needs a moment to act
-	requireRunning(t, p)
-
-	list(strconv.Itoa(p.Process.Pid) + "\n")
-	if !signalMember(p.Process.Pid, unix.SIGTERM, sc.holds) {
-		t.Error("no signal reached a pid the cgroup lists")
-	}
+	requireUntouched(t, stranger)
 }
 
 // TestSanitizeCgroupName pins the whitelist. A sanitized id becomes a directory

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -21,6 +22,10 @@ const (
 
 	// reapStatusMaxBytes bounds the /proc/<pid>/status read for VmRSS and state.
 	reapStatusMaxBytes = 4 << 10
+
+	// signalBatch bounds the pidfds open at once: a session's tree can outgrow
+	// this process's descriptor limit, which every session shares.
+	signalBatch = 64
 )
 
 // reapFindByMarker returns every live pid whose environment carries marker.
@@ -34,7 +39,6 @@ func reapFindByMarker(marker string) []int {
 	if marker == "" {
 		return nil
 	}
-	want := []byte(reapMarkerEnv + "=" + marker)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
@@ -46,7 +50,12 @@ func reapFindByMarker(marker string) []int {
 			pids = append(pids, pid)
 		}
 	}
-	scratch := make([]byte, reapEnvMaxBytes)
+	return reapMembersAmong(pids, marker)
+}
+
+// reapMembersAmong returns those of pids that carry marker now.
+func reapMembersAmong(pids []int, marker string) []int {
+	want, scratch := []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)
 	return collectMembers(pids, func(pid int) reapState {
 		return reapMembership(pid, want, scratch)
 	}, containGrace)
@@ -206,11 +215,9 @@ func readProcBounded(path string, limit int64) ([]byte, bool) {
 
 // reapAlive reports whether pid is still a live member of this domain.
 //
-// Re-checks the marker rather than merely testing existence, which is the
-// pid-recycle guard: between two polls a pid can exit and be reused by an
-// unrelated process, and treating that as "still draining" would stall teardown
-// while treating it as ours would signal a stranger. A pid mid-execve counts as
-// alive, so the caller's next poll reads its settled image.
+// Re-checks the marker rather than merely testing existence: a pid that an
+// unrelated process took over between two polls would stall teardown. A pid
+// mid-execve counts as alive, so the caller's next poll reads its settled image.
 func reapAlive(pid int, marker string) bool {
 	if marker == "" {
 		return false
@@ -218,29 +225,45 @@ func reapAlive(pid int, marker string) bool {
 	return reapMembership(pid, []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)) != reapOutside
 }
 
-// term sends SIGTERM to a member of this domain and kill sends SIGKILL; each
-// reports whether the kernel accepted the signal.
-func (s *sessionReap) term(pid int) bool { return signalMember(pid, unix.SIGTERM, s.holds) }
+// term sends SIGTERM and kill SIGKILL to those of pids that are members of this
+// domain; each returns the pids the kernel accepted the signal for.
+func (s *sessionReap) term(pids []int) []int { return s.signal(pids, unix.SIGTERM) }
 
-func (s *sessionReap) kill(pid int) bool { return signalMember(pid, unix.SIGKILL, s.holds) }
+func (s *sessionReap) kill(pids []int) []int { return s.signal(pids, unix.SIGKILL) }
 
-// holds reports whether pid is a proven member: one caught mid-execve is not,
-// and the next scan finds it.
-func (s *sessionReap) holds(pid int) bool {
-	return reapMembership(pid, []byte(reapMarkerEnv+"="+s.marker), make([]byte, reapEnvMaxBytes)) == reapMember
+func (s *sessionReap) signal(pids []int, sig unix.Signal) []int {
+	return signalMembers(pids, sig, func(batch []int) []int {
+		return reapMembersAmong(batch, s.marker)
+	})
 }
 
-// signalMember signals pid if holds(pid) is still true once a pidfd pins the
-// process. A member can exit after the scan that listed it and its pid can go to
-// a stranger. Asked before the open, holds could be about another process than
-// the one signalled.
-func signalMember(pid int, sig unix.Signal, holds func(pid int) bool) bool {
-	pidfd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return false // gone, or no descriptor to signal through
+// signalMembers signals those of pids that members still names once a pidfd
+// pins each process, and returns the pids the kernel accepted. A process can
+// exit after the scan that listed it and its pid can go to a stranger. Asked
+// before the pidfds are open, members could speak of another process than the
+// one signalled.
+func signalMembers(pids []int, sig unix.Signal, members func(batch []int) []int) []int {
+	var sent []int
+	for batch := range slices.Chunk(pids, signalBatch) {
+		var fds []int
+		pinned := make(map[int]int, len(batch))
+		for _, pid := range batch {
+			if fd, err := unix.PidfdOpen(pid, 0); err == nil {
+				fds = append(fds, fd)
+				pinned[pid] = fd
+			}
+		}
+		for _, pid := range members(batch) {
+			if fd, ok := pinned[pid]; ok && unix.PidfdSendSignal(fd, sig, nil, 0) == nil {
+				sent = append(sent, pid)
+			}
+			delete(pinned, pid) // a pid named twice is signalled once
+		}
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
 	}
-	defer func() { _ = unix.Close(pidfd) }()
-	return holds(pid) && unix.PidfdSendSignal(pidfd, sig, nil, 0) == nil
+	return sent
 }
 
 // reapResident sums the resident memory of the given pids, in bytes.

@@ -8,12 +8,16 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // newTestReap builds a reap domain with a captured logger, matching what
@@ -332,8 +336,7 @@ func TestReapTeardownSIGTERMsAChildBornInTheSettleWindow(t *testing.T) {
 	}
 }
 
-// A failed SIGKILL send must leave the pid owed: recording it as signalled
-// would make the next scan look settled and return with the process alive.
+// A failed SIGKILL send must leave the pid owed, or the process stays alive.
 func TestReapKillRetriesAFailedSend(t *testing.T) {
 	t.Parallel()
 	s, rec := newTestReap(t)
@@ -341,12 +344,12 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 	pid := waitForMembers(t, s, 1)[0]
 
 	attempts := 0
-	forced := s.killUntilGone(func(p int) bool {
+	forced := s.killUntilGone(func(pids []int) []int {
 		attempts++
 		if attempts == 1 {
-			return false
+			return nil
 		}
-		return s.kill(p)
+		return s.kill(pids)
 	})
 
 	if left := reapFindByMarker(s.marker); len(left) != 0 {
@@ -368,7 +371,7 @@ func TestReapKillLogsWhatItCouldNotEnd(t *testing.T) {
 	startMarked(t, s, `exec sleep 60`)
 	pid := waitForMembers(t, s, 1)[0]
 
-	forced := s.killUntilGone(func(int) bool { return false })
+	forced := s.killUntilGone(func([]int) []int { return nil })
 
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
 		t.Errorf("forced = %v, want only %d, which SIGTERM did not end", forced, pid)
@@ -395,16 +398,16 @@ func TestReapKillReportsAMemberThatOutlivesAnAcceptedKill(t *testing.T) {
 	pid := waitForMembers(t, s, 1)[0]
 
 	sends := 0
-	forced := s.killUntilGone(func(int) bool {
+	forced := s.killUntilGone(func(pids []int) []int {
 		sends++
-		return true
+		return pids
 	})
 
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
 		t.Errorf("forced = %v, want only %d", forced, pid)
 	}
-	if sends != 1 {
-		t.Errorf("sends = %d, want 1: an accepted kill is not resent", sends)
+	if sends != reapKillRounds {
+		t.Errorf("sends = %d, want one in each of %d rounds: a new member can have a killed one's pid", sends, reapKillRounds)
 	}
 	attrs, ok := rec.find("terminal: session reap could not end escaped processes")
 	if !ok {
@@ -595,35 +598,97 @@ func startStranger(t *testing.T) *exec.Cmd {
 	return cmd
 }
 
-// requireRunning fails when cmd's process has ended. It asks through the
-// process's own state, because a killed child stays visible as a zombie.
-func requireRunning(t *testing.T, cmd *exec.Cmd) {
+// requireUntouched fails when a signal reached cmd's process. It ends the
+// process with SIGUSR1 and reads what ended it: the first fatal signal counts.
+func requireUntouched(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
-	if err != nil {
-		t.Fatalf("read the stranger's state: %v", err)
+	if err := cmd.Process.Signal(unix.SIGUSR1); err != nil {
+		t.Fatalf("signal the stranger: %v", err)
 	}
-	if statExecPhase(stat) == phaseGone {
-		t.Errorf("process %d of another owner was ended", cmd.Process.Pid)
+	if got := endedBy(t, cmd); got != unix.SIGUSR1 {
+		t.Errorf("a process of another owner was ended by %v", got)
 	}
+}
+
+// endedBy waits for cmd's process and returns the signal that ended it.
+func endedBy(t *testing.T, cmd *exec.Cmd) unix.Signal {
+	t.Helper()
+	_ = cmd.Wait()
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		t.Fatalf("the process ended with %v, want a signal", cmd.ProcessState)
+	}
+	return status.Signal()
+}
+
+// pidfdsOf counts the descriptors of this process that pin pid.
+func pidfdsOf(pid int) int {
+	files, _ := filepath.Glob("/proc/self/fdinfo/*")
+	n := 0
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), "\nPid:\t"+strconv.Itoa(pid)+"\n") {
+			n++
+		}
+	}
+	return n
 }
 
 // Between the scan and the signal a member can exit and its pid can go to
 // another process. The signal must look again, or it ends that one.
 func TestReapSignalSparesAPidThatChangedHands(t *testing.T) {
 	s, _ := newTestReap(t)
-	for name, signal := range map[string]func(int) bool{
+	for name, signal := range map[string]func([]int) []int{
 		"SIGTERM": s.term,
 		"SIGKILL": s.kill,
 	} {
 		t.Run(name, func(t *testing.T) {
 			stranger := startStranger(t)
-			if signal(stranger.Process.Pid) {
-				t.Error("the signal was reported as sent")
+			if got := signal([]int{stranger.Process.Pid}); len(got) != 0 {
+				t.Errorf("signalled %v, want nothing", got)
 			}
-			time.Sleep(100 * time.Millisecond) // a delivered signal needs a moment to act
-			requireRunning(t, stranger)
+			requireUntouched(t, stranger)
 		})
+	}
+}
+
+// Asked before the pidfd is open, membership could be about a process that is
+// gone when the pidfd opens on its pid's next owner.
+func TestSignalMembersPinsBeforeItAsks(t *testing.T) {
+	p := startStranger(t)
+	pid := p.Process.Pid
+	before := pidfdsOf(pid) // os/exec holds one of its own
+	during := 0
+	sent := signalMembers([]int{pid}, unix.SIGTERM, func([]int) []int {
+		during = pidfdsOf(pid)
+		return nil
+	})
+	if during != before+1 {
+		t.Errorf("pidfds while membership is asked = %d, want %d", during, before+1)
+	}
+	if after := pidfdsOf(pid); after != before {
+		t.Errorf("pidfds afterwards = %d, want %d: one is left open", after, before)
+	}
+	if len(sent) != 0 {
+		t.Errorf("signalled %v, want nothing", sent)
+	}
+	requireUntouched(t, p)
+}
+
+// A tree larger than one batch is signalled whole, and a pid listed twice once.
+func TestSignalMembersReachesEveryBatch(t *testing.T) {
+	first, last := startStranger(t), startStranger(t)
+	pids := slices.Repeat([]int{first.Process.Pid}, signalBatch)
+	pids = append(pids, last.Process.Pid)
+
+	sent := signalMembers(pids, unix.SIGTERM, func(batch []int) []int { return batch })
+
+	if want := []int{first.Process.Pid, last.Process.Pid}; !slices.Equal(sent, want) {
+		t.Fatalf("signalled %v, want %v", sent, want)
+	}
+	for _, cmd := range []*exec.Cmd{first, last} {
+		if got := endedBy(t, cmd); got != unix.SIGTERM {
+			t.Errorf("process %d was ended by %v, want SIGTERM", cmd.Process.Pid, got)
+		}
 	}
 }
 

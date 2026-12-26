@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -441,17 +440,8 @@ func eventsPopulated(body string) bool {
 
 // termLive sends SIGTERM to every live member and returns the pids signalled.
 func (s *sessionCgroup) termLive() []int {
-	var sent []int
-	for _, pid := range s.liveProcs() {
-		if signalMember(pid, unix.SIGTERM, s.holds) {
-			sent = append(sent, pid)
-		}
-	}
-	return sent
+	return signalMembers(s.liveProcs(), unix.SIGTERM, func([]int) []int { return s.liveProcs() })
 }
-
-// holds reports whether pid is in this cgroup or a sub-cgroup right now.
-func (s *sessionCgroup) holds(pid int) bool { return slices.Contains(s.liveProcs(), pid) }
 
 // killAll is the backstop: cgroup.kill SIGKILLs every member of this cgroup and
 // of every descendant in one write, and the kernel documents it as handling

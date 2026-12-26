@@ -94,12 +94,7 @@ func (s *sessionReap) teardownOnce() {
 
 	residentBytes := reapResident(members)
 	survivors := len(members)
-	var termed []int
-	for _, pid := range members {
-		if s.term(pid) {
-			termed = append(termed, pid)
-		}
-	}
+	termed := s.term(members)
 
 	// Unconditional: a SIGTERM handler can fork and then exit, so the snapshot
 	// draining proves nothing about the domain.
@@ -118,11 +113,11 @@ func (s *sessionReap) teardownOnce() {
 // killUntilGone SIGKILLs every member through kill and rescans until a scan
 // finds the domain empty, for at most reapKillRounds rounds, and returns every
 // pid it found alive. A member can fork between scan and kill, and an accepted
-// signal is not an exit, so only an empty scan returns early. Logs what it
-// could not end.
-func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]struct{}) {
+// signal is not an exit, so only an empty scan returns early. Each round
+// signals all it finds: a new member can have the pid of one killed before.
+// Logs what it could not end.
+func (s *sessionReap) killUntilGone(kill func(pids []int) []int) (forced map[int]struct{}) {
 	forced = map[int]struct{}{}
-	sent := map[int]struct{}{}
 	for range reapKillRounds {
 		left := reapFindByMarker(s.marker)
 		if len(left) == 0 {
@@ -130,10 +125,8 @@ func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]str
 		}
 		for _, pid := range left {
 			forced[pid] = struct{}{}
-			if _, done := sent[pid]; !done && kill(pid) {
-				sent[pid] = struct{}{}
-			}
 		}
+		kill(left)
 		s.waitGone(left, containGrace)
 	}
 	if left := reapFindByMarker(s.marker); len(left) != 0 {

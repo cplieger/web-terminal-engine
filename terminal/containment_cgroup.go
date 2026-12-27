@@ -64,10 +64,7 @@ func NewContainment(root CgroupRoot, prefix string, log *slog.Logger) (*Containm
 	if err := c.probeSpawn(); err != nil {
 		return nil, fmt.Errorf("%w: %w", errContainmentUnsupported, err)
 	}
-	if err := c.vacateRoot(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errContainmentUnsupported, err)
-	}
-	if err := c.delegate(); err != nil {
+	if err := claimRoot(c.vacateRoot, c.delegate); err != nil {
 		return nil, fmt.Errorf("%w: %w", errContainmentUnsupported, err)
 	}
 	if err := c.verifyControllerFiles(); err != nil {
@@ -102,6 +99,29 @@ func (c *Containment) verifyOwnRoot() error {
 		}
 	}
 	return nil
+}
+
+// claimRootTries and claimRootPause bound claimRoot to about a second.
+const (
+	claimRootTries = 20
+	claimRootPause = 50 * time.Millisecond
+)
+
+// claimRoot empties the root and enables its controllers, which the kernel
+// refuses with EBUSY while a process is in it. One can join between the two
+// steps, as a container's health check does at the start, so a refusal for that
+// reason is tried again.
+func claimRoot(vacate, enable func() error) error {
+	for try := 1; ; try++ {
+		if err := vacate(); err != nil {
+			return err
+		}
+		err := enable()
+		if !errors.Is(err, syscall.EBUSY) || try == claimRootTries {
+			return err
+		}
+		time.Sleep(claimRootPause)
+	}
 }
 
 // vacateRoot moves every process in the delegated root into the server leaf.

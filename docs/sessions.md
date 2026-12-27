@@ -235,7 +235,7 @@ The engine spawns every session with one unguessable environment variable, `WT_S
 This needs no capability, no cgroup, no mount and no PID namespace. In an unprivileged container, reclaiming a `setsid()` escapee took 354 ms, and a full scan of 17,547 processes took about 81 ms. Reaping is always on, with four limits:
 
 - A descendant that `execve`s with a deliberately emptied environment escapes it.
-- A process that made itself unreadable escapes it unless the server has `CAP_SYS_PTRACE`, because the kernel then hides its environment. `ssh-agent` does this to protect its keys. A session in its own cgroup, as `WithContainment` sets up, has neither of these two limits.
+- A process of another user, such as one started with `sudo`, or one that hides its environment, as `ssh-agent` does to protect its keys, escapes it unless the server has `CAP_SYS_PTRACE`. A session in its own cgroup, as `WithContainment` sets up, has neither of these two limits.
 - A tree that forks during teardown can outrun one scan. Each step scans again rather than reusing the first list, and the `SIGKILL` step repeats its scan until it finds no session process, up to eight times. A tree that keeps forking through all eight escapes it.
 - A process stuck in an uninterruptible kernel wait, shown as state `D` in `ps`, ends only when that wait does. A hung NFS or FUSE mount can cause this. Teardown stops waiting for it after the eighth scan.
 

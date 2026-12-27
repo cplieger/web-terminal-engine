@@ -1336,12 +1336,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       renderQueue.add(abs);
     }
 
-    // The cursor's row is built regardless of the budget: the caret overlay
-    // positions off the row element's offsetTop, so a backlog must never leave
-    // it floating over a not-yet-built row.
-    if (renderQueue.has(newCursorAbs) || !rowEls.has(newCursorAbs)) {
-      upsertRow(newCursorAbs);
-      renderQueue.delete(newCursorAbs);
+    if (!rowEls.has(newCursorAbs)) {
+      renderQueue.add(newCursorAbs);
     }
 
     // Drain live rows first so history replay cannot keep visible updates behind its backlog.
@@ -1359,18 +1355,28 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     belowWindow.sort((a, b) => b - a);
     // Drain the two arrays without copying the backlog on every frame.
     const drainRow = (abs: number): boolean => {
-      if (flushDrainedThisPass >= MAX_ROWS_PER_FRAME) {
+      const budgeted = abs !== newCursorAbs;
+      if (budgeted && flushDrainedThisPass >= MAX_ROWS_PER_FRAME) {
         return false;
       }
       upsertRow(abs);
       renderQueue.delete(abs);
-      flushDrainedThisPass++;
+      if (budgeted) {
+        flushDrainedThisPass++;
+      }
       return true;
     };
     for (const abs of inWindow) {
       if (!drainRow(abs)) {
         break;
       }
+    }
+    // The cursor's row is built outside the budget: the caret overlay positions
+    // off the row element's offsetTop, so a backlog must never leave it floating
+    // over a not-yet-built row. In its turn above when the budget reached it, so
+    // the rows before it append instead of looking for their place.
+    if (renderQueue.has(newCursorAbs)) {
+      drainRow(newCursorAbs);
     }
     for (const abs of belowWindow) {
       if (!drainRow(abs)) {
@@ -1710,8 +1716,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   }
 
   // insertRowInOrder places a freshly-created row element among output's
-  // children so they stay in ascending data-abs order. The common case (a new
-  // highest index) is an O(1) append; out-of-order inserts scan for the slot.
+  // children so they stay in ascending data-abs order. Live output appends, and
+  // history built newest first goes before the row built last; only the first row
+  // of a page searches.
   function insertRowInOrder(el: HTMLDivElement, abs: number): void {
     if (!output) {
       return;
@@ -1721,13 +1728,28 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       output.appendChild(el);
       return;
     }
-    for (const child of output.children) {
-      if (rowAbs(child as HTMLElement) > abs) {
-        output.insertBefore(el, child);
-        return;
+    const next = rowEls.get(abs + 1);
+    output.insertBefore(el, next?.parentElement === output ? next : firstChildAbove(abs));
+  }
+
+  // The first child past index `abs`, markers included, by binary search. The
+  // top-of-store marker has no index and sorts below every row.
+  function firstChildAbove(abs: number): Element | null {
+    if (!output) {
+      return null;
+    }
+    const kids = output.children;
+    let lo = 0;
+    let hi = kids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowAbs(kids[mid] as HTMLElement) > abs) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
       }
     }
-    output.appendChild(el);
+    return kids.item(lo);
   }
 
   function rowAbs(el: HTMLElement): number {

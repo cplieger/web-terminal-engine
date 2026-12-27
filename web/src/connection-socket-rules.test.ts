@@ -339,6 +339,15 @@ function spyRenderer(): Partial<FakeRenderer> {
   };
 }
 
+const NO_CLAIM = {
+  serverOldest: null,
+  paging: false,
+  sentHaveThrough: -1,
+  sentReplayMax: 100,
+  viewportAbs: 0,
+  following: true,
+};
+
 function installConsumer(extra: Partial<ConnectionCallbacks> = {}): void {
   onMessage = vi.fn<(msg: ServerMessage) => void>();
   onOpen = vi.fn<() => void>();
@@ -857,6 +866,38 @@ describe("connection: what a resume ack tells the store", () => {
     const third = latest();
     third.fireOpen();
     expect(asked(third)).toEqual({ haveThrough: -1, serverEpoch: 888 });
+  });
+
+  it("a resume's claim is one store's, also when the host binds another as it is asked", () => {
+    conn.dispose();
+    let store = new LineStore();
+    const other = new LineStore();
+    for (const [s, epoch, n] of [
+      [store, 777, 5],
+      [other, 888, 2],
+    ] as const) {
+      s.applyResumeAck({ ...NO_CLAIM, serverEpoch: epoch, committed: n });
+      s.applyScroll({ type: "scroll", firstIndex: 0, lines: Array.from({ length: n }, () => []) });
+    }
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps({
+          ...spyRenderer(),
+          boundStore: () => store,
+          getReplayBoundary: () => store.replayBoundary(),
+        }),
+        callbacks: {
+          ...baseCallbacks(),
+          getReplayMax: () => {
+            store = other;
+            return 100;
+          },
+        },
+      }),
+    );
+    const { sock } = openSession("switched");
+    const { haveThrough, serverEpoch } = controlsOfType(sock, "resume")[0]!;
+    expect({ haveThrough, serverEpoch }).toEqual({ haveThrough: 1, serverEpoch: 888 });
   });
 
   it("an ack hands the store the server's epoch", () => {

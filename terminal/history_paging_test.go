@@ -765,6 +765,19 @@ func TestResumeControl_absentHaveThroughReplaysFromTheStart(t *testing.T) {
 	}
 }
 
+// TestNewEpoch_exactInAPage pins that two processes' epochs differ after the page held
+// them as doubles.
+func TestNewEpoch_exactInAPage(t *testing.T) {
+	for range 1000 {
+		if e := newEpoch(); e == 0 || uint64(float64(e)) != e || e > 1<<53 {
+			t.Fatalf("epoch %d is no exact double", e)
+		}
+	}
+	if first, second := newEpoch(), newEpoch(); first == second {
+		t.Errorf("two processes got one epoch, %d", first)
+	}
+}
+
 // TestResumeControl_linesOfAnotherProcess pins what a resume's serverEpoch does: the
 // client discards another process's lines at the resumeAck, so this one replays all of
 // its own, whatever haveThrough claims. A value that names no process changes nothing.
@@ -773,7 +786,6 @@ func TestResumeControl_linesOfAnotherProcess(t *testing.T) {
 	defer h.Close()
 	h.screen = vt.New(3, 20)
 	fillRing(h, 5)
-	// The page holds the epoch as a double and prints it as JavaScript does.
 	own := strconv.FormatUint(h.bootEpoch, 10)
 	other := strconv.FormatUint(h.bootEpoch+1, 10)
 
@@ -789,6 +801,8 @@ func TestResumeControl_linesOfAnotherProcess(t *testing.T) {
 		{"null", "null", 2, 3, 2},
 		{"zero", "0", 2, 3, 2},
 		{"malformed", `"soon"`, 2, 3, 2},
+		{"a fraction", "1.5", 2, 3, 2},
+		{"negative", "-1", 2, 3, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client, cleanup := dualConn(t)

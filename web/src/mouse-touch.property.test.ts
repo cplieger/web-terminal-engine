@@ -283,7 +283,23 @@ const lateWhereTheFingerWas: Sequence = {
     { c: "dispose" },
   ],
 };
-// As above with the finger lifted unheard before the late events: its lift's
+// As above, but a second finger's start tells the terminal where the first one is, so
+// the late click is known to be the first one's.
+const lateWhereAnotherStartTold: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "known", known: false },
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "move", id: 1, dx: 8, dy: -14, cancelable: false },
+    { c: "down", id: 2, row: 0, y: 300 },
+    { c: "up", id: 2, cancelable: true, seen: true },
+    { c: "hidden" },
+    { c: "dispose" },
+  ],
+};
+// As lateOnUnheardMove with the finger lifted unheard before the late events: its lift's
 // own events then find its guard spent.
 const lateOnUnheardLift: Sequence = {
   history: false,
@@ -877,6 +893,10 @@ function replay(
         }
         fling = "none";
         unseen = false;
+        // A touch's start tells where the others are.
+        for (const f of fingers.values()) {
+          f.heardAt = { x: f.x, y: f.y };
+        }
         const x = 16 + 40 * cmd.id;
         const key = ++keys;
         fingers.set(cmd.id, {
@@ -1146,6 +1166,7 @@ describe("the mouse controller over generated touch input", SLOW, () => {
           [lateOnUnheardMove],
           [lateOnUnheardLift],
           [lateWhereTheFingerWas],
+          [lateWhereAnotherStartTold],
           [releasedWhileUnknown],
         ],
       },

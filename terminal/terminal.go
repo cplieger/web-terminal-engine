@@ -2706,7 +2706,7 @@ func fromOtherProcess(raw json.RawMessage, boot uint64) bool {
 // newEpoch names a server process: random, so that no clock can repeat it, and below
 // 2^53, since the client holds it as a double.
 func newEpoch() uint64 {
-	return 1 + rand.Uint64N(1<<53-1)
+	return 1 + rand.Uint64N(1<<53-1) //nolint:gosec // G404: a name, not a secret
 }
 
 // replayStart returns the index of the first line the resume replay carries:

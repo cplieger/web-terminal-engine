@@ -332,6 +332,7 @@ func TestIsAllDigits(t *testing.T) {
 
 func TestOSC5SpecialColorSetQueryReset(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	// OSC 5 sets special color 0 to pure green.
 	s.Write([]byte("\x1b]5;0;rgb:00/ff/00\x07"))
 	s.response = nil
@@ -352,6 +353,7 @@ func TestOSC5SpecialColorSetQueryReset(t *testing.T) {
 // OSC 105 with no index clears every special color and is a no-op on a fresh screen.
 func TestOSC105ResetAllSpecialColors(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	// Reset-all on a fresh Screen (nothing set) must be a no-op (nil-guard).
 	s.Write([]byte("\x1b]105\x07"))
 	// Set two special colors, then reset ALL with an empty OSC 105 payload.
@@ -371,6 +373,7 @@ func TestOSC105ResetAllSpecialColors(t *testing.T) {
 // setting overrides, it clears them and marks the palette changed.
 func TestOSC104ResetAllPalette(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	// Reset with no overrides set: nil-guard early return, nothing marked.
 	s.Write([]byte("\x1b]104\x07"))
 	if s.paletteChanged {
@@ -399,6 +402,7 @@ func TestOSC104ResetAllPalette(t *testing.T) {
 func TestOSC4PaletteIndexBounds(t *testing.T) {
 	t.Run("first_palette_slot", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]4;0;rgb:00/ff/00\x07\x1b]4;0;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -409,6 +413,7 @@ func TestOSC4PaletteIndexBounds(t *testing.T) {
 
 	t.Run("last_special_color_register", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]4;263;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -419,6 +424,7 @@ func TestOSC4PaletteIndexBounds(t *testing.T) {
 
 	t.Run("index_256_is_special_color_0", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		// Set through OSC 4's special-color range, read back through OSC 5.
 		if _, err := s.Write([]byte("\x1b]4;256;rgb:00/ff/00\x07\x1b]5;0;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
@@ -430,6 +436,7 @@ func TestOSC4PaletteIndexBounds(t *testing.T) {
 
 	t.Run("trailing_index_without_a_spec_is_ignored", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		// Untrusted output can end a pair list mid-pair; the dangling index has
 		// no spec to read.
 		if _, err := s.Write([]byte("\x1b]4;1;rgb:00/ff/00;2\x07\x1b]4;1;?\x07")); err != nil {
@@ -447,6 +454,7 @@ func TestOSC4PaletteIndexBounds(t *testing.T) {
 func TestOSC5SpecialColorIndexBounds(t *testing.T) {
 	t.Run("last_register", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]5;7;rgb:00/00/ff\x07\x1b]5;7;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -457,6 +465,7 @@ func TestOSC5SpecialColorIndexBounds(t *testing.T) {
 
 	t.Run("past_the_last_register_is_ignored", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]5;8;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -467,6 +476,7 @@ func TestOSC5SpecialColorIndexBounds(t *testing.T) {
 
 	t.Run("register_k_is_osc4_index_256_plus_k", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]5;1;rgb:ff/00/00\x07\x1b]4;257;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -477,6 +487,7 @@ func TestOSC5SpecialColorIndexBounds(t *testing.T) {
 
 	t.Run("trailing_index_without_a_spec_is_ignored", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]5;0;rgb:00/ff/00;1\x07\x1b]5;0;?\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -524,6 +535,7 @@ func TestOSCResetsAddressTheRequestedIndex(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(2, 10)
+			s.AllowScreenReport = true
 			if _, err := s.Write([]byte(tc.write)); err != nil {
 				t.Fatalf("write: %v", err)
 			}
@@ -558,6 +570,7 @@ func TestParseXColorAcceptsEveryDigitCount(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(2, 10)
+			s.AllowScreenReport = true
 			if _, err := s.Write([]byte("\x1b]4;1;" + tc.spec + "\x07\x1b]4;1;?\x07")); err != nil {
 				t.Fatalf("write: %v", err)
 			}
@@ -575,6 +588,7 @@ func TestParseXColorAcceptsEveryDigitCount(t *testing.T) {
 func TestOSCDynamicColorAdvancesOneSlotPerSpec(t *testing.T) {
 	t.Run("second_spec_addresses_the_next_slot", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		// Slot 10 is the default foreground, 11 the default background.
 		if _, err := s.Write([]byte("\x1b]10;#ff0000;#00ff00\x07")); err != nil {
 			t.Fatalf("write: %v", err)
@@ -591,6 +605,7 @@ func TestOSCDynamicColorAdvancesOneSlotPerSpec(t *testing.T) {
 
 	t.Run("the_walk_stops_after_the_last_slot", func(t *testing.T) {
 		s := New(2, 10)
+		s.AllowScreenReport = true
 		if _, err := s.Write([]byte("\x1b]19;#0000ff\x07")); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -821,6 +836,7 @@ func TestOSCColorQueries(t *testing.T) {
 	}
 	for _, tc := range cases {
 		s := New(5, 20)
+		s.AllowScreenReport = true
 		s.Write([]byte(tc.seq))
 		if got := string(s.response); got != tc.want {
 			t.Errorf("query %q -> %q, want %q", tc.seq, got, tc.want)
@@ -828,6 +844,7 @@ func TestOSCColorQueries(t *testing.T) {
 	}
 	// The OSC 11 set form produces no reply.
 	s := New(5, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b]11;rgb:ff/00/00\x1b\\"))
 	if len(s.response) != 0 {
 		t.Errorf("OSC 11 set produced a response %q, want none", s.response)
@@ -852,6 +869,7 @@ func TestOSCColorThemeConfigurable(t *testing.T) {
 	}
 
 	s := New(5, 20, WithTheme(theme))
+	s.AllowScreenReport = true
 	for seq, want := range map[string]string{
 		"\x1b]10;?\x1b\\": "\x1b]10;rgb:1111/2222/3333\x1b\\", // fg
 		"\x1b]11;?\x1b\\": "\x1b]11;rgb:4444/5555/6666\x1b\\", // bg

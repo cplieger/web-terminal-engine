@@ -316,6 +316,7 @@ func TestUnderlineStyleLastSGRDecides(t *testing.T) {
 // e.g. bright red fg (91) is reported as 91, not 39.
 func TestBrightColorRoundTrip(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[91m")) // bright red fg
 	s.response = nil
 	s.Write([]byte("\x1bP$qm\x1b\\")) // DECRQSS SGR

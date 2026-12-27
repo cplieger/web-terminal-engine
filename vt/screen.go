@@ -173,9 +173,10 @@ type Screen struct {
 	curProtected     bool
 	moreFix          bool
 	// AllowScreenReport turns on the replies that put a title, an icon label,
-	// the OSC 52 selection or a DECRQCRA checksum into the program's input. Set
-	// it only when all output comes from a trusted program: any shown text can
-	// ask for them.
+	// a color, the OSC 52 selection, the secondary device attributes, the macro
+	// space or an answer in DCS form into the program's input. Set it only when all output comes from a trusted program: any shown
+	// text can ask for them, and a shell can act on them
+	// (docs/security-model.md).
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool
@@ -288,10 +289,10 @@ type altScreenState struct {
 // Option configures a Screen at construction time. Pass options to New.
 type Option func(*Screen)
 
-// WithTheme sets the default foreground, background, and cursor colors the
-// screen reports on OSC 10/11/12 queries and restores on OSC 110/111/112 reset.
-// Consumers should pass their real rendering colors so color-probing apps see
-// the terminal's actual appearance. Defaults to DefaultTheme.
+// WithTheme sets the default foreground, background, and cursor colors, which
+// OSC 110/111/112 restore and which OSC 10/11/12 queries report while
+// [Screen.AllowScreenReport] is on. Consumers should pass their real rendering
+// colors. Defaults to DefaultTheme.
 func WithTheme(t Theme) Option {
 	return func(s *Screen) { s.theme = t }
 }

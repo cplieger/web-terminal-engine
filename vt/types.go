@@ -42,11 +42,11 @@ type Style struct {
 }
 
 // Theme holds the default foreground, background, and cursor colors a terminal
-// reports via OSC 10/11/12 queries and restores on OSC 110/111/112 reset — the
-// engine's analogue of xterm's -fg/-bg/-cr resources. Each color is packed
+// restores on OSC 110/111/112 reset, the engine's analogue of xterm's
+// -fg/-bg/-cr resources. [WithTheme] says when a query reports them. Each color is packed
 // 0xRRGGBB (use RGB to build one). A consumer sets these to its real rendering
-// colors via WithTheme so color-probing apps (light/dark detection, "reset to
-// default") see the terminal's actual appearance rather than a hardcoded guess.
+// colors via WithTheme, so what depends on them, such as the contrast floor and
+// "reset to default", matches the terminal's actual appearance.
 type Theme struct {
 	Foreground int32
 	Background int32
@@ -119,13 +119,14 @@ type ParserState struct {
 	numGroups uint8            // number of semicolon-separated groups
 	curParam  uint16           // current param being accumulated
 
-	pIntermed [maxIntermed]byte
-	numInterm uint8
-	utf8Len   uint8
-	utf8Got   uint8
-	pState    parserState
-	dcsFunc   dcsFunction
-	ignoring  bool // set when params overflow
+	pIntermed  [maxIntermed]byte
+	numInterm  uint8
+	utf8Len    uint8
+	utf8Got    uint8
+	pState     parserState
+	dcsFunc    dcsFunction
+	ignoring   bool // set when params overflow
+	paramDigit bool // a digit was given, which tells CSI ? 0 u from CSI ? u
 	// Private marker for CSI (?, >, <, !)
 	privateMarker byte
 	oscOverflow   bool // the OSC payload ran past its cap

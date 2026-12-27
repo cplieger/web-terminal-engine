@@ -148,8 +148,10 @@ var csiMain = [256]csiHandler{
 		switch s.privateMarker {
 		case 0:
 			s.restoreCursor()
-		case '?': // query current flags -> CSI ? flags u
-			s.reportKeyboardFlags()
+		case '?': // query current flags -> CSI ? flags u, which is no query itself
+			if !s.paramDigit {
+				s.reportKeyboardFlags()
+			}
 		case '>': // push flags (default 0)
 			s.pushKeyboardFlags(s.paramVal(0, 0))
 		case '<': // pop n entries (default 1)
@@ -158,13 +160,12 @@ var csiMain = [256]csiHandler{
 			s.setKeyboardFlags(s.paramVal(0, 0), s.paramVal(1, 1))
 		}
 	},
-	// XTVERSION (CSI > q) — report a generic terminal name so probing apps get
-	// an answer instead of stalling. Kept intentionally generic (no
-	// known-terminal name/version) so apps don't enable terminal-specific
-	// quirks. Plain CSI q is DECLL (load LEDs), which we don't support.
+	// XTVERSION (CSI > q) reports a generic terminal name, so apps enable no
+	// terminal-specific quirks. Plain CSI q is DECLL (load LEDs), which we don't
+	// support.
 	'q': func(s *Screen) {
 		if s.privateMarker == '>' {
-			s.response = append(s.response, "\x1bP>|web-terminal-engine\x1b\\"...)
+			s.reportDCS(">|web-terminal-engine")
 		}
 	},
 	// SM / DECSET — set modes
@@ -449,7 +450,7 @@ func (s *Screen) reportRectChecksum() {
 		}
 	}
 	checksum := (0x10000 - sum%0x10000) % 0x10000 // negated 16-bit ordinal sum
-	s.response = fmt.Appendf(s.response, "\x1bP%d!~%04X\x1b\\", pid, checksum)
+	s.reportDCS("%d!~%04X", pid, checksum)
 }
 
 // rectBounds resolves a 1-based rectangle (Pt;Pl;Pb;Pr, 0 = default) to 0-based
@@ -703,10 +704,13 @@ func (s *Screen) deviceAttributes() {
 		// Secondary DA (DA2): CSI > 64 ; Pv ; 0 c. 64 = VT525-class model (xterm
 		// at VT level 5); Pv is the firmware/patch level. daFirmwareVersion sits
 		// in xterm's plausible range so version-probing apps get a sane answer.
-		s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
+		// Its > sends output into the file 64 at a prompt without a line editor.
+		if s.AllowScreenReport && s.paramVal(0, 0) == 0 {
+			s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
+		}
 	case '=':
 		// Tertiary DA (DA3): DCS ! | <unit id> ST. A fixed all-zero site id.
-		s.response = append(s.response, "\x1bP!|00000000\x1b\\"...)
+		s.reportDCS("!|00000000")
 	default:
 		// Primary DA: CSI ? 65 ; ... c. 65 = VT525 conformance; the trailing
 		// list is xterm's default level-5 feature set:
@@ -782,9 +786,9 @@ func (s *Screen) windowManipulation() {
 	case 19: // report screen size in characters (no separate window chrome here)
 		s.response = fmt.Appendf(s.response, "\x1b[9;%d;%dt", s.Height, s.Width)
 	case 20: // report icon label: OSC L <icon> ST
-		s.response = fmt.Appendf(s.response, "\x1b]L%s\x1b\\", s.encodeTitle(s.iconTitle))
+		s.reportTitle('L', s.iconTitle)
 	case 21: // report window title: OSC l <title> ST
-		s.response = fmt.Appendf(s.response, "\x1b]l%s\x1b\\", s.encodeTitle(s.Title))
+		s.reportTitle('l', s.Title)
 	case 22: // push icon and/or window title onto the respective stack
 		s.pushTitle(s.paramVal(1, 0))
 	case 23: // pop icon and/or window title from the respective stack
@@ -797,6 +801,15 @@ func (s *Screen) windowManipulation() {
 			s.linesPerPage = s.paramVal(0, 0)
 		}
 	}
+}
+
+// reportTitle answers XTWINOPS 20 and 21, only with AllowScreenReport: any
+// output can set the title, and the report is PTY input.
+func (s *Screen) reportTitle(kind byte, title string) {
+	if !s.AllowScreenReport {
+		return
+	}
+	s.response = fmt.Appendf(s.response, "\x1b]%c%s\x1b\\", kind, s.encodeTitle(title))
 }
 
 // setTitleModes implements XTSMTITLE (CSI > Pm t, set=true) and XTRMTITLE
@@ -871,8 +884,8 @@ func (s *Screen) deviceStatusReport() {
 // cursor-position report (DECXCPR, Ps=6) these are legacy device queries
 // (printer, keyboard, locator, UDK, data integrity, session, macro space,
 // memory checksum); we answer each with a legal "not available / ready / empty"
-// response so probing apps get a valid reply instead of stalling. None leak
-// screen contents, so unlike DECRQCRA they are always answered.
+// response so probing apps get a valid reply instead of stalling. The two on
+// macros are answered only with AllowScreenReport ([Screen.reportDCS]).
 func (s *Screen) decDeviceStatus(row, col int) {
 	switch s.paramVal(0, 0) {
 	case 6: // DECXCPR — extended cursor position: CSI ? Pl ; Pc ; Pp R. The page
@@ -892,9 +905,12 @@ func (s *Screen) decDeviceStatus(row, col int) {
 	case 56: // locator type — cannot identify
 		s.response = append(s.response, "\x1b[?57;0n"...)
 	case 62: // DECMSR — macro space report (none available)
-		s.response = append(s.response, "\x1b[0*{"...)
+		// The star is bash's vi-mode key for inserting every matching file name.
+		if s.AllowScreenReport {
+			s.response = append(s.response, "\x1b[0*{"...)
+		}
 	case 63: // DECCKSR — memory checksum of macro Pid (we hold none -> 0000)
-		s.response = fmt.Appendf(s.response, "\x1bP%d!~0000\x1b\\", s.paramVal(1, 0))
+		s.reportDCS("%d!~0000", s.paramVal(1, 0))
 	case 75: // data integrity — ready, no errors
 		s.response = append(s.response, "\x1b[?70n"...)
 	case 85: // multiple-session status — not configured

@@ -254,8 +254,21 @@ func sanitizeNotification(data string) string {
 	return b.String()
 }
 
+// reportColor answers a color query for the register named as in the query,
+// only with AllowScreenReport: shown text can set the digits, and with its
+// slashes the answer is a path that a shell runs as a command.
+func (s *Screen) reportColor(register string, rgb int32) {
+	if !s.AllowScreenReport {
+		return
+	}
+	// xterm reports 16-bit-per-channel; duplicate each 8-bit value.
+	r, g, b := rgbChannels(rgb)
+	s.response = fmt.Appendf(s.response, "\x1b]%s;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
+		register, r, r, g, g, b, b)
+}
+
 // handleOscPalette implements OSC 4: one or more "index ; spec" pairs. A spec
-// of "?" queries the current color (answered as OSC 4 ; index ; rgb:.. ST); any
+// of "?" queries the current color ([Screen.reportColor]); any
 // other spec sets an override for that palette index. A set marks the palette
 // changed so the handler forces a repaint (already-drawn cells re-resolve).
 func (s *Screen) handleOscPalette(data string) {
@@ -273,10 +286,7 @@ func (s *Screen) handleOscPalette(data string) {
 			continue
 		}
 		if spec == "?" {
-			rgb := s.colorToWire(Color{Type: 2, Val: uint8(idx)})
-			r, g, b := rgbChannels(rgb)
-			s.response = fmt.Appendf(s.response, "\x1b]4;%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
-				idx, r, r, g, g, b, b)
+			s.reportColor(fmt.Sprintf("4;%d", idx), s.colorToWire(Color{Type: 2, Val: uint8(idx)}))
 			continue
 		}
 		rgb, ok := parseXColor(spec)
@@ -318,9 +328,7 @@ func (s *Screen) handleOscSpecialColor(data string) {
 // OSC id to echo (4 or 5), so the same register is addressable either way.
 func (s *Screen) setOrQuerySpecialColor(osc, num, idx int, spec string) {
 	if spec == "?" {
-		r, g, b := rgbChannels(s.specialColorRGB(idx))
-		s.response = fmt.Appendf(s.response, "\x1b]%d;%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
-			osc, num, r, r, g, g, b, b)
+		s.reportColor(fmt.Sprintf("%d;%d", osc, num), s.specialColorRGB(idx))
 		return
 	}
 	rgb, ok := parseXColor(spec)
@@ -533,9 +541,7 @@ func scaleHexTo8(h string) (uint8, bool) {
 // handleOscColor handles OSC 10/11/12 default-color set and query. A "?" spec
 // queries the slot; a non-"?" spec is stored in dynColors so a later query (and
 // the OSC 11x reset) round-trips it. A set is NOT propagated to the client
-// renderer, which this VT does not drive. Answering the query from the Theme keeps apps
-// that probe the background for light/dark detection (or block waiting for a
-// reply) from stalling or guessing the wrong theme.
+// renderer, which this VT does not drive.
 func (s *Screen) handleOscColor(id int, data string) {
 	// One or more specs; each advances to the next dynamic-color slot (xterm:
 	// OSC 10 with N specs sets colors 10, 11, …). "?" queries the slot's color.
@@ -545,10 +551,7 @@ func (s *Screen) handleOscColor(id int, data string) {
 			break
 		}
 		if spec == "?" {
-			r, g, b := rgbChannels(s.dynColor(slot))
-			// xterm reports 16-bit-per-channel; duplicate each 8-bit value.
-			s.response = fmt.Appendf(s.response, "\x1b]%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
-				slot, r, r, g, g, b, b)
+			s.reportColor(strconv.Itoa(slot), s.dynColor(slot))
 			continue
 		}
 		rgb, ok := parseXColor(spec)

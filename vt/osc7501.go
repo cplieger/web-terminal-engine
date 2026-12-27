@@ -27,8 +27,10 @@ const (
 
 // programStatusReply answers the OSC 7501 feature query. It lists the states
 // and kinds, though a bare "?" would declare the same set, so a program that
-// echoes its input back cannot turn the reply into a second query and loop.
-const programStatusReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+// echoes its input back cannot turn the reply into a second query and loop. It
+// ends with BEL, which the protocol allows for ST, because ESC \ completes a file
+// name at a prompt in vi mode ([Screen.reportDCS]).
+const programStatusReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
 
 // The OSC 7501 states a record can hold. ProgramStatus.State is one of them.
 const (

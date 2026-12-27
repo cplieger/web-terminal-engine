@@ -279,11 +279,12 @@ func WithKeepUnfocused(keep bool) Option {
 	return func(c *handlerConfig) { c.keepUnfocused = keep }
 }
 
-// WithTheme sets the default foreground, background, and cursor colors the
-// terminal reports to programs via OSC 10/11/12 queries (and restores on
-// OSC 110/111/112 reset). Pass the colors your client actually renders so
-// color-probing apps — light/dark detection, "reset to default" — see the real
-// theme. Defaults to vt.DefaultTheme (a dark scheme). Build colors with vt.RGB.
+// WithTheme sets the default foreground, background, and cursor colors. Pass
+// the colors your client actually renders: the background decides what
+// COLORFGBG tells programs, dark or light, and WithMinimumContrast measures
+// against it where the program set no background of its own. Sessions answer no
+// color query (docs/security-model.md).
+// Defaults to vt.DefaultTheme (a dark scheme). Build colors with vt.RGB.
 func WithTheme(t vt.Theme) Option {
 	return func(c *handlerConfig) { c.theme = &t }
 }
@@ -1039,7 +1040,8 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 // childEnv assembles a session's environment. TERM/COLORTERM advertise 256-color
 // and truecolor; TERM_PROGRAM=iTerm.app at version 3.6.6 advertises an iTerm2
 // identity, whose OSC 9;4 progress and DEC 2026 synchronized output the engine
-// implements. h.cfg.env is appended last so WithEnv wins. The reap marker goes
+// implements. COLORFGBG stands in for the color answers, which the screen keeps
+// off. h.cfg.env is appended last so WithEnv wins. The reap marker goes
 // FIRST so the reap scan reads a bounded environ prefix, and both sources are
 // stripped of it: os/exec keeps the last value of a repeated key, and an
 // inherited marker (a server started inside a session) would silently disable
@@ -1047,7 +1049,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 func (h *Handler) childEnv(reap *sessionReap) []string {
 	inherited := stripReapMarker(os.Environ())
 	consumer := stripReapMarker(h.cfg.env)
-	env := make([]string, 0, len(inherited)+len(consumer)+5)
+	env := make([]string, 0, len(inherited)+len(consumer)+7)
 	if pair := reap.envPair(); pair != "" {
 		env = append(env, pair)
 	}
@@ -1057,8 +1059,22 @@ func (h *Handler) childEnv(reap *sessionReap) []string {
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=iTerm.app",
 		"TERM_PROGRAM_VERSION=3.6.6",
+		"COLORFGBG="+colorFGBG(h.cfg.theme),
 	)
 	return append(env, consumer...)
+}
+
+// colorFGBG returns white on black for a dark theme background and black on
+// white for a light one: programs that read COLORFGBG tell only that from it.
+func colorFGBG(theme *vt.Theme) string {
+	if theme != nil {
+		bg := theme.Background
+		r, g, b := bg>>16&0xff, bg>>8&0xff, bg&0xff
+		if 299*r+587*g+114*b >= 128_000 { // ITU-R BT.601 brightness of 128 or more
+			return "0;15"
+		}
+	}
+	return "15;0"
 }
 
 // startSessionPTY forks the session's process on a new PTY.

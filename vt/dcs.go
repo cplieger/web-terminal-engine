@@ -49,6 +49,16 @@ func (s *Screen) dcsUnhook() {
 	s.dcsFunc = dcsNone
 }
 
+// reportDCS queues a DCS answer, only with AllowScreenReport. At a shell prompt
+// its first two bytes, ESC P, are a key that recalls or pastes a line, and its
+// last two, ESC \, complete a file name in vi mode, so a few of these answers
+// in a row can spell and run a program from the current directory.
+func (s *Screen) reportDCS(format string, args ...any) {
+	if s.AllowScreenReport {
+		s.response = fmt.Appendf(s.response, "\x1bP"+format+"\x1b\\", args...)
+	}
+}
+
 // handleXTGetTcap answers XTGETTCAP (DCS + q <names> ST), the terminfo/termcap
 // capability query. Names are hex-encoded and ';'-separated. We answer the one
 // capability an app needs to size its palette — "Co"/"colors" (the number of
@@ -68,10 +78,10 @@ func (s *Screen) handleXTGetTcap(query []byte) {
 		}
 		if name == "Co" || name == "colors" {
 			// Reply value is the hex encoding of the decimal string "256".
-			s.response = fmt.Appendf(s.response, "\x1bP1+r%s=%s\x1b\\", part, encodeHexString("256"))
+			s.reportDCS("1+r%s=%s", part, encodeHexString("256"))
 			continue
 		}
-		s.response = fmt.Appendf(s.response, "\x1bP0+r%s\x1b\\", part)
+		s.reportDCS("0+r%s", part)
 	}
 }
 
@@ -119,7 +129,7 @@ func encodeHexString(s string) string {
 	return string(out)
 }
 
-// handleDecrqss answers a DECRQSS query, appending to s.response:
+// handleDecrqss answers a DECRQSS query through reportDCS:
 // valid → DCS 1 $ r <data> ST; invalid → DCS 0 $ r ST.
 //
 //nolint:gocyclo // flat DECRQSS selector dispatch (one status string per selector)
@@ -128,46 +138,46 @@ func (s *Screen) handleDecrqss(query []byte) {
 	switch q {
 	case "m": // SGR
 		data := sgrParamsString(s.style)
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%sm\x1b\\", data)
+		s.reportDCS("1$r%sm", data)
 	case "r": // DECSTBM (scroll region)
 		top := s.scrollTop + 1
 		bottom := s.scrollBottom + 1
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d;%dr\x1b\\", top, bottom)
+		s.reportDCS("1$r%d;%dr", top, bottom)
 	case " q": // DECSCUSR (cursor style)
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d q\x1b\\", s.CursorStyle)
+		s.reportDCS("1$r%d q", s.CursorStyle)
 	case "\"q": // DECSCA (character protection) — report current attribute
 		ps := 0
 		if s.curProtected {
 			ps = 1
 		}
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d\"q\x1b\\", ps)
+		s.reportDCS("1$r%d\"q", ps)
 	case "\"p": // DECSCL (conformance level) — report the tracked level
 		level := s.conformanceLevel
 		if level == 0 {
 			level = 65
 		}
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d;1\"p\x1b\\", level)
+		s.reportDCS("1$r%d;1\"p", level)
 	case "s": // DECSLRM (left/right margins) — report the active margins
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d;%ds\x1b\\", s.leftBound()+1, s.rightBound()+1)
+		s.reportDCS("1$r%d;%ds", s.leftBound()+1, s.rightBound()+1)
 	case "t": // DECSLPP (lines per page) — report the tracked value, else the height
 		lpp := s.linesPerPage
 		if lpp == 0 {
 			lpp = s.Height
 		}
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%dt\x1b\\", lpp)
+		s.reportDCS("1$r%dt", lpp)
 	case "*|": // DECSNLS (lines per screen) — report the tracked value, else the height
 		lps := s.linesPerScreen
 		if lps == 0 {
 			lps = s.Height
 		}
-		s.response = fmt.Appendf(s.response, "\x1bP1$r%d*|\x1b\\", lps)
+		s.reportDCS("1$r%d*|", lps)
 	case "*x": // DECSACE (attribute change extent) — not tracked; report default
-		s.response = append(s.response, "\x1bP1$r0*x\x1b\\"...)
+		s.reportDCS("1$r0*x")
 	case "$}": // DECSASD (active status display) — main display (0)
-		s.response = append(s.response, "\x1bP1$r0$}\x1b\\"...)
+		s.reportDCS("1$r0$}")
 	case "$~": // DECSSDT (status display type) — none (0)
-		s.response = append(s.response, "\x1bP1$r0$~\x1b\\"...)
+		s.reportDCS("1$r0$~")
 	default:
-		s.response = append(s.response, "\x1bP0$r\x1b\\"...)
+		s.reportDCS("0$r")
 	}
 }

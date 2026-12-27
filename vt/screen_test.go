@@ -704,6 +704,7 @@ func TestScrollbackDrainAllocationCostIsBoundedPerScrolledLine(t *testing.T) {
 // the autowrap edge outside the buffer.
 func TestMarginsDefaultToTheScreenEdges(t *testing.T) {
 	s := New(4, 20)
+	s.AllowScreenReport = true
 	if _, err := s.Write([]byte("\x1b[?69h\x1bP$qs\x1b\\")); err != nil {
 		t.Fatalf("write: %v", err)
 	}

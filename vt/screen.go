@@ -173,10 +173,10 @@ type Screen struct {
 	curProtected     bool
 	moreFix          bool
 	// AllowScreenReport turns on the replies that put a title, an icon label,
-	// a color, the terminal's name, a capability, the OSC 52 selection or a
-	// DECRQCRA checksum into the program's input. Set it only when all output
-	// comes from a trusted program: any shown text can ask for them, and a shell
-	// can act on them (docs/security-model.md).
+	// a color, the OSC 52 selection or an answer in DCS form into the program's
+	// input. Set it only when all output comes from a trusted program: any shown
+	// text can ask for them, and a shell can act on them
+	// (docs/security-model.md).
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool

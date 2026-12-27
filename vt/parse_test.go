@@ -477,6 +477,7 @@ func TestCarriageReturnHonorsLeftMargin(t *testing.T) {
 // stored margins while the mode is on.
 func TestDECALNResetsRegionAndMargins(t *testing.T) {
 	s := New(6, 20)
+	s.AllowScreenReport = true
 	// A scroll region and a margin box, then DECALN.
 	if _, err := s.Write([]byte("\x1b[?69h\x1b[2;5r\x1b[3;10s\x1b#8")); err != nil {
 		t.Fatalf("write: %v", err)

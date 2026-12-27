@@ -862,6 +862,7 @@ func TestDECSLRMMarginRange(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte("\x1b[?69h")) // DECLRMM — DECSLRM is inert without it
 			s.Write([]byte(tc.seq))
 			s.response = nil
@@ -891,6 +892,7 @@ func TestDECSLPPTracksLinesFrom24Up(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte(tc.seq))
 			s.response = nil
 			s.Write([]byte("\x1bP$qt\x1b\\")) // DECRQSS DECSLPP
@@ -919,6 +921,7 @@ func TestDECLRMMRequiresLevel4(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte(tc.level))
 			s.Write([]byte("\x1b[?69h\x1b[3;8s"))
 			s.response = nil
@@ -979,6 +982,7 @@ func TestXTRestoreReappliesSavedMode(t *testing.T) {
 // afterwards without a fresh DECSLRM must describe a full-width box.
 func TestDECCOLMResetsRegionAndMarginsToFullScreen(t *testing.T) {
 	s := New(8, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?69h\x1b[3;8s")) // a narrow margin box
 	s.Write([]byte("\x1b[2;6r"))          // and a partial scroll region
 	s.Write([]byte("\x1b[?3h"))           // DECCOLM
@@ -1000,6 +1004,7 @@ func TestDECCOLMResetsRegionAndMarginsToFullScreen(t *testing.T) {
 // describes a full-width box rather than one running past the last column.
 func TestSoftResetRestoresFullWidthMargins(t *testing.T) {
 	s := New(8, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?69h\x1b[3;8s")) // a narrow margin box
 	s.Write([]byte("\x1b[!p"))            // DECSTR
 	s.Write([]byte("\x1b[?69h"))          // DECLRMM again, no DECSLRM

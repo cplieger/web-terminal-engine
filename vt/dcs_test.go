@@ -10,6 +10,7 @@ import (
 // returns the SGR-0 status string.
 func TestDECRQSS_SGRDefault(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$qm\x1b\\"))
 	want := "\x1bP1$r0m\x1b\\"
 	if got := string(s.response); got != want {
@@ -21,6 +22,7 @@ func TestDECRQSS_SGRDefault(t *testing.T) {
 // current style (bold + red).
 func TestDECRQSS_SGRReflectsStyle(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[1;31m")) // bold + red
 	s.Write([]byte("\x1bP$qm\x1b\\"))
 	want := "\x1bP1$r0;1;31m\x1b\\"
@@ -33,6 +35,7 @@ func TestDECRQSS_SGRReflectsStyle(t *testing.T) {
 // the SGR status string when many attributes are enabled at once.
 func TestDECRQSS_SGRAllAttributesPresent(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[1;2;3;4;5;7;8;9;53m"))
 	s.response = nil
 	s.Write([]byte("\x1bP$qm\x1b\\"))
@@ -56,6 +59,7 @@ func TestDECRQSS_SGRAllAttributesPresent(t *testing.T) {
 // full-screen default region.
 func TestDECRQSS_DECSTBMDefault(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$qr\x1b\\"))
 	want := "\x1bP1$r1;24r\x1b\\"
 	if got := string(s.response); got != want {
@@ -67,6 +71,7 @@ func TestDECRQSS_DECSTBMDefault(t *testing.T) {
 // region set via DECSTBM.
 func TestDECRQSS_DECSTBMCustom(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[5;20r"))
 	s.Write([]byte("\x1bP$qr\x1b\\"))
 	want := "\x1bP1$r5;20r\x1b\\"
@@ -94,6 +99,7 @@ func TestDECRQSS_DECSCUSRStyles(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(24, 80)
+			s.AllowScreenReport = true
 			s.Write([]byte(tc.set))
 			s.Write([]byte("\x1bP$q q\x1b\\"))
 			if got := string(s.response); got != tc.want {
@@ -107,6 +113,7 @@ func TestDECRQSS_DECSCUSRStyles(t *testing.T) {
 // reflects the current DECSCA attribute.
 func TestDECRQSS_DECSCA(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	// Default: not protected -> Ps 0.
 	s.Write([]byte("\x1bP$q\"q\x1b\\"))
 	if got, want := string(s.response), "\x1bP1$r0\"q\x1b\\"; got != want {
@@ -125,6 +132,7 @@ func TestDECRQSS_DECSCA(t *testing.T) {
 // tracked level (default 65 = VT500 level 5) and reflects a DECSCL set.
 func TestDECRQSS_DECSCL(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$q\"p\x1b\\"))
 	if got, want := string(s.response), "\x1bP1$r65;1\"p\x1b\\"; got != want {
 		t.Errorf("DECRQSS DECSCL (default) = %q, want %q", got, want)
@@ -146,6 +154,7 @@ func TestDECRQSS_UnsupportedQueries(t *testing.T) {
 	for _, q := range bad {
 		t.Run(q, func(t *testing.T) {
 			s := New(24, 80)
+			s.AllowScreenReport = true
 			s.Write([]byte("\x1bP$q" + q + "\x1b\\"))
 			if got := string(s.response); got != want {
 				t.Errorf("DECRQSS unsupported %q = %q, want %q", q, got, want)
@@ -224,6 +233,7 @@ func TestDCSKeepsC1BytesAsPayload(t *testing.T) {
 // state produce independent (different) responses.
 func TestMultipleSequentialDECRQSS(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$qm\x1b\\"))
 	first := string(s.response)
 	s.response = nil
@@ -322,6 +332,7 @@ func TestDECRQSS_AdditionalSelectors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(24, 80)
+			s.AllowScreenReport = true
 			s.Write([]byte("\x1bP$q" + tc.query + "\x1b\\"))
 			if got := string(s.response); got != tc.want {
 				t.Errorf("DECRQSS %q = %q, want %q", tc.query, got, tc.want)

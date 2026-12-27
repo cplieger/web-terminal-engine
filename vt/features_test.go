@@ -541,8 +541,8 @@ func TestTitleReportsGatedOff(t *testing.T) {
 
 // These answers are gated too. Shown text picks the digits of a color, and the
 // slashes make the answer a path, which names a file in the directory a shell
-// stands in. The terminal name redirects output, and capability names in
-// hexadecimal digits spell file names (docs/security-model.md).
+// stands in. An answer in DCS form starts and ends with keys that a shell acts on
+// (docs/security-model.md).
 func TestAnswersThatActAtAPromptAreGatedOff(t *testing.T) {
 	cases := []struct{ name, set, query, wantOn string }{
 		{"palette", "\x1b]4;1;rgb:61/62/63\x07", "\x1b]4;1;?\x07", "\x1b]4;1;rgb:6161/6262/6363\x1b\\"},
@@ -553,6 +553,11 @@ func TestAnswersThatActAtAPromptAreGatedOff(t *testing.T) {
 		{"background, default", "", "\x1b]11;?\x07", "\x1b]11;rgb:0000/0000/0000\x1b\\"},
 		{"terminal name", "", "\x1b[>q", "\x1bP>|web-terminal-engine\x1b\\"},
 		{"terminal name with a parameter", "", "\x1b[>0q", "\x1bP>|web-terminal-engine\x1b\\"},
+		{"tertiary device attributes", "", "\x1b[=c", "\x1bP!|00000000\x1b\\"},
+		{"macro checksum", "", "\x1b[?63;7n", "\x1bP7!~0000\x1b\\"},
+		{"macro space", "", "\x1b[?62n", "\x1b[0*{"},
+		{"setting", "\x1b[1m", "\x1bP$qm\x1b\\", "\x1bP1$r0;1m\x1b\\"},
+		{"unknown setting", "", "\x1bP$qz\x1b\\", "\x1bP0$r\x1b\\"},
 		{"unknown capability", "", "\x1bP+qfade\x1b\\", "\x1bP0+rfade\x1b\\"},
 		{"color count", "", "\x1bP+q436f\x1b\\", "\x1bP1+r436f=323536\x1b\\"},
 		{"last dynamic color", "\x1b]19;rgb:61/62/63\x07", "\x1b]19;?\x07", "\x1b]19;rgb:6161/6262/6363\x1b\\"},

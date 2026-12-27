@@ -132,8 +132,10 @@ export interface Renderer {
    * While it is not, the store keeps taking lines and nothing is drawn or measured,
    * so output costs a closed panel no layout, and `computeSize()` answers the last
    * size it measured, `{0,0}` before the first. Shown again it draws what changed, the live screen first, at
-   * the line the reader was on. Call it before the element goes and once it is back:
-   * a hidden document needs no call.
+   * the line the reader was on. Call it before the element goes and once it is back,
+   * then the connection's `sendResize()`: its size may be new, and a socket opened
+   * before the first measurement holds its input until one is sent. A hidden document
+   * needs no call.
    */
   setShown?(shown: boolean): void;
   /**
@@ -483,11 +485,6 @@ export function createRenderer(
     const gen = ++bindGen;
     clearPendingRestore();
     const view = bindOpts?.view ?? null;
-    if (next !== store) {
-      // What the outgoing store dropped says nothing of the incoming one's lines.
-      discardsPending = [];
-      discardedBelowPending = -1;
-    }
     // A NULL view under `bindOpts` is "no memory", whose follow state is the
     // tail; otherwise such a tab inherits the OUTGOING tab's follow flag.
     if (bindOpts !== undefined) {
@@ -506,6 +503,11 @@ export function createRenderer(
     // open with no socket or timer to close it, and any later frame in that
     // range can resurrect an evicted row and be classified as browse cache.
     store.clearSolicited();
+    if (next !== store) {
+      // What the outgoing store dropped says nothing of the incoming one's lines.
+      discardsPending = [];
+      discardedBelowPending = -1;
+    }
     store = next;
     rebuild();
     if (gen !== bindGen) {
@@ -1223,7 +1225,7 @@ export function createRenderer(
       view: { abs, screenTop, following: false },
       gen: bindGen,
       lastWrote: scroll.currentScrollTop(),
-      deadline: Date.now() + RESTORE_MAX_MS,
+      deadline: restoreDeadline(),
     };
   }
 
@@ -1520,7 +1522,9 @@ export function createRenderer(
   // could draw it: not while the terminal is off the screen or shows the alternate
   // screen (applyPendingRestore).
   function restoreDeadline(): number {
-    return shown ? Date.now() + RESTORE_MAX_MS : Number.POSITIVE_INFINITY;
+    return shown && store?.isAlt() !== true
+      ? Date.now() + RESTORE_MAX_MS
+      : Number.POSITIVE_INFINITY;
   }
 
   // Re-asserts an armed view restore, because the anchored row may not be BUILT
@@ -1983,7 +1987,7 @@ export function createRenderer(
         view: before,
         gen: bindGen,
         lastWrote: scroll.currentScrollTop(),
-        deadline: Date.now() + RESTORE_MAX_MS,
+        deadline: restoreDeadline(),
       };
       scheduleFlush();
     }

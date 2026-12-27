@@ -498,7 +498,51 @@ describe.each(["synchronous", "deferred"] as const)(
     afterEach(() => {
       geom.restore();
       termWrap.remove();
+      vi.useRealTimers();
       vi.unstubAllGlobals();
+    });
+
+    it("holds the line a re-wrap moved while the alternate screen came up", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      userScrollTo(rowAt(60)!.offsetTop);
+      const screen = (altActive: boolean): void => {
+        render.handleScreen({
+          ...screenMsg(NEW_BASE, windowRows("n"), [0, 1, 2, 3]),
+          altActive,
+        });
+      };
+      render.handleSupersede(widening());
+      screen(true);
+      pump();
+      vi.advanceTimersByTime(3_600_000); // an editor stays open for an hour
+      screen(false);
+      pump();
+      render.handleScroll(
+        scrollMsg(
+          BELOW,
+          Array.from({ length: OLD_LINES }, (_, k) => joinedText(k)),
+        ),
+      );
+      pump();
+
+      expect(screenPosOf(rowAt(BELOW + 30)!)).toBe(0);
+    });
+
+    it("holds the line, or the bottom, over a time off the screen", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.setShown!(false);
+      sendWidening(widening(), 0);
+      render.setShown!(true);
+      pump();
+      expect(screenPosOf(rowAt(BELOW + 30)!)).toBe(0);
+
+      userScrollTo(termWrap.scrollHeight);
+      expect(scroll.isUserScrolledUp()).toBe(false);
+      render.setShown!(false);
+      render.handleSupersede({ type: "supersede", below: BELOW + 40, complete: true, points: [] });
+      render.setShown!(true);
+      pump();
+      expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
     });
 
     it("holds the line the reader was on at its re-joined row", () => {

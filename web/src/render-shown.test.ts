@@ -312,6 +312,7 @@ describe("render: setShown", () => {
   it("draws the history of a store whose alternate screen ended before the first pass", () => {
     const other = new LineStore();
     other.applyScroll({ type: "scroll", firstIndex: 0, lines: ["x0", "x1"].map(row) });
+    other.drainChanges(); // an old line: nothing but the alternate screen's end queues it
     const frame = (altActive: boolean): void => {
       render.handleScreen({
         type: "screen",

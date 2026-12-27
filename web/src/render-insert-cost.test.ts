@@ -49,7 +49,6 @@ describe("render: what placing a row costs", () => {
     render.handleScreen({
       type: "screen",
       base,
-      screenHeight: ROWS,
       cursor: [ROWS - 1, 0],
       changed: Array.from({ length: ROWS }, (_, y) => y),
       rows: Array.from({ length: ROWS }, (_, y) => row(`line ${String(base + y)}`)),
@@ -130,7 +129,6 @@ describe("render: what placing a row costs", () => {
       render.handleScreen({
         type: "screen",
         base: HISTORY + ROWS,
-        screenHeight: tall,
         cursor: [tall - 1, 0],
         changed: Array.from({ length: tall }, (_, y) => y),
         rows: Array.from({ length: tall }, (_, y) => row(`${mark}${String(y)}`)),

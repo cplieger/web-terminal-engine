@@ -15,7 +15,6 @@
 package terminal
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -355,13 +354,12 @@ type sessionState struct {
 	// clientRegistry.mu.
 	claimSeq    uint64
 	firstAttach uint64
-	// received is written only under mu, so the PTY write and the count are
-	// one step against a resume's ack read; readers that need no such
-	// ordering (Snapshot, the ack sweep, the GC) load it without mu.
+	// received counts the input the PTY's writer has taken (inputQueue.next).
 	received atomic.Uint64
-	// mu is held across the owner's PTY write on purpose: it exists to
-	// serialize that write with the count. Lock order: never take mu while
-	// holding clientRegistry.mu.
+	// waiting is what the ledger will count once taken. Guarded by inputQueue.mu.
+	waiting int
+	// mu serializes a transfer of the ledger with its owner's queueing. Lock order:
+	// never take mu while holding clientRegistry.mu.
 	mu sync.Mutex
 }
 
@@ -388,6 +386,10 @@ type clientState struct {
 	attachSeq uint64
 	// focused is guarded by clientRegistry.mu and feeds AnyClientFocused.
 	focused bool
+	// claimed is the sentBytes of the last resume, the read loop's alone.
+	claimed uint64
+	// displaced closes when fenced is set.
+	displaced chan struct{}
 	// fenced is set under the ledger's mu once a resume moved ownership to
 	// another socket, and never cleared: this socket's input is dropped.
 	fenced atomic.Bool
@@ -423,6 +425,7 @@ func newClientState(ws *websocket.Conn) *clientState {
 		resume:    ratelimit.NewBucket(resumeRefillEvery, resumeBurst),
 		history:   ratelimit.NewBucket(historyRefill, historyBurst),
 		ephemeral: ratelimit.NewBucket(ephemeralRefill, ephemeralBurst),
+		displaced: make(chan struct{}),
 	}
 }
 
@@ -495,10 +498,7 @@ type Handler struct {
 	replyWake chan struct{}
 	// pendingReplies holds device-query answers for replyLoop. Guarded by h.mu.
 	pendingReplies []byte
-	// pendingInput holds input that reached the ledger before the spawn, written
-	// to the PTY in order once it runs (drainPendingInput). Guarded by h.mu.
-	pendingInput  bytes.Buffer
-	sizeHoldTimer *time.Timer
+	sizeHoldTimer  *time.Timer
 	// startTimer is the deferred start's fallback (deferStart). Guarded by h.mu.
 	startTimer *time.Timer
 	// The redraw-settle hold's fields are guarded by h.mu; a zero
@@ -546,10 +546,6 @@ type Handler struct {
 	// and bool block so that block packs (govet fieldalignment).
 	redrawRearms int
 	started      atomic.Bool
-	// inputLive latches once pendingInput is drained: from then on input goes
-	// straight to the PTY. Stored under h.mu after the last queued write, so a
-	// writer that reads true cannot overtake it.
-	inputLive atomic.Bool
 	// shutdownRequested latches when Close ends the session, keeping that exit
 	// out of crashedExit's crashed class. Atomic: the monitor reads it without h.mu.
 	shutdownRequested atomic.Bool
@@ -577,9 +573,6 @@ type Handler struct {
 	// autoTitleWarned makes the automatic-title probe's failure note once-per-
 	// session rather than once-per-sweep (see probeAutoTitle). Guarded by h.mu.
 	autoTitleWarned bool
-	// inputDraining marks the one drainPendingInput call that owns the queue.
-	// Guarded by h.mu.
-	inputDraining bool
 	// endedBeforeStart latches once endBeforeStart or Close has ended the session; every
 	// later start and input is refused. Guarded by h.mu.
 	endedBeforeStart bool
@@ -702,7 +695,7 @@ func (h *Handler) Close() {
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
-	h.pendingInput.Reset()
+	h.registry.input.close()
 	if h.cancel != nil {
 		h.cancel()
 	}
@@ -722,6 +715,7 @@ func (h *Handler) closePTYLocked() {
 	}
 	_ = h.ptmx.Close() // best-effort during teardown
 	h.ptyClosed = true
+	h.registry.input.close()
 }
 
 // Shutdown ends the session and waits for its teardown to finish, bounded by
@@ -1065,7 +1059,7 @@ func (h *Handler) statusSnapshot() screenStatus {
 // any client attaches; the first attach still sends the real resize.
 // Idempotent. On a handler closed before its first start it returns an error.
 func (h *Handler) StartEager() error {
-	return h.start(0, 0)
+	return h.ensureStarted(0, 0)
 }
 
 // deferStart arms the fallback of a handler that starts at its first client
@@ -1084,7 +1078,7 @@ func (h *Handler) deferStart() {
 // session when the start fails, so no client is left on a session that never
 // runs. It reports whether the start was refused or failed.
 func (h *Handler) startDeferred(cols, rows int) (failed bool) {
-	err := h.start(cols, rows)
+	err := h.ensureStarted(cols, rows)
 	if err == nil {
 		return false
 	}
@@ -1122,7 +1116,7 @@ func (h *Handler) latchEndBeforeStartLocked(cause error, reason string) bool {
 	h.exit.Store(&exitLatch{err: cause, beforeClose: true})
 	close(h.exitLatched)
 	h.resume.headExited(now)
-	h.pendingInput.Reset()
+	h.registry.input.close()
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
@@ -1147,88 +1141,48 @@ func (h *Handler) finishEndBeforeStart(cause error) {
 	}
 }
 
-// start spawns the process (ensureStarted) and then writes the input queued
-// before the spawn.
-func (h *Handler) start(cols, rows int) error {
-	if err := h.ensureStarted(cols, rows); err != nil {
-		return err
+// writeInput queues msg for the PTY, for state's ledger. applied is false when another
+// socket has taken the ledger over. Past maxQueuedInput it waits for the program to
+// read. Before the spawn, input that takes the queue past maxPendingInput ends the
+// session and returns errHandlerClosed, as does input after the session ended.
+func (h *Handler) writeInput(ctx context.Context, state *clientState, msg []byte) (applied bool, err error) {
+	if !h.started.Load() {
+		if started, applied, err := h.queueBeforeStart(state, msg); !started {
+			return applied, err
+		}
 	}
-	h.drainPendingInput()
-	return nil
+	if !h.registry.input.awaitRoom(ctx, state.session.Load(), state.displaced) {
+		return false, nil
+	}
+	return h.registry.ApplyInput(state, msg)
 }
 
-// drainPendingInput writes pendingInput to the PTY in order, including input
-// queued while it writes, then latches inputLive. The PTY is written without
-// h.mu: a child that does not read its input yet would otherwise block the
-// read loop's screen updates behind the write.
-func (h *Handler) drainPendingInput() {
+// queueBeforeStart is writeInput while no process runs. It reports started, with
+// nothing queued, when one has started meanwhile.
+func (h *Handler) queueBeforeStart(state *clientState, msg []byte) (started, applied bool, err error) {
 	h.mu.Lock()
-	if h.inputLive.Load() || h.inputDraining {
+	if h.started.Load() {
 		h.mu.Unlock()
-		return
+		return true, false, nil
 	}
-	h.inputDraining = true
-	for h.pendingInput.Len() > 0 {
-		buf := bytes.Clone(h.pendingInput.Bytes())
-		h.pendingInput.Reset()
-		ptmx := h.ptmx
-		h.mu.Unlock()
-		if _, err := ptmx.Write(buf); err != nil {
-			h.cfg.logger.Debug("terminal: pty write", "error", err)
-		}
-		h.mu.Lock()
-	}
-	h.inputDraining = false
-	h.inputLive.Store(true)
-	h.mu.Unlock()
-	// The pass's ack sweep trims the clients' outboxes for the queued input.
-	h.markDirty()
-}
-
-// writeInput applies msg through state's ledger: to the PTY once the queued
-// input is written, to pendingInput before that. Input that takes the queue past
-// maxPendingInput ends the session and returns errHandlerClosed, as does input
-// after the session ended.
-func (h *Handler) writeInput(state *clientState, msg []byte) (applied bool, err error) {
-	if !h.inputLive.Load() {
-		h.mu.Lock()
-		if !h.inputLive.Load() {
-			return h.queueInputLocked(state, msg)
-		}
-		h.mu.Unlock()
-	}
-	return h.registry.ApplyInput(state, h.ptmx, msg)
-}
-
-// queueInputLocked is writeInput's path before the queued input is written.
-// Called with h.mu held; it releases it.
-func (h *Handler) queueInputLocked(state *clientState, msg []byte) (applied bool, err error) {
 	if h.shutdownRequested.Load() || h.endedBeforeStart {
 		h.mu.Unlock()
-		return false, errHandlerClosed
+		return false, false, errHandlerClosed
 	}
-	applied, err = h.registry.ApplyInput(state, &h.pendingInput, msg)
-	started := h.started.Load()
+	applied, err = h.registry.ApplyInput(state, msg)
 	// Latched before the unlock: a start waiting on h.mu would otherwise spawn
 	// in the gap with the over-cap input queued.
-	if !started && h.pendingInput.Len() > maxPendingInput &&
+	if h.registry.input.len() > maxPendingInput &&
 		h.latchEndBeforeStartLocked(errInputOverflow, EndReasonInputOverflow) {
 		h.mu.Unlock()
 		inputOverflowHook()
 		h.cfg.logger.Warn("terminal: input before the process started passed its cap; session ended",
 			"cap_bytes", maxPendingInput)
 		h.finishEndBeforeStart(errInputOverflow)
-		return false, errHandlerClosed
+		return false, false, errHandlerClosed
 	}
 	h.mu.Unlock()
-	// A process that started before this input queued drains it now, or the
-	// drain already running picks it up.
-	if started {
-		if serr := h.start(0, 0); serr != nil {
-			return false, serr
-		}
-	}
-	return applied, err
+	return false, applied, err
 }
 
 // exitAwareClose returns statusProcessExited (4001) and the session's end
@@ -1304,8 +1258,7 @@ func (h *Handler) logStartFailure(err error) {
 // the given dimensions. cols/rows ≤ 0 fall back to defaults so callers
 // who don't yet know the client size can still start the process.
 // Idempotent: concurrent callers all see started==true after the
-// first returns; cols/rows on subsequent calls are ignored. Callers go
-// through start, which also writes the input queued before the spawn.
+// first returns; cols/rows on subsequent calls are ignored.
 func (h *Handler) ensureStarted(cols, rows int) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1379,6 +1332,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// Flush scheduler — sends screen updates to all clients.
 	h.wg.Go(func() { h.flushLoop(ctx) })
 	h.wg.Go(func() { h.replyLoop(ctx) })
+	h.wg.Go(func() { h.inputLoop(ctx) })
 	// Periodic per-session cost line, when the consumer asked for one. Stopped
 	// explicitly by the monitor before teardown, not just by ctx.
 	stopSampler := h.startCostSampler(ctx)
@@ -2352,7 +2306,7 @@ func (h *Handler) clientReadLoop(ctx context.Context, ws *websocket.Conn, state 
 			continue // ignored without latching
 		}
 		var ok bool
-		armed, ok = h.handleBinaryFrame(ws, state, msg, armed, latched, markResumeServed)
+		armed, ok = h.handleBinaryFrame(ctx, ws, state, msg, armed, latched, markResumeServed)
 		if !ok {
 			return
 		}
@@ -2366,14 +2320,14 @@ func (h *Handler) clientReadLoop(ctx context.Context, ws *websocket.Conn, state 
 // for all non-sentinel frames, the bytes are PTY input. Returns the updated
 // armed state and ok=false when the connection must end (PTY start/write
 // failure, or the socket's ledger has moved to another socket).
-func (h *Handler) handleBinaryFrame(ws *websocket.Conn, state *clientState, msg []byte, armed, latched bool, onResumeServed func()) (newArmed, ok bool) {
+func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, state *clientState, msg []byte, armed, latched bool, onResumeServed func()) (newArmed, ok bool) {
 	if !latched && msg[0] == 0x00 {
 		if d := h.handleControl(ws, state, msg[1:], onResumeServed); d.parsed {
 			return armed || d.armsV4, !d.closed
 		}
 		// Parse-fallback: fall through and deliver the WHOLE frame as input.
 	}
-	applied, err := h.writeInput(state, msg)
+	applied, err := h.writeInput(ctx, state, msg)
 	if err != nil {
 		if errors.Is(err, errHandlerClosed) {
 			h.logStartFailure(err)
@@ -2388,10 +2342,6 @@ func (h *Handler) handleBinaryFrame(ws *websocket.Conn, state *clientState, msg 
 	if h.registry.Claim(state) {
 		h.resizeToOwner("size owner typed")
 	}
-	// Wake the scheduler even though no PTY output may follow (a silent
-	// reader, e.g. `read -s`): the pass's ack sweep is what trims the
-	// client's outbox for input that produces no echo.
-	h.markDirty()
 	return armed, true
 }
 
@@ -2741,6 +2691,7 @@ func replayStart(committed, oldest uint64, haveThrough int64, replayMax *int64) 
 // of the alt flag and its frozen-base gate (store.ts applyScroll). It reports
 // superseded, sending nothing, when another socket already took the ledger.
 func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID SessionID, haveThrough int64, sentBytes uint64, replayMax *int64) (superseded bool) {
+	state.claimed = sentBytes
 	ack, created, displaced := h.registry.ResolveSession(state, sessionID)
 	if displaced != nil {
 		h.cfg.logger.Info("terminal: resume superseded the ledger's previous socket",

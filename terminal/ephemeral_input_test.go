@@ -9,8 +9,6 @@ package terminal
 // a screen that may since have been repainted, so it must never be replayed.
 
 import (
-	"io"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,33 +20,15 @@ import (
 // A press of button 0 at column 10, row 5, in the SGR-1006 encoding.
 const sgrPressReport = "\x1b[<0;10;5M"
 
-// ephemeralFixture returns a started handler whose PTY is a temporary file, a
-// client state with a resolved input ledger, and a drain that returns every byte
-// the handler wrote to it. A file, not a pipe: a burst larger than the pipe's
-// buffer (as little as two pages on Linux) would block the writer before drain
-// runs.
+// ephemeralFixture returns a handler that counts as started, a client state with a
+// resolved input ledger, and a drain that returns every byte queued for the PTY.
 func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func() string) {
 	t.Helper()
 	h = NewHandler([]string{"/bin/cat"}, WithLogger(nil))
-	sink, err := os.CreateTemp(t.TempDir(), "pty")
-	if err != nil {
-		t.Fatalf("os.CreateTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = sink.Close() })
-	h.ptmx = sink
 	h.started.Store(true)
 	state = newClientState(nil)
 	h.registry.ResolveSession(state, "ephemeral-session")
-	return h, state, func() string {
-		if _, seekErr := sink.Seek(0, io.SeekStart); seekErr != nil {
-			t.Fatalf("rewinding the PTY sink: %v", seekErr)
-		}
-		out, readErr := io.ReadAll(sink)
-		if readErr != nil {
-			t.Fatalf("reading what the handler wrote to the PTY: %v", readErr)
-		}
-		return string(out)
-	}
+	return h, state, func() string { return drainQueue(h.registry.input) }
 }
 
 // received is the session ledger the client's outbox reconciles against.
@@ -74,16 +54,16 @@ func TestEphemeralInput_writesWithoutCounting(t *testing.T) {
 	if got := received(t, state); got != 0 {
 		t.Errorf("received after an ephemeral write = %d, want 0 (the payload must not enter the resume ledger)", got)
 	}
-	// The counter is genuinely observable through this fixture, so the zero above
-	// is a fact about the write path and not about the assertion.
-	if _, err := h.registry.ApplyInput(state, io.Discard, []byte("abc")); err != nil {
+	if _, err := h.registry.ApplyInput(state, []byte("abc")); err != nil {
 		t.Fatalf("ApplyInput: %v", err)
 	}
-	if got := received(t, state); got != 3 {
-		t.Errorf("received after a 3-byte ApplyInput = %d, want 3", got)
+	if got := drain(); got != sgrPressReport+"abc" {
+		t.Errorf("queued for the PTY = %q, want %q", got, sgrPressReport+"abc")
 	}
-	if got := drain(); got != sgrPressReport {
-		t.Errorf("bytes written to the PTY = %q, want %q", got, sgrPressReport)
+	// The counter is genuinely observable through this fixture, so what it lacks is a
+	// fact about the write path and not about the assertion.
+	if got := received(t, state); got != 3 {
+		t.Errorf("received = %d, want the 3 bytes of ApplyInput and none of the payload, which must not enter the resume ledger", got)
 	}
 }
 
@@ -148,6 +128,15 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); got != "" {
 			t.Errorf("bytes written by a fenced socket = %q, want none", got)
+		}
+	})
+
+	t.Run("a payload behind much waiting input writes nothing", func(t *testing.T) {
+		h, state, drain := ephemeralFixture(t)
+		_ = h.registry.input.put(make([]byte, maxQueuedBeforeReport), nil, false)
+		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
+		if got := drain(); len(got) != maxQueuedBeforeReport {
+			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedBeforeReport)
 		}
 	})
 

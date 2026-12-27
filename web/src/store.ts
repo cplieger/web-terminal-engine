@@ -1050,8 +1050,7 @@ export class LineStore {
     if (rec["v"] !== SNAPSHOT_VERSION || !Array.isArray(rec["lines"])) {
       return null;
     }
-    // A process-start timestamp: any positive integer, including the values
-    // above 2^53 that a u64 nanosecond epoch decodes to.
+    // Any positive integer, including those above 2^53 that an older server sent.
     const epoch: unknown = rec["serverEpoch"];
     if (typeof epoch !== "number" || !Number.isInteger(epoch) || epoch <= 0) {
       return null;

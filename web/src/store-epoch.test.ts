@@ -7,7 +7,7 @@ import { LineStore } from "./store.js";
 import { ackEpoch } from "./test-helpers/store-epoch.js";
 import type { ScrollMessage } from "./types.js";
 
-// A real epoch is process-start nanoseconds, far above 2^53.
+// An older server's epoch is process-start nanoseconds, far above 2^53.
 const E1 = 1_777_000_000_000_000_000;
 const E2 = 1_777_000_000_500_000_000;
 

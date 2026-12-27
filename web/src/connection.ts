@@ -116,6 +116,7 @@ interface ResumeState {
   // the first ack, while the bound LineStore's content stands in for it. The
   // content's epoch is the store's: a store moves between connections, this does not.
   lastServerEpoch: number | null;
+  sender: string | null; // resumeKey's suffix
 }
 
 function newResumeState(id: string): ResumeState {
@@ -129,6 +130,7 @@ function newResumeState(id: string): ResumeState {
     pendingBytes: 0,
     holds: 0,
     lastServerEpoch: null,
+    sender: null,
   };
 }
 
@@ -636,14 +638,13 @@ export function createConnection(
 
   // Several live pages can share one routing id (every device on a managed
   // session; a duplicated tab copies sessionStorage), but the server's input
-  // ledger is per sender, so the resume key carries this page-lifetime suffix.
-  // Never persisted: a reloaded page has no input in flight and nothing to resume.
+  // ledger counts what one sender sent, so the resume key carries a suffix that
+  // lives as long as these counts: a session forgotten and shown again is a new
+  // sender. Never persisted: a reloaded page has no input in flight.
   // Lazy so a cryptoless environment throws on first connect, not at init.
-  let clientInstanceId: string | null = null;
-
   function resumeKey(st: ResumeState): string {
-    clientInstanceId ??= generateSessionId();
-    return `${st.id}#${clientInstanceId}`;
+    st.sender ??= generateSessionId();
+    return `${st.id}#${st.sender}`;
   }
 
   function ensureState(id: string): ResumeState {

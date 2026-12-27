@@ -26,12 +26,8 @@ const (
 //
 // It MUST NOT go through ApplyInput: a counted byte here pushes the received
 // count past the client's bytesSent, whose clamp empties the outbox and acks
-// keystrokes the server never received. That also skips the ledger's owner
-// check, so the fence is asserted here too.
+// keystrokes the server never received.
 func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
-	if state.fenced.Load() {
-		return
-	}
 	if c.Data == "" || len(c.Data) > maxEphemeralInputBytes {
 		h.cfg.logger.Debug("terminal: ephemeral input payload out of range", "bytes", len(c.Data))
 		return
@@ -46,8 +42,12 @@ func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 		h.cfg.logger.Debug("terminal: ephemeral input before process start; dropping")
 		return
 	}
-	if _, err := h.ptmx.WriteString(c.Data); err != nil {
-		h.cfg.logger.Debug("terminal: ephemeral pty write", "error", err)
+	if h.registry.input.busy() {
+		h.cfg.logger.Debug("terminal: the program reads no input; dropping ephemeral input")
+		return
+	}
+	if applied, err := h.registry.ApplyUncounted(state, []byte(c.Data)); err != nil || !applied {
+		h.cfg.logger.Debug("terminal: ephemeral input not taken", "displaced", err == nil)
 		return
 	}
 	if h.registry.Claim(state) {

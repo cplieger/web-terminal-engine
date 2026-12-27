@@ -2,9 +2,7 @@ package terminal
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"strings"
@@ -127,18 +125,19 @@ func ledger(lastSeen time.Time, received uint64) *sessionState {
 	return s
 }
 
-// applyN sends n bytes of input from state through the production input path
-// and fails the test unless they were applied.
+// applyN sends n bytes of input from state through the production input path, as
+// taken for the PTY, and fails the test unless they were applied.
 func applyN(t *testing.T, r *clientRegistry, state *clientState, n int) {
 	t.Helper()
-	applied, err := r.ApplyInput(state, io.Discard, make([]byte, n))
+	applied, err := r.ApplyInput(state, make([]byte, n))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(%d bytes) = (applied %v, err %v), want (true, nil)", n, applied, err)
 	}
+	drainQueue(r.input)
 }
 
-// TestApplyInput_writesAndCountsForTheOwner verifies the owner's frame reaches
-// the PTY whole, advances the ledger by its length, and refreshes lastSeen.
+// TestApplyInput_writesAndCountsForTheOwner verifies the owner's frame is
+// queued whole, advances the ledger by its length, and refreshes lastSeen.
 func TestApplyInput_writesAndCountsForTheOwner(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	st := newClientState(nil)
@@ -148,13 +147,12 @@ func TestApplyInput_writesAndCountsForTheOwner(t *testing.T) {
 	sess.lastSeen = time.Unix(1_000_000, 0)
 	r.mu.Unlock()
 
-	var pty bytes.Buffer
-	applied, err := r.ApplyInput(st, &pty, []byte("hello"))
+	applied, err := r.ApplyInput(st, []byte("hello"))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(owner, %q) = (applied %v, err %v), want (true, nil)", "hello", applied, err)
 	}
-	if got := pty.String(); got != "hello" {
-		t.Errorf("PTY received %q, want %q", got, "hello")
+	if got := drainQueue(r.input); got != "hello" {
+		t.Errorf("queued %q, want %q", got, "hello")
 	}
 	if got := sess.received.Load(); got != 5 {
 		t.Errorf("received after a 5-byte frame = %d, want 5", got)
@@ -167,24 +165,21 @@ func TestApplyInput_writesAndCountsForTheOwner(t *testing.T) {
 	}
 }
 
-type errWriter struct{}
-
-func (errWriter) Write([]byte) (int, error) { return 0, errors.New("pty closed") }
-
-// TestApplyInput_failedWriteIsNotCounted verifies a frame the PTY refused does
+// TestApplyInput_refusedInputIsNotCounted verifies a frame a closed queue refused does
 // not advance the ledger: an ack covering it would trim bytes the child never
 // received out of the client's outbox.
-func TestApplyInput_failedWriteIsNotCounted(t *testing.T) {
+func TestApplyInput_refusedInputIsNotCounted(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	st := newClientState(nil)
 	r.ResolveSession(st, "sid")
 
-	applied, err := r.ApplyInput(st, errWriter{}, []byte("hello"))
+	r.input.close()
+	applied, err := r.ApplyInput(st, []byte("hello"))
 	if err == nil || applied {
-		t.Errorf("ApplyInput(failing PTY) = (applied %v, err %v), want (false, non-nil)", applied, err)
+		t.Errorf("ApplyInput(closed queue) = (applied %v, err %v), want (false, non-nil)", applied, err)
 	}
 	if got := st.session.Load().received.Load(); got != 0 {
-		t.Errorf("received after a failed write = %d, want 0", got)
+		t.Errorf("received after a refusal = %d, want 0", got)
 	}
 }
 
@@ -195,13 +190,12 @@ func TestApplyInput_beforeResumeWritesWithoutALedger(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	st := newClientState(nil)
 
-	var pty bytes.Buffer
-	applied, err := r.ApplyInput(st, &pty, []byte("ls\n"))
+	applied, err := r.ApplyInput(st, []byte("ls\n"))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(no ledger) = (applied %v, err %v), want (true, nil)", applied, err)
 	}
-	if got := pty.String(); got != "ls\n" {
-		t.Errorf("PTY received %q, want %q", got, "ls\n")
+	if got := drainQueue(r.input); got != "ls\n" {
+		t.Errorf("queued %q, want %q", got, "ls\n")
 	}
 	if len(r.sessions) != 0 {
 		t.Errorf("pre-resume input created %d ledgers, want 0", len(r.sessions))
@@ -235,13 +229,12 @@ func TestResolveSession_transfersTheLedgerAndFencesThePriorOwner(t *testing.T) {
 		t.Errorf("B.fenced = true, want false (B is the owner)")
 	}
 
-	var pty bytes.Buffer
-	applied, err := r.ApplyInput(a, &pty, []byte("x\n"))
+	applied, err := r.ApplyInput(a, []byte("x\n"))
 	if err != nil || applied {
 		t.Errorf("ApplyInput(fenced A) = (applied %v, err %v), want (false, nil)", applied, err)
 	}
-	if pty.Len() != 0 {
-		t.Errorf("fenced A's frame reached the PTY: %q", pty.String())
+	if got := drainQueue(r.input); got != "" {
+		t.Errorf("fenced A's frame was queued: %q", got)
 	}
 	if got := b.session.Load().received.Load(); got != 7 {
 		t.Errorf("received after fenced A's frame = %d, want 7 (unchanged)", got)
@@ -291,7 +284,7 @@ func TestResolveSession_aFencedSocketDoesNotTakeTheLedgerBack(t *testing.T) {
 	if b.fenced.Load() {
 		t.Errorf("fenced A's resume fenced B, the ledger's owner")
 	}
-	if applied, err := r.ApplyInput(a, io.Discard, []byte("x")); err != nil || applied {
+	if applied, err := r.ApplyInput(a, []byte("x")); err != nil || applied {
 		t.Errorf("ApplyInput(fenced A) after its resume = (applied %v, err %v), want (false, nil)", applied, err)
 	}
 	applyN(t, r, b, 2)
@@ -323,7 +316,7 @@ func TestResolveSession_aTakeoverDuringAMoveEndsTheMovingSocket(t *testing.T) {
 	if takeoverDisplaced != a {
 		t.Fatalf("B's takeover of k1 mid-move displaced %p, want A (%p)", takeoverDisplaced, a)
 	}
-	if applied, err := r.ApplyInput(a, io.Discard, []byte("x")); err != nil || applied {
+	if applied, err := r.ApplyInput(a, []byte("x")); err != nil || applied {
 		t.Errorf("ApplyInput(A) after the takeover = (applied %v, err %v), want (false, nil)", applied, err)
 	}
 	if _, _, displaced := r.ResolveSession(newClientState(nil), "k2"); displaced != nil {
@@ -367,7 +360,7 @@ func TestRegistry_ConcurrentResolveApplySnapshot(t *testing.T) {
 				state := newClientState(nil)
 				sessionID := SessionID("session-" + string(rune('A'+g)) + "-" + string(rune('0'+i%10)))
 				_, _, _ = r.ResolveSession(state, sessionID)
-				_, _ = r.ApplyInput(state, io.Discard, payload)
+				_, _ = r.ApplyInput(state, payload)
 				_, _, _ = r.Snapshot()
 			}
 		})
@@ -395,7 +388,7 @@ func TestRegistry_ConcurrentResolveSharedSession(t *testing.T) {
 					sid = "alt-session"
 				}
 				_, _, _ = r.ResolveSession(state, sid)
-				_, _ = r.ApplyInput(state, io.Discard, payload)
+				_, _ = r.ApplyInput(state, payload)
 			}
 		})
 	}
@@ -594,6 +587,50 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 	}
 	if total > maxResumeSessions {
 		t.Errorf("session count %d exceeds cap %d after eviction", total, maxResumeSessions)
+	}
+}
+
+// TestResolveSession_takesWaitingInputBack pins the ledger's count: a frame counts once
+// the PTY's writer has it, and a resume takes the waiting ones out of the queue, so that
+// the client, which sends all beyond the ack again, sends nothing twice. A mouse report,
+// which it does not send again, goes too: it would overtake them. Input of others stays.
+func TestResolveSession_takesWaitingInputBack(t *testing.T) {
+	r := newClientRegistry(slog.Default())
+	ws := &websocket.Conn{}
+	state, other := r.Add(ws), newClientState(nil)
+	r.ResolveSession(state, "sid")
+	r.ResolveSession(other, "other")
+	for _, in := range []struct {
+		from *clientState
+		data string
+	}{{state, "one"}, {state, "two"}, {other, "xyz"}, {state, "three"}} {
+		if applied, err := r.ApplyInput(in.from, []byte(in.data)); !applied || err != nil {
+			t.Fatalf("ApplyInput(%q) = (%v, %v), want (true, nil)", in.data, applied, err)
+		}
+	}
+	if applied, err := r.ApplyUncounted(state, []byte("click")); !applied || err != nil {
+		t.Fatalf("ApplyUncounted = (%v, %v), want (true, nil)", applied, err)
+	}
+	if acks, _, _ := r.Snapshot(); acks[ws] != 0 {
+		t.Errorf("%d waiting bytes are acknowledged", acks[ws])
+	}
+	taken, _ := r.input.next()
+	if got := r.AckSweepTargets(); got[ws] != 3 {
+		t.Errorf("the sweep acknowledges %v, want the 3 bytes taken", got)
+	}
+	forgetful, again := newClientState(nil), newClientState(nil)
+	if ack, _, _ := r.ResolveSession(forgetful, "sid"); ack != 11 || r.input.len() != 19 {
+		t.Errorf("a resume that claims to have sent nothing = ack %d with %d bytes queued, want all 11 acknowledged and all 19 left", ack, r.input.len())
+	}
+	again.claimed = 11
+	if ack, _, _ := r.ResolveSession(again, "sid"); ack != 3 {
+		t.Errorf("a resume acknowledges %d bytes, want the 3 taken", ack)
+	}
+	if got := r.input.len(); got != 3+len(taken.data) {
+		t.Errorf("%d bytes wait or are written, want the 3 taken and the other's 3", got)
+	}
+	if got := drainQueue(r.input); got != "xyz" {
+		t.Errorf("left in the queue: %q, want the other's input alone", got)
 	}
 }
 

@@ -23,7 +23,7 @@ A socket's first control is the resume, which binds the socket to a session's in
 | --- | --- | --- |
 | `type` | string | `"resume"`. |
 | `sessionId` | string | The input ledger's key. The TypeScript client sends the session id and an id per connection instance, so two connections to one session keep separate ledgers. |
-| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server received, and the client retransmits the rest. |
+| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server has taken for the program, and the client retransmits the rest. Input that still waited on the server is dropped at the resume, so nothing arrives twice. |
 | `haveThrough` | integer | The client's replay boundary: the highest line index it holds as committed history, or -1 for none. The TypeScript client sends `renderer.getReplayBoundary()`, never `getHighestIndex()`, which also counts rows the application drew that the server has not committed. Claiming those rows leaves a stale copy of the last screen in scrollback. |
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
 | `serverEpoch` | integer | Optional. The `serverEpoch` of the resumeAck the lines up to `haveThrough` came with. When it names another process than the one that answers, the server replays as if `haveThrough` were -1, because the client discards those lines at the resumeAck. Absent, `null`, `0` or malformed, `haveThrough` counts as sent. A server older than this field ignores it. |
@@ -45,7 +45,7 @@ Every server-to-client frame starts with the same header. Integers are fixed-wid
 
 ```text
 [1B] msg_type   0=screen, 1=scroll, 2=resumeAck, 3=modes, 4=title, 5=pong, 6=clipboard, 7=ackOnly, 8=grid, 9=clipboardLong, 10=clipboardRefused, 11=supersede
-[8B] inputAck   uint64  server-confirmed received count on the socket's input ledger
+[8B] inputAck   uint64  input bytes taken for the program, on the socket's input ledger
 ```
 
 ### screen (0)

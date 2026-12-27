@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -363,7 +362,7 @@ func TestASupersededResumeEndsItsSocket(t *testing.T) {
 	if b.fenced.Load() {
 		t.Errorf("A's late resume fenced B, the ledger's owner")
 	}
-	if applied, err := h.registry.ApplyInput(b, io.Discard, []byte("x")); err != nil || !applied {
+	if applied, err := h.registry.ApplyInput(b, []byte("x")); err != nil || !applied {
 		t.Errorf("ApplyInput(B) after A's late resume = (applied %v, err %v), want (true, nil)", applied, err)
 	}
 }

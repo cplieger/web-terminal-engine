@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,8 @@ type clientRegistry struct {
 	clients  map[*websocket.Conn]*clientState
 	sessions map[SessionID]*sessionState
 	logger   *slog.Logger
+	// input is the clients' input on its way to the PTY, from before the spawn on.
+	input *inputQueue
 	// held is the size owner's sender after its last socket left, kept a
 	// candidate for sizeHoldGrace so a reconnect does not move the size.
 	held *heldSender
@@ -49,6 +50,7 @@ func newClientRegistry(logger *slog.Logger) *clientRegistry {
 		clients:  make(map[*websocket.Conn]*clientState),
 		sessions: make(map[SessionID]*sessionState),
 		logger:   logger,
+		input:    newInputQueue(),
 	}
 }
 
@@ -280,8 +282,9 @@ var testLedgerMoveHold atomic.Pointer[func()]
 // which the caller pairs with the client's sentBytes to signal ledger loss). A
 // key hit refreshes lastSeen, so a viewer that never types stays retained.
 // state becomes the owner; displaced is the previous owner, already fenced, for
-// the caller to close. The ack is read in the same critical section as the
-// transfer, so it counts every byte the previous owner applied and none after.
+// the caller to close. Input of the ledger that still waits in the queue is taken back
+// in the same critical section as the transfer (inputQueue.withdraw), so the ack counts
+// every byte that goes to the PTY and none that the client sends again.
 // A fenced state takes nothing: it was superseded and the caller ends it.
 func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID) (ack uint64, created bool, displaced *clientState) {
 	r.mu.Lock()
@@ -317,22 +320,22 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	if sess.owner != nil && sess.owner != state {
 		displaced = sess.owner
 		displaced.fenced.Store(true)
+		close(displaced.displaced)
 	}
 	sess.owner = state
-	ack = sess.received.Load()
+	ack = r.input.withdraw(sess, state.claimed)
 	sess.mu.Unlock()
 	return ack, created, displaced
 }
 
-// ApplyInput writes one input frame to pty and counts it on state's ledger as
-// one step, so a resume's ack can never fall between the write and the count.
-// applied is false, with nothing written, when another socket has taken the
-// ledger over; the caller then ends this socket. A socket that has not
-// resumed yet has no ledger: its input is written but counted nowhere.
-func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byte) (applied bool, err error) {
+// ApplyInput queues one input frame for state's ledger. applied is false, with nothing
+// queued, when another socket has taken the ledger over; the caller then ends this
+// socket. A socket that has not resumed yet has no ledger: its input is queued but
+// counted nowhere.
+func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
 	if sess == nil {
-		_, err = pty.Write(msg)
+		err = r.input.put(msg, nil, false)
 		return err == nil, err
 	}
 	sess.mu.Lock()
@@ -340,10 +343,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byt
 		sess.mu.Unlock()
 		return false, nil
 	}
-	_, err = pty.Write(msg)
-	if err == nil {
-		sess.received.Add(uint64(len(msg)))
-	}
+	err = r.input.put(msg, sess, true)
 	sess.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -352,6 +352,21 @@ func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byt
 	sess.lastSeen = time.Now()
 	r.mu.Unlock()
 	return true, nil
+}
+
+// ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
+// owner, and no count.
+func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied bool, err error) {
+	sess := state.session.Load()
+	if sess != nil {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if sess.owner != state {
+			return false, nil
+		}
+	}
+	err = r.input.put(msg, sess, false)
+	return err == nil, err
 }
 
 // attachedSessions returns the set of sessions currently attached to a live

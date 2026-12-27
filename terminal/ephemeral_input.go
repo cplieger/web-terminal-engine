@@ -42,7 +42,7 @@ func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 		h.cfg.logger.Debug("terminal: ephemeral input before process start; dropping")
 		return
 	}
-	if h.registry.input.full() {
+	if h.registry.input.busy() {
 		h.cfg.logger.Debug("terminal: the program reads no input; dropping ephemeral input")
 		return
 	}

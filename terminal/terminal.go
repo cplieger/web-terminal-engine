@@ -1254,8 +1254,7 @@ func (h *Handler) logStartFailure(err error) {
 // the given dimensions. cols/rows ≤ 0 fall back to defaults so callers
 // who don't yet know the client size can still start the process.
 // Idempotent: concurrent callers all see started==true after the
-// first returns; cols/rows on subsequent calls are ignored. Callers go
-// through start, which also writes the input queued before the spawn.
+// first returns; cols/rows on subsequent calls are ignored.
 func (h *Handler) ensureStarted(cols, rows int) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

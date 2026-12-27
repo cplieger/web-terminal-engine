@@ -719,30 +719,27 @@ describe("connection: per-session resume state (tab switch)", () => {
     expect(resume!.sentBytes).toBe(0);
   });
 
-  it("keeps ONE instance id for the page lifetime (stable across sessions and reconnects)", () => {
-    conn.setSession("stable-A");
-    allMockWebSockets.at(-1)!.fireOpen();
-    const keyA = controlFramesSent(allMockWebSockets.at(-1)!).find((m) => m.type === "resume")!
-      .sessionId as string;
-
-    conn.setSession("stable-B");
-    allMockWebSockets.at(-1)!.fireOpen();
-    const keyB = controlFramesSent(allMockWebSockets.at(-1)!).find((m) => m.type === "resume")!
-      .sessionId as string;
-
+  it("a resume key lives as long as the counts it stands for", () => {
+    const keyOf = (id: string): string => {
+      conn.setSession(id);
+      const sock = allMockWebSockets.at(-1)!;
+      sock.fireOpen();
+      return controlFramesSent(sock).find((m) => m.type === "resume")!.sessionId as string;
+    };
+    const a = keyOf("stable-A");
+    expect(a).toMatch(/^stable-A#./);
+    expect(keyOf("stable-B")).toMatch(/^stable-B#./);
+    expect(keyOf("stable-A")).toBe(a); // shown again: its counts go on
     conn.reconnectNow();
-    allMockWebSockets.at(-1)!.fireOpen();
-    const keyB2 = controlFramesSent(allMockWebSockets.at(-1)!).find((m) => m.type === "resume")!
-      .sessionId as string;
+    const again = allMockWebSockets.at(-1)!;
+    again.fireOpen();
+    expect(controlFramesSent(again).find((m) => m.type === "resume")!.sessionId).toBe(a);
 
-    const instanceOf = (k: string): string => k.slice(k.indexOf("#") + 1);
-    // Same page = same sender: the instance suffix is identical everywhere
-    // (the server-side ledger key changes only with the session), and a
-    // reconnect resumes the SAME ledger rather than minting a new one.
-    expect(instanceOf(keyA)).toBe(instanceOf(keyB));
-    expect(keyB2).toBe(keyB);
-    expect(keyA.startsWith("stable-A#")).toBe(true);
-    expect(keyB.startsWith("stable-B#")).toBe(true);
+    // Forgotten, the counts start at 0, which the old key's ledger would contradict.
+    conn.forgetSession("stable-A");
+    const fresh = keyOf("stable-A");
+    expect(fresh).toMatch(/^stable-A#./);
+    expect(fresh).not.toBe(a);
   });
 
   it("does not replay session A's unacked bytes onto session B after a switch", () => {

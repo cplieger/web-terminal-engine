@@ -335,7 +335,7 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
 	if sess == nil {
-		err = r.input.put(msg, nil)
+		err = r.input.put(msg, nil, false)
 		return err == nil, err
 	}
 	sess.mu.Lock()
@@ -343,7 +343,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied boo
 		sess.mu.Unlock()
 		return false, nil
 	}
-	err = r.input.put(msg, sess)
+	err = r.input.put(msg, sess, true)
 	sess.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -357,14 +357,15 @@ func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied boo
 // ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
 // owner, and no count.
 func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied bool, err error) {
-	if sess := state.session.Load(); sess != nil {
+	sess := state.session.Load()
+	if sess != nil {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
 		if sess.owner != state {
 			return false, nil
 		}
 	}
-	err = r.input.put(msg, nil)
+	err = r.input.put(msg, sess, false)
 	return err == nil, err
 }
 

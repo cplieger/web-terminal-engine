@@ -592,8 +592,8 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 
 // TestResolveSession_takesWaitingInputBack pins the ledger's count: a frame counts once
 // the PTY's writer has it, and a resume takes the waiting ones out of the queue, so that
-// the client, which sends all beyond the ack again, sends nothing twice. Input of others
-// stays.
+// the client, which sends all beyond the ack again, sends nothing twice. A mouse report,
+// which it does not send again, goes too: it would overtake them. Input of others stays.
 func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
@@ -607,6 +607,9 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 		if applied, err := r.ApplyInput(in.from, []byte(in.data)); !applied || err != nil {
 			t.Fatalf("ApplyInput(%q) = (%v, %v), want (true, nil)", in.data, applied, err)
 		}
+	}
+	if applied, err := r.ApplyUncounted(state, []byte("click")); !applied || err != nil {
+		t.Fatalf("ApplyUncounted = (%v, %v), want (true, nil)", applied, err)
 	}
 	if acks, _, _ := r.Snapshot(); acks[ws] != 0 {
 		t.Errorf("%d waiting bytes are acknowledged", acks[ws])

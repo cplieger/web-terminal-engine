@@ -13,12 +13,17 @@ import (
 // keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and queued input is not acknowledged.
 const maxQueuedInput = 4 << 20
 
+// maxQueuedBeforeReport is how much may wait when a mouse report comes. With more the
+// program does not read, and by the time it does the report's screen is gone.
+const maxQueuedBeforeReport = 64 << 10
+
 var errInputClosed = errors.New("terminal: the session takes no more input")
 
-// queuedInput is one frame, with the ledger that counts it, nil for an uncounted one.
+// queuedInput is one frame and its sender's ledger, nil before the first resume.
 type queuedInput struct {
-	from *sessionState
-	data []byte
+	from    *sessionState
+	data    []byte
+	counted bool // from counts it
 }
 
 // inputQueue holds input until inputLoop writes it to the PTY, one frame per write and in
@@ -40,13 +45,13 @@ func newInputQueue() *inputQueue {
 }
 
 // put queues a copy of data. It never waits.
-func (q *inputQueue) put(data []byte, from *sessionState) error {
+func (q *inputQueue) put(data []byte, from *sessionState, counted bool) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return errInputClosed
 	}
-	q.frames = append(q.frames, queuedInput{from: from, data: bytes.Clone(data)})
+	q.frames = append(q.frames, queuedInput{from: from, data: bytes.Clone(data), counted: counted && from != nil})
 	q.size += len(data)
 	select {
 	case q.wake <- struct{}{}:
@@ -66,14 +71,15 @@ func (q *inputQueue) next() (queuedInput, bool) {
 	frame := q.frames[0]
 	q.frames[0] = queuedInput{}
 	q.frames = q.frames[1:]
-	if frame.from != nil {
+	if frame.counted {
 		frame.from.received.Add(uint64(len(frame.data)))
 	}
 	return frame, true
 }
 
-// withdraw takes back every waiting frame of from and returns from's count, which no
-// frame can change in between.
+// withdraw takes back every waiting frame of from, a mouse report too, which would
+// overtake what the client types again. It returns from's count, which no frame can
+// change in between.
 func (q *inputQueue) withdraw(from *sessionState) (received uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -106,7 +112,7 @@ func (q *inputQueue) signalLocked() {
 	q.room = make(chan struct{})
 }
 
-func (q *inputQueue) full() bool { return q.len() >= maxQueuedInput }
+func (q *inputQueue) busy() bool { return q.len() >= maxQueuedBeforeReport }
 
 func (q *inputQueue) len() int {
 	q.mu.Lock()
@@ -135,7 +141,7 @@ func (q *inputQueue) awaitRoom(ctx context.Context, displaced <-chan struct{}) b
 	}
 }
 
-// close drops what is queued. From then on Write fails and awaitRoom returns.
+// close drops what is queued. From then on put fails and awaitRoom returns.
 func (q *inputQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()

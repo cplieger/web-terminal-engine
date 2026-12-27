@@ -131,12 +131,12 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		}
 	})
 
-	t.Run("a payload beside a full queue writes nothing", func(t *testing.T) {
+	t.Run("a payload behind much waiting input writes nothing", func(t *testing.T) {
 		h, state, drain := ephemeralFixture(t)
-		_ = h.registry.input.put(make([]byte, maxQueuedInput), nil)
+		_ = h.registry.input.put(make([]byte, maxQueuedBeforeReport), nil, false)
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
-		if got := drain(); len(got) != maxQueuedInput {
-			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedInput)
+		if got := drain(); len(got) != maxQueuedBeforeReport {
+			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedBeforeReport)
 		}
 	})
 

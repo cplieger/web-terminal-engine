@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -520,7 +521,7 @@ type Handler struct {
 	// must not stall on a handler wedged under its own lock.
 	endReason atomic.Pointer[string]
 	cfg       handlerConfig
-	bootEpoch int64
+	bootEpoch uint64
 	// historyFloor is the index below which every line is superseded: raised
 	// to the re-wrapped history's first index by a width change and to
 	// Committed by ED3. Guarded by h.mu.
@@ -629,7 +630,7 @@ func NewHandler(command []string, opts ...Option) *Handler {
 		registry:    newClientRegistry(cfg.logger),
 		builder:     &flushFrameBuilder{},
 		scrollback:  newScrollbackRing(cfg.scrollbackCapacity),
-		bootEpoch:   time.Now().UnixNano(),
+		bootEpoch:   newEpoch(),
 		procExitCh:  make(chan struct{}),
 		exitLatched: make(chan struct{}),
 		dirty:       make(chan struct{}, 1),
@@ -2690,17 +2691,22 @@ func parseReplayMax(raw json.RawMessage) *int64 {
 
 // fromOtherProcess reports whether a resume's serverEpoch names another process than
 // boot. The client drops that process's lines at the resumeAck, so its haveThrough
-// counts for nothing. Absent, null, 0 and malformed values claim nothing. The client
-// holds the epoch as a double, so the comparison is between doubles.
-func fromOtherProcess(raw json.RawMessage, boot int64) bool {
+// counts for nothing. Absent, null, 0 and malformed values claim nothing.
+func fromOtherProcess(raw json.RawMessage, boot uint64) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	var epoch float64
+	var epoch uint64
 	if err := json.Unmarshal(raw, &epoch); err != nil || epoch == 0 {
 		return false
 	}
-	return epoch != float64(boot)
+	return epoch != boot
+}
+
+// newEpoch names a server process: random, so that no clock can repeat it, and below
+// 2^53, since the client holds it as a double.
+func newEpoch() uint64 {
+	return 1 + rand.Uint64N(1<<53-1)
 }
 
 // replayStart returns the index of the first line the resume replay carries:

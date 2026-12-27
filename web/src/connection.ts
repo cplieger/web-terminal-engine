@@ -1504,7 +1504,6 @@ export function createConnection(
         // values remembered on the socket, never from store state a frame
         // between send and ack could have moved.
         resetForNewSocket();
-        const sentHaveThrough = renderer.getReplayBoundary();
         // ALWAYS a number: the server clamps to the same ceiling
         // unconditionally, and a client that sent nothing would predict no
         // replay jump where one happened.
@@ -1512,15 +1511,17 @@ export function createConnection(
         if (!current()) {
           return;
         }
+        // Read together, after the host's callback: it can bind another store.
+        const sentHaveThrough = renderer.getReplayBoundary();
+        // A replaced process counts its lines from 0 again: told whose lines these
+        // are, it sends its own from the start.
+        const heldEpoch = renderer.boundStore?.().serverEpoch() ?? 0;
         const sentReplayMax =
           Number.isSafeInteger(rawReplayMax) && rawReplayMax >= 1
             ? Math.min(rawReplayMax, MAX_REPLAY_LINES)
             : MAX_REPLAY_LINES;
         history.sentHaveThrough = sentHaveThrough;
         history.sentReplayMax = sentReplayMax;
-        // A replaced process counts its lines from 0 again: told whose lines these
-        // are, it sends its own from the start.
-        const heldEpoch = renderer.boundStore?.().serverEpoch() ?? 0;
         // Binary-sentinel encoded, understood by every server revision; the
         // server replays everything after haveThrough, idempotent by index.
         sock.send(

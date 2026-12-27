@@ -75,10 +75,8 @@ class Cursor {
     return v;
   }
   u64(): number {
-    // Number() drops bits above 2^53. The line and byte counters stay far below it.
-    // serverEpoch (UnixNano, ~1.8e18) does not, but it is only equality-compared:
-    // one epoch always maps to one double, and two boots differ by far more than
-    // its ~256 ns rounding. A field needing exact values above 2^53 decodes as BigInt.
+    // Number() drops bits above 2^53. The line and byte counters stay far below it,
+    // and serverEpoch is minted below it. A field that does not decodes as BigInt.
     const v = this.view.getBigUint64(this.off, true);
     this.off += 8;
     return Number(v);

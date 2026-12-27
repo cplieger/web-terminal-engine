@@ -774,8 +774,8 @@ func TestResumeControl_linesOfAnotherProcess(t *testing.T) {
 	h.screen = vt.New(3, 20)
 	fillRing(h, 5)
 	// The page holds the epoch as a double and prints it as JavaScript does.
-	own := strconv.FormatFloat(float64(h.bootEpoch), 'f', -1, 64)
-	other := strconv.FormatFloat(float64(h.bootEpoch-int64(time.Minute)), 'f', -1, 64)
+	own := strconv.FormatUint(h.bootEpoch, 10)
+	other := strconv.FormatUint(h.bootEpoch+1, 10)
 
 	for _, tc := range []struct {
 		name, epoch string

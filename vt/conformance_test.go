@@ -267,3 +267,77 @@ func TestAutoWrapMarginGating(t *testing.T) {
 		})
 	}
 }
+
+// TestAutoWrapOffDropsAWaitingWrap: with DECAWM off a character at the right
+// border replaces the last one (DEC STD 070), also when the wrap was set while it
+// was on or by a width change.
+func TestAutoWrapOffDropsAWaitingWrap(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cols  int
+		setup func(s *Screen)
+	}{
+		{"switched off after a full row", 5, func(s *Screen) {
+			s.Write([]byte("ABCDE\x1b[?7l"))
+		}},
+		{"a narrower screen ends at the cursor", 8, func(s *Screen) {
+			s.Write([]byte("\x1b[?7lABCDE"))
+			s.Resize(3, 5)
+		}},
+		{"a restored cursor waits at the border", 5, func(s *Screen) {
+			s.Write([]byte("ABCDE\x1b7\x1b[?7l\x1b[H\x1b8"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(3, tc.cols)
+			tc.setup(s)
+			if !s.pendingWrap {
+				t.Fatal("setup: no wrap is waiting")
+			}
+			// Nor do the tabs wrap, which they do with DEC ?41 while DECAWM is on.
+			s.Write([]byte("\x1b[?41h\t\x1b[IF"))
+			if got := rowText(s.Cells[0]); got != "ABCDF" {
+				t.Errorf("first row = %q, want %q", got, "ABCDF")
+			}
+			if s.curY != 0 || s.curX != 4 {
+				t.Errorf("cursor at row %d column %d, want row 0 column 4", s.curY, s.curX)
+			}
+		})
+	}
+}
+
+// TestAutoWrapSwitchedOnAtTheBorder: the wrap waits with DECAWM off too, so
+// switching it on before the next character lets that one go to the next line.
+func TestAutoWrapSwitchedOnAtTheBorder(t *testing.T) {
+	s := New(3, 5)
+	s.Write([]byte("\x1b[?7lABCDE\x1b[?7hF"))
+	if got := rowText(s.Cells[0]) + "/" + rowText(s.Cells[1]); got != "ABCDE/F" {
+		t.Errorf("rows = %q, want %q", got, "ABCDE/F")
+	}
+}
+
+// TestForwardTabAtAWaitingWrap: HT and CHT are one tab in xterm (TabToNextStop).
+// At a waiting wrap they leave it to the next character, or do it themselves with
+// the more(1) fix, DEC ?41.
+func TestForwardTabAtAWaitingWrap(t *testing.T) {
+	for _, tab := range []struct{ name, seq string }{{"HT", "\t"}, {"CHT", "\x1b[I"}} {
+		for _, tc := range []struct {
+			name, mode, second string
+			curX               int
+		}{
+			{"more fix off", "", "F", 1},
+			{"more fix on", "\x1b[?41h", "        F", 9},
+		} {
+			t.Run(tab.name+" "+tc.name, func(t *testing.T) {
+				s := New(3, 20)
+				s.Write([]byte(tc.mode + "ABCDEFGHIJKLMNOPQRST" + tab.seq + "F"))
+				if got := rowText(s.Cells[0]); got != "ABCDEFGHIJKLMNOPQRST" {
+					t.Errorf("first row = %q, want it untouched", got)
+				}
+				if got := rowText(s.Cells[1]); got != tc.second || s.curX != tc.curX {
+					t.Errorf("second row = %q with the cursor in column %d, want %q and %d", got, s.curX, tc.second, tc.curX)
+				}
+			})
+		}
+	}
+}

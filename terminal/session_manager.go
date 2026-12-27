@@ -169,6 +169,29 @@ type managerConfig struct {
 	saveResume   func(SessionInfo) string
 	pending      *SessionSet
 	idleWindow   time.Duration
+	maxSessions  int
+}
+
+// MaxSessionsEnvVar names the environment variable an operator sets to change
+// how many sessions the server keeps open. The engine reads no environment: a
+// server parses it and passes the value to WithMaxSessions.
+const MaxSessionsEnvVar = "MAX_SESSIONS"
+
+// DefaultMaxSessions is the session limit of a manager without WithMaxSessions:
+// far more tabs than one person keeps, and few enough that a page or a script
+// gone wrong does not fill the host with shells.
+const DefaultMaxSessions = 50
+
+// WithMaxSessions sets how many sessions the manager keeps at once; 0 or less
+// means no limit. A session counts from the start of its create until it is
+// closed and its processes are gone, so neither many creates at once nor a quick
+// close and create passes the limit. One whose program has ended counts until it
+// is closed, as its tab and its history stay. Past the limit Create and CreateWith
+// return ErrSessionLimit and the create route answers 409 session_limit.
+// RestoreSessionSet restores every entry all the same: the limit stops new
+// sessions, it takes none away.
+func WithMaxSessions(n int) ManagerOption {
+	return func(c *managerConfig) { c.maxSessions = max(n, 0) }
 }
 
 // WithIdleReaper enables the ownership-keyed idle reaper: when no client (WS or
@@ -310,6 +333,7 @@ type SessionManager struct {
 	mu            sync.Mutex
 	subsMu        sync.Mutex
 	idleWindow    time.Duration
+	maxSessions   int // WithMaxSessions; 0 is no limit
 	activeClients int
 	// orderGen and layoutGen count successful CLIENT writes (SetSessionOrder,
 	// SetPaneLayout) and nothing else: RestoreSessionSet compares them to tell
@@ -332,7 +356,7 @@ type SessionManager struct {
 // the status classifier, and the logger; concurrent SSE subscribers are bounded
 // internally to a fixed cap (maxSubscribers).
 func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOption) *SessionManager {
-	cfg := managerConfig{logger: slog.Default()}
+	cfg := managerConfig{logger: slog.Default(), maxSessions: DefaultMaxSessions}
 	for _, o := range opts {
 		if o != nil {
 			o(&cfg)
@@ -357,6 +381,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		idleSince:    time.Now(),
 		layout:       defaultPaneLayout(),
 		idleWindow:   cfg.idleWindow,
+		maxSessions:  cfg.maxSessions,
 		saver:        newSessionSaver(&cfg),
 	}
 	if m.saver != nil {
@@ -387,7 +412,8 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 }
 
 // Create starts a new session (eagerly spawning its process at a default size)
-// and returns its id. After Shutdown it returns ErrManagerClosed.
+// and returns its id. It returns ErrSessionLimit at the limit and ErrManagerClosed
+// after Shutdown.
 func (m *SessionManager) Create() (SessionID, error) {
 	info, err := m.createWith(CreateSpec{}, false, nil)
 	return info.ID, err
@@ -395,6 +421,10 @@ func (m *SessionManager) Create() (SessionID, error) {
 
 // ErrManagerClosed is returned by Create and CreateWith once Shutdown has run.
 var ErrManagerClosed = errors.New("terminal: session manager is shut down")
+
+// ErrSessionLimit is returned by Create and CreateWith while the manager holds as
+// many sessions as WithMaxSessions allows.
+var ErrSessionLimit = errors.New("terminal: session limit reached")
 
 // CreateSpec is CreateWith's per-session input. The zero value creates exactly
 // what Create does.
@@ -418,8 +448,8 @@ type CreateSpec struct {
 var errDeferOutsideRestore = errors.New("terminal: CreateSpec.Defer is a restore plan answer")
 
 // CreateWith creates one session from spec. The alias and pinned title are in
-// place before the session is first listed or streamed. After Shutdown it
-// returns ErrManagerClosed and starts nothing.
+// place before the session is first listed or streamed. At the limit it returns
+// ErrSessionLimit and after Shutdown ErrManagerClosed; either starts nothing.
 func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 	if spec.Defer {
 		return SessionInfo{}, errDeferOutsideRestore
@@ -431,16 +461,20 @@ func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 // Shutdown that lands while a create forks. A no-op in production.
 var createStartedHook = func() {}
 
-// buildHandler runs build, or the manager's factory when nil, for a new id under m.mu, and
-// returns a nil handler once the manager is closed. The caller ends t, or takes it out of
-// m.ending as it inserts the session: a Shutdown waits for a create it did not see. The
-// unlock is deferred so a factory that panics does not leave the manager locked for every
-// later call.
-func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (id SessionID, h *Handler, t *teardown) {
+// buildHandler runs build, or the manager's factory when nil, for a new id under m.mu, or
+// refuses with ErrManagerClosed or, unless restoring, ErrSessionLimit. The caller ends t,
+// or takes it out of m.ending as it inserts the session: a Shutdown waits for a create it
+// did not see, and the limit counts it. The unlock is deferred so a factory that panics
+// does not leave the manager locked for every later call.
+func (m *SessionManager) buildHandler(build func(SessionID) *Handler, restoring bool) (id SessionID, h *Handler, t *teardown, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return "", nil, nil
+		return "", nil, nil, ErrManagerClosed
+	}
+	m.ending = slices.DeleteFunc(m.ending, (*teardown).finished)
+	if !restoring && m.maxSessions > 0 && len(m.sessions)+len(m.ending) >= m.maxSessions {
+		return "", nil, nil, ErrSessionLimit
 	}
 	if build == nil {
 		build = m.factory
@@ -454,18 +488,19 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler) (id Sessio
 		h.setChanged = m.saver.changed
 		h.resume.attachSaver(m.saver.changed, m.saver.saved.Load)
 	}
-	return id, h, m.trackLocked(1)[0]
+	return id, h, m.trackLocked(1)[0], nil
 }
 
 // createWith returns the inserted session's creation time, initial position and
 // resolved title, so the create response can place and label the new tab. A Go
 // create starts at once at 80x24; a deferred REST create starts on its first
-// client's first resize or at the Handler.deferStart fallback. onInsert, when not
-// nil, runs under m.mu as the session is inserted.
+// client's first resize or at the Handler.deferStart fallback. onInsert is a
+// restore's: it runs under m.mu as the session is inserted, and the session limit
+// does not hold for its creates.
 func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
-	id, h, ending := m.buildHandler(spec.Build)
-	if h == nil {
-		return SessionInfo{}, ErrManagerClosed
+	id, h, ending, err := m.buildHandler(spec.Build, onInsert != nil)
+	if err != nil {
+		return SessionInfo{}, err
 	}
 	inserted := false
 	defer func() {
@@ -1359,8 +1394,14 @@ func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if m.refuseWhileRestoring(w, r) {
 		return
 	}
-	// A deferred create starts no process, so ErrManagerClosed is its only error.
 	info, err := m.createWith(CreateSpec{}, true, nil)
+	if errors.Is(err, ErrSessionLimit) {
+		m.logger.Warn("session: create refused at the limit", "max_sessions", m.maxSessions)
+		m.errs(w, r, http.StatusConflict, codeSessionLimit,
+			fmt.Sprintf("the server keeps at most %d sessions open", m.maxSessions))
+		return
+	}
+	// A deferred create starts no process, so ErrManagerClosed is what is left.
 	if err != nil {
 		m.errs(w, r, http.StatusServiceUnavailable, codeSessionShuttingDown, "server shutting down")
 		return

@@ -356,6 +356,8 @@ type sessionState struct {
 	firstAttach uint64
 	// received counts the input the PTY's writer has taken (inputQueue.next).
 	received atomic.Uint64
+	// waiting is what the ledger will count once taken. Guarded by inputQueue.mu.
+	waiting int
 	// mu serializes a transfer of the ledger with its owner's queueing. Lock order:
 	// never take mu while holding clientRegistry.mu.
 	mu sync.Mutex
@@ -384,6 +386,8 @@ type clientState struct {
 	attachSeq uint64
 	// focused is guarded by clientRegistry.mu and feeds AnyClientFocused.
 	focused bool
+	// claimed is the sentBytes of the last resume, the read loop's alone.
+	claimed uint64
 	// displaced closes when fenced is set.
 	displaced chan struct{}
 	// fenced is set under the ledger's mu once a resume moved ownership to
@@ -1147,7 +1151,7 @@ func (h *Handler) writeInput(ctx context.Context, state *clientState, msg []byte
 			return applied, err
 		}
 	}
-	if !h.registry.input.awaitRoom(ctx, state.displaced) {
+	if !h.registry.input.awaitRoom(ctx, state.session.Load(), state.displaced) {
 		return false, nil
 	}
 	return h.registry.ApplyInput(state, msg)
@@ -2687,6 +2691,7 @@ func replayStart(committed, oldest uint64, haveThrough int64, replayMax *int64) 
 // of the alt flag and its frozen-base gate (store.ts applyScroll). It reports
 // superseded, sending nothing, when another socket already took the ledger.
 func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID SessionID, haveThrough int64, sentBytes uint64, replayMax *int64) (superseded bool) {
+	state.claimed = sentBytes
 	ack, created, displaced := h.registry.ResolveSession(state, sessionID)
 	if displaced != nil {
 		h.cfg.logger.Info("terminal: resume superseded the ledger's previous socket",

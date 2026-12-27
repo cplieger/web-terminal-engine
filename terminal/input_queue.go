@@ -8,10 +8,11 @@ import (
 	"sync"
 )
 
-// maxQueuedInput is how much input waits for a program that does not read before a
-// sender's read loop waits too, its pings with it. A web client stops far below: it
-// keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and queued input is not acknowledged.
-const maxQueuedInput = 4 << 20
+// maxQueuedInput is how much input of one sender waits for a program that does not read
+// before the sender's read loop waits too, its pings with it. A web client stops before
+// that: it keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and queued input is not
+// acknowledged.
+const maxQueuedInput = 2 << 20
 
 // maxQueuedBeforeReport is how much may wait when a mouse report comes. With more the
 // program does not read, and by the time it does the report's screen is gone.
@@ -32,12 +33,13 @@ type queuedInput struct {
 // waits for the program, and no reconnect adds to what waits.
 type inputQueue struct {
 	wake chan struct{} // 1-buffered: a frame to write
-	// room is closed and replaced whenever a write ends or the queue closes.
-	room   chan struct{}
-	frames []queuedInput
-	size   int // bytes queued or being written
-	mu     sync.Mutex
-	closed bool
+	// room is closed and replaced whenever a frame is taken or the queue closes.
+	room    chan struct{}
+	frames  []queuedInput
+	size    int // bytes queued or being written
+	unowned int // bytes queued from sockets that have not resumed
+	mu      sync.Mutex
+	closed  bool
 }
 
 func newInputQueue() *inputQueue {
@@ -53,6 +55,11 @@ func (q *inputQueue) put(data []byte, from *sessionState, counted bool) error {
 	}
 	q.frames = append(q.frames, queuedInput{from: from, data: bytes.Clone(data), counted: counted && from != nil})
 	q.size += len(data)
+	if from == nil {
+		q.unowned += len(data)
+	} else if counted {
+		from.waiting += len(data)
+	}
 	select {
 	case q.wake <- struct{}{}:
 	default:
@@ -71,18 +78,26 @@ func (q *inputQueue) next() (queuedInput, bool) {
 	frame := q.frames[0]
 	q.frames[0] = queuedInput{}
 	q.frames = q.frames[1:]
-	if frame.counted {
+	if frame.from == nil {
+		q.unowned -= len(frame.data)
+	} else if frame.counted {
 		frame.from.received.Add(uint64(len(frame.data)))
+		frame.from.waiting -= len(frame.data)
 	}
+	q.signalLocked()
 	return frame, true
 }
 
 // withdraw takes back every waiting frame of from, a mouse report too, which would
-// overtake what the client types again. It returns from's count, which no frame can
-// change in between.
-func (q *inputQueue) withdraw(from *sessionState) (received uint64) {
+// overtake what the client types again, and returns the ack for its resume: from's
+// count, which no frame can change in between. A client that claims to have sent less
+// than from holds does not have the waiting frames to send again: they stay, and count.
+func (q *inputQueue) withdraw(from *sessionState, sent uint64) (ack uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if held := from.received.Load() + uint64(from.waiting); sent < held { // #nosec G115 -- never negative
+		return held
+	}
 	q.frames = slices.DeleteFunc(q.frames, func(f queuedInput) bool {
 		if f.from != from {
 			return false
@@ -90,21 +105,17 @@ func (q *inputQueue) withdraw(from *sessionState) (received uint64) {
 		q.size -= len(f.data)
 		return true
 	})
-	if !q.closed {
-		q.signalLocked()
-	}
+	from.waiting = 0
 	return from.received.Load()
 }
 
-// wrote gives back the room of the n bytes of a frame next returned.
+// wrote ends the write of the n bytes of a frame next returned.
 func (q *inputQueue) wrote(n int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed {
-		return
+	if !q.closed {
+		q.size -= n
 	}
-	q.size -= n
-	q.signalLocked()
 }
 
 func (q *inputQueue) signalLocked() {
@@ -120,13 +131,16 @@ func (q *inputQueue) len() int {
 	return q.size
 }
 
-// awaitRoom returns once the queue is not full or closed, or, with false, once the
-// sender is gone: ctx ended or displaced closed.
-func (q *inputQueue) awaitRoom(ctx context.Context, displaced <-chan struct{}) bool {
+// awaitRoom returns once from, nil for a socket that has not resumed, has room or the
+// queue is closed, or, with false, once the sender is gone: ctx ended or displaced closed.
+func (q *inputQueue) awaitRoom(ctx context.Context, from *sessionState, displaced <-chan struct{}) bool {
 	for {
 		q.mu.Lock()
-		room := q.room
-		ok := q.closed || q.size < maxQueuedInput
+		room, waiting := q.room, q.unowned
+		if from != nil {
+			waiting = from.waiting
+		}
+		ok := q.closed || waiting < maxQueuedInput
 		q.mu.Unlock()
 		if ok {
 			return true

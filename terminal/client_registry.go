@@ -283,8 +283,8 @@ var testLedgerMoveHold atomic.Pointer[func()]
 // key hit refreshes lastSeen, so a viewer that never types stays retained.
 // state becomes the owner; displaced is the previous owner, already fenced, for
 // the caller to close. Input of the ledger that still waits in the queue is taken back
-// in the same critical section as the transfer, so the ack counts every byte that goes
-// to the PTY and none that the client has to send again.
+// in the same critical section as the transfer (inputQueue.withdraw), so the ack counts
+// every byte that goes to the PTY and none that the client sends again.
 // A fenced state takes nothing: it was superseded and the caller ends it.
 func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID) (ack uint64, created bool, displaced *clientState) {
 	r.mu.Lock()
@@ -323,7 +323,7 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 		close(displaced.displaced)
 	}
 	sess.owner = state
-	ack = r.input.withdraw(sess)
+	ack = r.input.withdraw(sess, state.claimed)
 	sess.mu.Unlock()
 	return ack, created, displaced
 }

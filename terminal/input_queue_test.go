@@ -63,10 +63,7 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 		free func(q *inputQueue, cancel context.CancelFunc, displaced chan struct{})
 		want bool
 	}{
-		"a frame is written": {func(q *inputQueue, _ context.CancelFunc, _ chan struct{}) {
-			frame, _ := q.next()
-			q.wrote(len(frame.data))
-		}, true},
+		"a frame is taken":       {func(q *inputQueue, _ context.CancelFunc, _ chan struct{}) { _, _ = q.next() }, true},
 		"the session ends":       {func(q *inputQueue, _ context.CancelFunc, _ chan struct{}) { q.close() }, true},
 		"the socket closes":      {func(_ *inputQueue, cancel context.CancelFunc, _ chan struct{}) { cancel() }, false},
 		"another socket took it": {func(_ *inputQueue, _ context.CancelFunc, displaced chan struct{}) { close(displaced) }, false},
@@ -79,7 +76,7 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 				defer cancel()
 				displaced := make(chan struct{})
 				got := make(chan bool, 1)
-				go func() { got <- q.awaitRoom(ctx, displaced) }()
+				go func() { got <- q.awaitRoom(ctx, nil, displaced) }()
 				synctest.Wait()
 				select {
 				case v := <-got:
@@ -101,10 +98,10 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 	}
 }
 
-func resumeAs(t *testing.T, ws *websocket.Conn, key SessionID) {
+func resumeAs(t *testing.T, ws *websocket.Conn, key SessionID, sent int) {
 	t.Helper()
 	sendControl(t, ws, map[string]any{"type": "resize", "cols": 80, "rows": 24})
-	sendControl(t, ws, map[string]any{"type": "resume", "sessionId": key, "haveThrough": -1})
+	sendControl(t, ws, map[string]any{"type": "resume", "sessionId": key, "haveThrough": -1, "sentBytes": sent})
 }
 
 func awaitPong(t *testing.T, ws *websocket.Conn) {
@@ -131,9 +128,9 @@ func TestInput_aReconnectDoesNotWaitForTheProgram(t *testing.T) {
 	h, url := fenceHandler(t, []string{"/bin/sh", "-c", "stty raw -echo; printf ready; exec sleep 600"})
 	const outbox, frame = 1 << 20, 32 << 10
 	var acked uint64
-	for i := range 6 {
+	for i, sent := 0, 0; i < 6; i, sent = i+1, int(acked)+outbox {
 		ws := dialWS(t, url)
-		resumeAs(t, ws, "paste")
+		resumeAs(t, ws, "paste", sent)
 		ack := awaitResumeAck(t, ws)
 		if i == 0 {
 			readUntil(t, ws, []byte("ready"), waitPatience) // raw mode: the kernel holds unread input back
@@ -157,14 +154,14 @@ func TestInput_aReconnectDoesNotWaitForTheProgram(t *testing.T) {
 // and over a reconnect in the middle: the program reads every line once and in order.
 func TestInput_everythingArrivesOnceAndInOrder(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "read")
-	const line, lines = 1024, 6144 // past maxQueuedInput
+	const line, lines = 1024, 6144 // past maxQueuedInput on both sides of the reconnect
 	_, url := fenceHandler(t, []string{"/bin/sh", "-c", fmt.Sprintf(
 		"stty raw -echo; printf ready; sleep 1; head -c %d > %q.tmp; mv %q.tmp %q; exec sleep 600", line*lines, out, out, out,
 	)})
 	text := func(i int) []byte { return fmt.Appendf(nil, "%-*d\n", line-1, i) }
 
 	a := dialWS(t, url)
-	resumeAs(t, a, "once")
+	resumeAs(t, a, "once", 0)
 	awaitResumeAck(t, a)
 	readUntil(t, a, []byte("ready"), waitPatience) // raw mode: the kernel holds unread input back
 	const half = lines / 2
@@ -172,7 +169,7 @@ func TestInput_everythingArrivesOnceAndInOrder(t *testing.T) {
 		writeBinary(t, a, text(i))
 	}
 	b := dialWS(t, url)
-	resumeAs(t, b, "once")
+	resumeAs(t, b, "once", half*line)
 	ack := awaitResumeAck(t, b)
 	from := int(ack) / line // a frame is taken whole or not at all
 	for i := from; i < lines; i++ {
@@ -200,7 +197,7 @@ func TestInput_everythingArrivesOnceAndInOrder(t *testing.T) {
 func TestInput_refusedAfterTheProgramEnded(t *testing.T) {
 	h, url := fenceHandler(t, []string{"/bin/true"})
 	a := dialWS(t, url)
-	resumeAs(t, a, "ended")
+	resumeAs(t, a, "ended", 0)
 	select {
 	case <-h.procExitCh:
 	case <-time.After(waitPatience):

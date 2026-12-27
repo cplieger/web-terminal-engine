@@ -618,8 +618,12 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	if got := r.AckSweepTargets(); got[ws] != 3 {
 		t.Errorf("the sweep acknowledges %v, want the 3 bytes taken", got)
 	}
-	ack, _, _ := r.ResolveSession(newClientState(nil), "sid")
-	if ack != 3 {
+	forgetful, again := newClientState(nil), newClientState(nil)
+	if ack, _, _ := r.ResolveSession(forgetful, "sid"); ack != 11 || r.input.len() != 19 {
+		t.Errorf("a resume that claims to have sent nothing = ack %d with %d bytes queued, want all 11 acknowledged and all 19 left", ack, r.input.len())
+	}
+	again.claimed = 11
+	if ack, _, _ := r.ResolveSession(again, "sid"); ack != 3 {
 		t.Errorf("a resume acknowledges %d bytes, want the 3 taken", ack)
 	}
 	if got := r.input.len(); got != 3+len(taken.data) {

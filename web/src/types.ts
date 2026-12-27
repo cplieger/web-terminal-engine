@@ -97,8 +97,8 @@ export interface ResumeAckMessage {
   /** Bytes the server received from this session before the resume. */
   received: number;
   /**
-   * The serving handler's start time (unix nanoseconds), for equality checks
-   * only: each session's handler has its own. An older server omits it.
+   * The serving handler's random name, for equality checks only: each session's
+   * handler has its own. An older server omits it.
    */
   serverEpoch?: number;
   /** Absolute index of the next line to commit (one past the newest retained). */
@@ -306,6 +306,12 @@ export type ControlMessage =
        * equals the value honored.
        */
       replayMax?: number;
+      /**
+       * The process the lines up to `haveThrough` came from (a resumeAck's
+       * `serverEpoch`). Another one replays from the start,
+       * within `replayMax`; an older server ignores it.
+       */
+      serverEpoch?: number;
     }
   /**
    * Request a page of retained scrollback: at most `maxLines` lines starting at

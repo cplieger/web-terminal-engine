@@ -456,7 +456,9 @@ export interface ConnectionOptions {
     | "clearGrid"
     | "maybeFetchHistory"
     | "handleSupersede"
-  >;
+  > &
+    // Absent, a resume names no process, and a replaced one sends only what follows.
+    Partial<Pick<Renderer, "boundStore">>;
   /**
    * Known only from the current socket's modes frame (or its first screen frame,
    * from a server that sends none): unknown from creation, from every connect,
@@ -1502,7 +1504,6 @@ export function createConnection(
         // values remembered on the socket, never from store state a frame
         // between send and ack could have moved.
         resetForNewSocket();
-        const sentHaveThrough = renderer.getReplayBoundary();
         // ALWAYS a number: the server clamps to the same ceiling
         // unconditionally, and a client that sent nothing would predict no
         // replay jump where one happened.
@@ -1510,6 +1511,11 @@ export function createConnection(
         if (!current()) {
           return;
         }
+        // Read together, after the host's callback: it can bind another store.
+        const sentHaveThrough = renderer.getReplayBoundary();
+        // A replaced process counts its lines from 0 again: told whose lines these
+        // are, it sends its own from the start.
+        const heldEpoch = renderer.boundStore?.().serverEpoch() ?? 0;
         const sentReplayMax =
           Number.isSafeInteger(rawReplayMax) && rawReplayMax >= 1
             ? Math.min(rawReplayMax, MAX_REPLAY_LINES)
@@ -1525,6 +1531,7 @@ export function createConnection(
             sentBytes: st.bytesSent,
             haveThrough: sentHaveThrough,
             replayMax: sentReplayMax,
+            ...(heldEpoch > 0 ? { serverEpoch: heldEpoch } : {}),
             protocolVersion: WIRE_PROTOCOL_VERSION,
             gridFrames: true,
             supersedeFrames: true,

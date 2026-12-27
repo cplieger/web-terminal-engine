@@ -457,15 +457,15 @@ export function createRenderer(
       return;
     }
     store.reset();
+    // Indices restart: a held line would name other text.
+    clearPendingRestore();
+    discardsPending = [];
+    discardedBelowPending = -1;
     storeChanged();
   }
 
   function resetScrollback(): void {
-    if (!store) {
-      return;
-    }
-    store.reset();
-    storeChanged();
+    resetScreen();
   }
 
   // The FOLLOW half of the view is adopted SYNCHRONOUSLY, before the wipe, so
@@ -1006,19 +1006,13 @@ export function createRenderer(
     }
     if (!next) {
       restFollowing = !scroll.isUserScrolledUp();
-      const armed = pendingRestore;
-      if (
-        armed !== null &&
-        Number.isFinite(armed.deadline) &&
-        (Date.now() > armed.deadline ||
-          Math.abs(scroll.currentScrollTop() - armed.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX)
-      ) {
-        clearPendingRestore(); // given up, or the reader went elsewhere since
+      if (pendingRestore !== null && restoreIsOver(pendingRestore)) {
+        clearPendingRestore();
       }
       const view = pendingRestore === null ? captureViewMemory() : null;
       shown = false;
       if (view !== null && !view.following) {
-        pendingRestore = { view, gen: bindGen, lastWrote: 0, deadline: restoreDeadline() };
+        pendingRestore = { view, gen: bindGen, lastWrote: null, deadline: restoreDeadline() };
       } else if (pendingRestore !== null) {
         pendingRestore.deadline = restoreDeadline();
       }
@@ -1034,6 +1028,9 @@ export function createRenderer(
       // Asked for meanwhile (scrollToBottom): a lost offset only ever ends following.
       restFollowing = true;
       clearPendingRestore();
+    }
+    if (pendingRestore !== null) {
+      pendingRestore.lastWrote = null;
     }
     syncCursorBlink();
     if (metricsOwed) {
@@ -1311,9 +1308,7 @@ export function createRenderer(
     // Absorb every write this frame made — ours and the browser's native scroll
     // anchoring — into the restore's baseline, so only a move that happens BETWEEN
     // frames (a real gesture) reads as one.
-    if (pendingRestore !== null) {
-      pendingRestore.lastWrote = scroll.currentScrollTop();
-    }
+    noteOwnOffset();
     // The post-flush trigger. The reader's position relative to the store's gaps
     // can change without any scroll event — a tail trim moves the frontier up
     // under a stationary reader, and a byte-short page leaves a fresh sub-gap
@@ -1500,12 +1495,13 @@ export function createRenderer(
   // `gen` is the bind generation, so a second switch mid-drain cannot land the
   // first tab's anchor into the second tab's store. `lastWrote` is the offset
   // this module last left behind: a position that does NOT match it was moved by
-  // the user, which cancels. Knowing its own writes is how the library never
+  // the user, which cancels; null is no offset to compare with, after a time off the
+  // screen or on the alternate one. Knowing its own writes is how the library never
   // fights a gesture; `onScrollPosition` also fires for the browser's clamps.
   interface PendingRestore {
     view: ViewMemory;
     gen: number;
-    lastWrote: number;
+    lastWrote: number | null;
     deadline: number;
   }
   let pendingRestore: PendingRestore | null = null;
@@ -1566,6 +1562,26 @@ export function createRenderer(
       : Number.POSITIVE_INFINITY;
   }
 
+  function movedFrom(p: PendingRestore, offset: number): boolean {
+    return p.lastWrote !== null && Math.abs(offset - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX;
+  }
+
+  // Whether the reader went elsewhere since, or the line did not come in time.
+  function restoreIsOver(p: PendingRestore): boolean {
+    if (movedFrom(p, scroll.currentScrollTop())) {
+      return true;
+    }
+    const abs = translateThrough(discardsPending, p.view.abs);
+    return Date.now() > p.deadline && (abs === null || store?.getLine(abs) === undefined);
+  }
+
+  /** This module's own writes moved the offset; that is no gesture. */
+  function noteOwnOffset(): void {
+    if (pendingRestore !== null && pendingRestore.lastWrote !== null) {
+      pendingRestore.lastWrote = scroll.currentScrollTop();
+    }
+  }
+
   // Re-asserts an armed view restore, because the anchored row may not be BUILT
   // yet: a reader parked deep in history has their row materialize several
   // frames after the switch. Returns true when it landed (and disarmed).
@@ -1590,17 +1606,19 @@ export function createRenderer(
       }
       p.view = { ...p.view, abs };
     }
+    if (movedFrom(p, before)) {
+      clearPendingRestore(); // the user moved: never fight a gesture
+      return false;
+    }
     if (store?.isAlt() === true) {
+      p.deadline = restoreDeadline();
+      p.lastWrote = null;
       return false;
     }
     if (p.deadline === Number.POSITIVE_INFINITY) {
       p.deadline = restoreDeadline();
-      p.lastWrote = before;
     }
-    if (Math.abs(before - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX) {
-      clearPendingRestore(); // the user moved: never fight a gesture
-      return false;
-    }
+    p.lastWrote ??= before;
     const el = rowEls.get(p.view.abs);
     if (el === undefined) {
       // Not built yet, or gone for good. Give up only once the surface has
@@ -2014,9 +2032,7 @@ export function createRenderer(
     // An armed restore SURVIVES this call and its baseline must be refreshed:
     // the reflow that provoked the call has already moved scrollTop, and a stale
     // lastWrote makes the next flush read that as a gesture and cancel it.
-    if (pendingRestore !== null) {
-      pendingRestore.lastWrote = scroll.currentScrollTop();
-    }
+    noteOwnOffset();
     // A holding reader's line is restored through the tab-switch machinery, but
     // NEVER over an armed restore: a resize settle and a tab switch routinely
     // overlap, and an anchor measured mid-rebuild is a transient.

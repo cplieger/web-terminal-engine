@@ -6,7 +6,7 @@ import { createModeState } from "./modes.js";
 import { createScrollController, type ScrollController } from "./scroll.js";
 import { appendTerminalElements, registerForDispose } from "./test-helpers/engine-fixture.js";
 import { LineStore } from "./store.js";
-import type { WireRun } from "./types.js";
+import type { ScreenMessage, WireRun } from "./types.js";
 
 const ROWS = 4;
 const row = (t: string): WireRun[] => [{ t, f: -1, b: -1, a: 0, uc: -1 }];
@@ -257,6 +257,47 @@ describe("render: setShown", () => {
     return line !== null && Math.abs(line.offsetTop - termWrap.scrollTop) < 1;
   }
 
+  /** The other tab: lines 100 to 399 on the page, its saved line 5 not there yet. */
+  function waiting(): LineStore {
+    reading();
+    const other = new LineStore();
+    render.bind(other, { view: { abs: 5, screenTop: 0, following: false } });
+    lines(100, 300);
+    pump();
+    return other;
+  }
+  function lines(firstIndex: number, count: number): void {
+    render.handleScroll({
+      type: "scroll",
+      firstIndex,
+      lines: Array.from({ length: count }, (_, i) => row(`other ${String(firstIndex + i)}`)),
+    });
+  }
+  function scrollTo(abs: number): void {
+    termWrap.scrollTop = output.querySelector<HTMLElement>(
+      `[data-abs="${String(abs)}"]`,
+    )!.offsetTop;
+    termWrap.dispatchEvent(new Event("scroll"));
+  }
+  const altFrame = (altActive: boolean): ScreenMessage => ({
+    type: "screen",
+    base: 400,
+    cursor: [0, 0],
+    changed: [0],
+    rows: [row(altActive ? "vim" : "$ ")],
+    cursorStyle: 0,
+    cursorHidden: false,
+    altActive,
+  });
+  const resume = {
+    committed: 400,
+    serverOldest: 0,
+    paging: false,
+    sentHaveThrough: 399,
+    sentReplayMax: null,
+    serverEpoch: 1,
+  };
+
   it("is at the bottom again for a reader who was", () => {
     reading();
     termWrap.scrollTop = termWrap.scrollHeight;
@@ -281,24 +322,32 @@ describe("render: setShown", () => {
     "is where the reader went after a line that never came, closed %i ms later",
     (ms) => {
       vi.useFakeTimers({ toFake: ["Date"] });
-      reading();
-      const other = new LineStore();
-      render.bind(other, { view: { abs: 5, screenTop: 0, following: false } });
-      render.handleScroll({
-        type: "scroll",
-        firstIndex: 100, // the server dropped everything above
-        lines: Array.from({ length: 300 }, (_, i) => row(`other ${String(100 + i)}`)),
-      });
-      pump();
-      const line = output.querySelector<HTMLElement>('[data-abs="250"]')!;
-      termWrap.scrollTop = line.offsetTop;
-      termWrap.dispatchEvent(new Event("scroll"));
+      waiting();
+      scrollTo(250);
       vi.advanceTimersByTime(ms);
       close();
       open();
       expect(atTop(250)).toBe(true);
     },
   );
+
+  it("holds a line that came in time, though the panel closed before it was drawn", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    waiting();
+    vi.advanceTimersByTime(29_000);
+    lines(0, 100);
+    vi.advanceTimersByTime(2_000);
+    close();
+    open();
+    expect(atTop(5)).toBe(true);
+  });
+
+  it("knows no place in a history that was cleared while it was away", () => {
+    reading();
+    close();
+    render.resetScrollback();
+    expect(render.captureViewMemory()).toBeNull();
+  });
 
   it("answers the place of the tab that leaves while it is away", () => {
     reading();
@@ -330,43 +379,62 @@ describe("render: setShown", () => {
 
   it("keeps the wait for a line over a resume between an alternate screen and its draw", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    reading();
-    const other = new LineStore();
-    render.bind(other, { view: { abs: 50, screenTop: 0, following: false } });
+    waiting();
+    vi.advanceTimersByTime(29_000);
+    render.handleScreen(altFrame(true));
+    vi.advanceTimersByTime(2_000);
+    render.applyResumeTransition(resume);
+    expect(render.pendingRestoreAbs()).toBe(5);
+  });
+
+  it("keeps the wait over an alternate screen the host wrote into the store itself", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const other = waiting();
+    other.applyScreen(altFrame(true));
+    render.rebuild();
+    pump();
+    vi.advanceTimersByTime(3_600_000);
+    render.applyResumeTransition(resume);
+    expect(render.pendingRestoreAbs()).toBe(5);
+  });
+
+  it("waits half a minute for a line once the main screen is back", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    waiting();
+    render.noteResumeBounds(0);
+    render.boundStore().applyResumeAck({
+      ...resume,
+      paging: true,
+      viewportAbs: 5,
+      following: false,
+    }); // line 5 can still be asked for
+    render.handleScreen(altFrame(true));
+    pump();
+    vi.advanceTimersByTime(3_600_000);
+    render.handleScreen(altFrame(false));
     pump();
     vi.advanceTimersByTime(29_000);
-    const screenOf = (altActive: boolean): void => {
-      render.handleScreen({
-        type: "screen",
-        base: 400,
-        cursor: [0, 0],
-        changed: [0],
-        rows: [row(altActive ? "vim" : "$ ")],
-        cursorStyle: 0,
-        cursorHidden: false,
-        altActive,
-      });
-    };
-    screenOf(true);
+    expect(render.pendingRestoreAbs()).toBe(5);
     vi.advanceTimersByTime(2_000);
-    render.applyResumeTransition({
-      committed: 400,
-      serverOldest: 0,
-      paging: false,
-      sentHaveThrough: -1,
-      sentReplayMax: null,
-      serverEpoch: 1,
-    });
-    expect(render.pendingRestoreAbs()).toBe(50);
+    expect(render.pendingRestoreAbs()).toBeNull();
+  });
+
+  it("leaves a reader who went elsewhere there, though an alternate screen came and went", () => {
+    waiting();
+    scrollTo(250);
+    render.handleScreen(altFrame(true));
+    render.handleScreen(altFrame(false));
+    lines(0, 100);
     pump();
-    screenOf(false);
-    render.handleScroll({
-      type: "scroll",
-      firstIndex: 0,
-      lines: Array.from({ length: 400 }, (_, i) => row(`other ${String(i)}`)),
-    });
+    expect(atTop(250)).toBe(true);
+  });
+
+  it("gives up a line the reader had left when the alternate screen is drawn", () => {
+    waiting();
+    scrollTo(250);
+    render.handleScreen(altFrame(true));
     pump();
-    expect(atTop(50)).toBe(true);
+    expect(render.pendingRestoreAbs()).toBeNull();
   });
 
   it("holds the line of a view bound while it was away, whatever the old store dropped", () => {

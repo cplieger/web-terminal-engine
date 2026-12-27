@@ -41,12 +41,41 @@ func awaitHeld(t *testing.T, held <-chan struct{}, what string) {
 	}
 }
 
+// releaseAtClose runs release once h's first Close has begun. Close marks the
+// shutdown under h.mu and latchExit takes h.mu after its hold, so a monitor
+// held between the reap and its latch latches after the close.
+func releaseAtClose(t *testing.T, h *Handler, release ...func()) {
+	t.Helper()
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for !h.shutdownRequested.Load() {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+		for _, r := range release {
+			r()
+		}
+	}()
+}
+
 // TestSessionSetSave_quitSeenDuringTheDrain: a program that clears its
 // record and exits 0 is a quit, even when Shutdown captures the set while
 // the monitor is still draining its PTY.
 func TestSessionSetSave_quitSeenDuringTheDrain(t *testing.T) {
 	l := newSaveLog()
-	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+	var atSave atomic.Pointer[func(SessionSet)]
+	save := func(ctx context.Context, set SessionSet) error {
+		err := l.save(ctx, set)
+		if f := atSave.Load(); f != nil {
+			(*f)(set)
+		}
+		return err
+	}
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(save, nil))
 	h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
 while [ ! -e go ]; do sleep 0.05; done
 report 'clear=1'
@@ -64,7 +93,14 @@ exit 0`)
 	if h.Exited() {
 		t.Fatal("Exited() before the drain; the fixture holds nothing")
 	}
-	time.AfterFunc(1500*time.Millisecond, release)
+	// A save that finds the shutdown marked is Shutdown's own: closeLocked
+	// stopped the save loop before any Close.
+	releaseAfterShutdownSave := func(SessionSet) {
+		if h.shutdownRequested.Load() {
+			release()
+		}
+	}
+	atSave.Store(&releaseAfterShutdownSave)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := m.Shutdown(ctx); err != nil {
@@ -83,7 +119,7 @@ func TestSessionSetSave_exitUnseenAtClose(t *testing.T) {
 	setResumeGrace(t, 200*time.Millisecond)
 	l := newSaveLog()
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
-	_, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+	h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
 while [ ! -e go ]; do sleep 0.05; done
 exit 0`)
 	l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
@@ -91,7 +127,7 @@ exit 0`)
 	touch(t, dir, "go")
 	awaitHeld(t, held, "the first process was never reaped")
 	time.Sleep(3 * programResumeGrace)
-	time.AfterFunc(300*time.Millisecond, release)
+	releaseAtClose(t, h, release)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := m.Shutdown(ctx); err != nil {

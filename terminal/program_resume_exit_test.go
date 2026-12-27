@@ -58,7 +58,7 @@ func TestSessionSetSave_unprobedExitAtClose(t *testing.T) {
 		touch(t, dir, "go")
 		awaitHeld(t, held, "the first process was never reaped")
 		time.Sleep(3 * programResumeGrace)
-		time.AfterFunc(300*time.Millisecond, release)
+		releaseAtClose(t, h, release)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := m.Shutdown(ctx); err != nil {
@@ -87,7 +87,7 @@ kill -KILL $$`)
 		touch(t, dir, "go")
 		awaitHeld(t, held, "the first process was never reaped")
 		time.Sleep(3 * programResumeGrace)
-		time.AfterFunc(300*time.Millisecond, release)
+		releaseAtClose(t, h, release)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := m.Shutdown(ctx); err != nil {
@@ -126,7 +126,7 @@ func TestSessionSetSave_heldReportAfterUnseenExit(t *testing.T) {
 	setResumeGrace(t, 200*time.Millisecond)
 	l := newSaveLog()
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
-	_, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
+	h, dir := scriptedSession(t, m, "alias-r", reportFn+`report "argv=$(printf prog | base64)"
 while [ ! -e go ]; do sleep 0.05; done
 report "argv=$(printf late | base64)"
 exit 0`)
@@ -137,7 +137,7 @@ exit 0`)
 	awaitHeld(t, readHeld, "the reader never read the late report")
 	awaitHeld(t, waitHeld, "the first process was never reaped")
 	time.Sleep(3 * programResumeGrace)
-	time.AfterFunc(300*time.Millisecond, func() { releaseRead(); releaseWait() })
+	releaseAtClose(t, h, releaseRead, releaseWait)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := m.Shutdown(ctx); err != nil {

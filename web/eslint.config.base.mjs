@@ -5,8 +5,53 @@
 //   https://typescript-eslint.io/users/configs/#stylistic-type-checked
 //   https://typescript-eslint.io/getting-started/typed-linting
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+
+// A project whose package.json lists @cplieger/ui runs ui's design-language
+// rules, resolved from its own node_modules so they follow its ui pin. A
+// listed ui whose preset does not load fails the lint run; it never skips.
+// Every block added is named UI_PRESET: an exempt repo drops them with
+// `base.filter((c) => c.name !== "cplieger/ui-recommended")`, and an app that
+// needs a narrower scope maps them to its own `files` and `ignores`.
+const UI_PACKAGE = "@cplieger/ui";
+const UI_PRESET = "cplieger/ui-recommended";
+
+function listsUi() {
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      return false;
+    }
+    throw err;
+  }
+  return ["dependencies", "devDependencies", "peerDependencies"].some(
+    (key) => manifest[key]?.[UI_PACKAGE] !== undefined,
+  );
+}
+
+async function uiPreset() {
+  if (!listsUi()) {
+    return [];
+  }
+  let plugin;
+  try {
+    // Built at run time: knip reads a literal specifier as a dependency even
+    // where listsUi() skips this import, and fails a project without ui.
+    plugin = (await import(`${UI_PACKAGE}/eslint`)).default;
+  } catch (err) {
+    throw new Error(
+      `package.json lists @cplieger/ui, but @cplieger/ui/eslint did not load (${err.message}); run npm ci, or move ui to a version that ships it`,
+      { cause: err },
+    );
+  }
+  return [{ ...plugin.configs.recommended, name: UI_PRESET, files: ["**/*.{ts,tsx,mts,cts}"] }];
+}
 
 export default [
   // 1. Ignore generated/build outputs and configs that don't need linting.
@@ -196,4 +241,7 @@ export default [
     ],
     ...tseslint.configs.disableTypeChecked,
   },
+
+  // 6. @cplieger/ui's design-language rules; see UI_PRESET above.
+  ...(await uiPreset()),
 ];

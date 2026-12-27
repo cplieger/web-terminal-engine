@@ -515,6 +515,9 @@ type Handler struct {
 	// to the re-wrapped history's first index by a width change and to
 	// Committed by ED3. Guarded by h.mu.
 	historyFloor uint64
+	// floorTrimmed is whether the ring had dropped lines before the width change
+	// that set historyFloor. Guarded by h.mu.
+	floorTrimmed bool
 	// sentThrough is one past the highest line index any frame put on a
 	// socket, so a width change commits its history above every index a
 	// client holds. Guarded by h.mu.
@@ -545,7 +548,10 @@ type Handler struct {
 	// rendered against the zero-size screen.
 	sizeEstablished          bool
 	scrollbackClearedPending bool
-	paletteChangedPending    bool
+	// eraseFloor is where the pending clear's erase ended. Unlike historyFloor
+	// it stays there when a width change follows before the frame.
+	eraseFloor            uint64
+	paletteChangedPending bool
 	// clipboardRefused and pendingClipboard are never both set. A later copy or
 	// refusal replaces the one still waiting; an empty or non-base64 payload (a
 	// clear) changes neither. Guarded by h.mu.
@@ -1599,6 +1605,10 @@ func (h *Handler) handlePTYRead(data []byte, open bool) {
 		h.scrollback.Clear()
 		h.scrollbackClearedPending = true
 		h.historyFloor = h.scrollback.Committed()
+		h.floorTrimmed = false
+		h.eraseFloor = h.historyFloor
+		// A width change not sent yet maps old lines to rows that are gone now.
+		h.supersedePending = nil
 	}
 	if h.screen.TakePaletteChanged() {
 		// OSC 4/104 changed the palette; defer a full repaint to the next frame.
@@ -1664,6 +1674,10 @@ type flushFrame struct {
 	// scrollbackCleared signals the client to drop its scrollback history
 	// (all indices below base) because the app issued ED3 (erase scrollback).
 	scrollbackCleared bool
+	// eraseComplete is whether the ring and this frame hold every line from
+	// eraseFloor on. Both are set with scrollbackCleared.
+	eraseComplete bool
+	eraseFloor    uint64
 }
 
 // retainSuspendedScrollback drains lines produced with no attached clients into
@@ -1722,6 +1736,11 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 			h.builder.RepaintWindow()
 			h.redrawCoalesceNow = false
 		}
+		if h.scrollbackClearedPending {
+			// The clear rides only a screen payload, and the erase itself changes
+			// no row of the window.
+			h.builder.ResendCursorRow()
+		}
 		frame = h.builder.Build(h.screen, h.sizeEstablished, clients, writers, committedBefore)
 	}
 	if frame != nil {
@@ -1735,10 +1754,9 @@ func (h *Handler) buildFrame() (frame *flushFrame, holdUntil time.Time) {
 	}
 	if frame != nil && h.scrollbackClearedPending {
 		frame.scrollbackCleared = true
-		// scrollbackCleared rides only a screen payload, which needs a changed
-		// row; fold in the cursor row (as flush_builder.go does for bell) so a
-		// title- or modes-only frame after ED3 still carries the clear.
-		frame.changed = appendRowIfMissing(frame.changed, frame.curRow, len(frame.rows))
+		frame.eraseFloor = h.eraseFloor
+		// This frame still brings the lines a small ring has dropped already.
+		frame.eraseComplete = min(h.scrollback.OldestIndex(), frame.scrollFirstIdx) <= h.eraseFloor
 		h.scrollbackClearedPending = false
 	}
 	frame = h.attachClipboardLocked(frame, clients)
@@ -1940,27 +1958,16 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 	}
 
 	// Pre-encode payloads once.
-	var screenPayload []byte
-	if len(frame.changed) > 0 {
-		screenPayload = encodeScreenMsg(frame.base, frame.screenHeight, frame.curRow, frame.curCol,
-			0, frame.changed, frame.rows, frame.cursorStyle, frame.cursorHidden, frame.cursorBlink, frame.bell, frame.altActive, frame.scrollbackCleared)
-	}
+	screenPayload, clearingPayload := frame.encodeScreens()
 	history := slices.Concat(scrollChunks(frame.historyTailFirst, frame.historyTail),
 		scrollChunks(frame.scrollFirstIdx, historyRuns(frame.scrollLines)))
 
 	// Assemble the shared write sequences once; announceTo leads each socket's
-	// copy with what it was not told. After a width change a declaring socket
-	// gets the supersede ahead of the screen, and any other socket a screen
-	// payload flagged as ED3, which drops the history the change superseded.
-	plain := assemblePayloads(frame.clipboardPayload, nil, screenPayload, history)
-	declared := plain
-	if frame.supersede != nil {
-		declared = assemblePayloads(frame.clipboardPayload, encodeSupersedeMsg(0, *frame.supersede), screenPayload, history)
-		if !frame.scrollbackCleared && screenPayload != nil {
-			plain = assemblePayloads(frame.clipboardPayload, nil, encodeScreenMsg(frame.base, frame.screenHeight, frame.curRow, frame.curCol,
-				0, frame.changed, frame.rows, frame.cursorStyle, frame.cursorHidden, frame.cursorBlink, frame.bell, frame.altActive, true), history)
-		}
-	}
+	// copy with what it was not told. After a width change or an ED3 a declaring
+	// socket gets supersedes ahead of the screen, and any other socket a screen
+	// payload flagged as ED3.
+	plain := assemblePayloads(frame.clipboardPayload, nil, clearingPayload, history)
+	declared := assemblePayloads(frame.clipboardPayload, frame.supersedes(), screenPayload, history)
 	// One goroutine per client, so a wedged client stalls only itself and the
 	// pass waits at most one 5 s write window. clientState.writeMu owns
 	// sequence ordering against a resume batch. sweepAcks needs no writeMu: the
@@ -1990,6 +1997,41 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 	h.registry.NoteAcksSent(delivered)
 }
 
+// encodeScreens returns the frame's screen payload, and the one for a socket that
+// decodes no supersede, which tells it to drop its history after a width change or
+// an ED3; the same payload when there was neither, nil for both without a changed
+// row.
+func (f *flushFrame) encodeScreens() (screen, clearing []byte) {
+	if len(f.changed) == 0 {
+		return nil, nil
+	}
+	encode := func(cleared bool) []byte {
+		return encodeScreenMsg(f.base, f.screenHeight, f.curRow, f.curCol,
+			0, f.changed, f.rows, f.cursorStyle, f.cursorHidden, f.cursorBlink, f.bell, f.altActive, cleared)
+	}
+	screen = encode(false)
+	if f.scrollbackCleared || f.supersede != nil {
+		return screen, encode(true)
+	}
+	return screen, screen
+}
+
+// supersedes returns the frame's supersede frames: an ED3's, then that of a width
+// change after it. The ED3's ends where the erase did. The screen payload's flag
+// means "below the window" instead, and lines that scrolled off since the erase lie
+// there too: the client would drop them, and refuse them when they arrive with this
+// frame or arrived with a resume before it.
+func (f *flushFrame) supersedes() [][]byte {
+	var out [][]byte
+	if f.scrollbackCleared {
+		out = append(out, encodeSupersedeMsg(0, supersedeMap{below: f.eraseFloor, complete: f.eraseComplete}))
+	}
+	if f.supersede != nil {
+		out = append(out, encodeSupersedeMsg(0, *f.supersede))
+	}
+	return out
+}
+
 // scrollChunks encodes lines from index first as scroll frames of at most
 // maxScrollLinesPerFrame lines, so num_lines never overflows its uint16 and no
 // frame reaches multiple MB. Each chunk keeps its absolute first index, so the
@@ -2008,20 +2050,19 @@ func scrollChunks(first uint64, lines [][]vt.WireRun) [][]byte {
 // one whose resume moved the history floor.
 type socketPayloads struct{ all, durable, clipboard [][]byte }
 
-// assemblePayloads orders a pass's payloads as clipboard, supersede, screen,
+// assemblePayloads orders a pass's payloads as clipboard, supersedes, screen,
 // then history; a nil payload is skipped. Only the screen is not durable.
-func assemblePayloads(clipboard, supersede, screen []byte, history [][]byte) socketPayloads {
-	all := make([][]byte, 0, 3+len(history))
-	for _, p := range [][]byte{clipboard, supersede, screen} {
-		if p != nil {
-			all = append(all, p)
-		}
+func assemblePayloads(clipboard []byte, supersedes [][]byte, screen []byte, history [][]byte) socketPayloads {
+	all := make([][]byte, 0, 2+len(supersedes)+len(history))
+	if clipboard != nil {
+		all = append(all, clipboard)
+	}
+	all = append(all, supersedes...)
+	if screen != nil {
+		all = append(all, screen)
 	}
 	all = append(all, history...)
-	if supersede != nil {
-		history = append([][]byte{supersede}, history...)
-	}
-	out := socketPayloads{all: all, durable: durableSubset(clipboard, history)}
+	out := socketPayloads{all: all, durable: durableSubset(clipboard, slices.Concat(supersedes, history))}
 	if clipboard != nil {
 		out.clipboard = [][]byte{clipboard}
 	}
@@ -2693,7 +2734,7 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	winHeight := h.screen.Height
 	h.sentThrough = max(h.sentThrough, winBase+uint64(winHeight)) // #nosec G115 -- the screen height is positive
 	floor := h.historyFloor
-	floorComplete := oldest == floor
+	floorComplete := oldest == floor && !h.floorTrimmed
 	winAlt := h.screen.InAltScreen
 	winCursorStyle := h.screen.CursorStyle
 	winCursorHidden := h.screen.CursorHidden
@@ -2728,8 +2769,10 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 		ws.Write(ctx, websocket.MessageBinary, withClientAck(f, ack)) //nolint:errcheck // best-effort
 	}
 	// A client that missed a width change or an ED3 still holds lines below
-	// the floor; the supersede drops them before the replay lands.
-	if floor > 0 && haveThrough < int64(floor) && state.supersedeFrames.Load() { // #nosec G115 -- indices stay below 2^53
+	// the floor; the supersede drops them before the replay lands. Every resume
+	// carries it: haveThrough says nothing of the lines below it, and an ED3
+	// flagged to this socket before its resume ends here, at 0 too.
+	if state.supersedeFrames.Load() {
 		ws.Write(ctx, websocket.MessageBinary, encodeSupersedeMsg(ack, supersedeMap{below: floor, complete: floorComplete})) //nolint:errcheck // best-effort
 	}
 	state.historyFloor = floor
@@ -2915,7 +2958,7 @@ func (h *Handler) resizeScreenLocked(rows, cols int) {
 		return
 	}
 	oldest := h.scrollback.OldestIndex()
-	complete := oldest == h.historyFloor
+	complete := oldest == h.historyFloor && !h.floorTrimmed
 	first := max(h.sentThrough, h.scrollback.Committed()+uint64(len(h.screen.Drained)))
 	rel := h.screen.ResizeHistory(rows, cols, h.scrollback.retained)
 	if !rel.Changed {
@@ -2928,6 +2971,7 @@ func (h *Handler) resizeScreenLocked(rows, cols int) {
 		points[i] = supersedePoint{oldest + uint64(p.Old), first + uint64(p.New)} // #nosec G115 -- positions are non-negative
 	}
 	next := supersedeMap{below: first, points: points, complete: complete && h.scrollback.OldestIndex() == first}
+	h.floorTrimmed = !next.complete
 	if h.supersedePending != nil {
 		next = composeTranslation(*h.supersedePending, next)
 	}

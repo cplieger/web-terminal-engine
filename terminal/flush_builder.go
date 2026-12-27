@@ -18,9 +18,19 @@ type flushFrameBuilder struct {
 	prevBase     uint64 // absolute index of prevRowWires[0]
 	prevCurRow   int
 	prevCurCol   int
+	prevCurLook  cursorLook
 	prevAlt      bool
 	prevCurValid bool
 	prevAltValid bool
+	// resendCursorRow makes the next frame carry the cursor row, for a flag that
+	// only a screen payload brings (ResendCursorRow).
+	resendCursorRow bool
+}
+
+// cursorLook is what a frame says of the cursor besides its place.
+type cursorLook struct {
+	style         uint8
+	hidden, blink bool
 }
 
 // announcement is the session's current modes, title and grid frames, each
@@ -43,6 +53,10 @@ func (b *flushFrameBuilder) RepaintWindow() {
 	b.prevBase = 0
 	b.prevCurValid = false
 }
+
+// ResendCursorRow makes the next Build that is not held return a frame with the
+// cursor row in it, though nothing else changed.
+func (b *flushFrameBuilder) ResendCursorRow() { b.resendCursorRow = true }
 
 // refreshAnnouncement brings the announcement up to the screen's modes, title
 // and grid and returns it. Versions start at 1, so a socket's zero record is
@@ -112,19 +126,21 @@ func (b *flushFrameBuilder) Build(screen *vt.Screen, sizeEstablished bool, clien
 
 	changed := b.diffWindow(rows, base)
 
-	// Cursor-only moves (arrow keys, typing over an identical cell)
-	// leave `changed` empty but still need the affected rows re-sent so
-	// the inline cursor span moves. trackCursor folds those rows in.
-	changed, cursorMoved := b.trackCursor(changed, len(rows), curRow, curCol)
+	// Cursor-only changes (arrow keys, typing over an identical cell, a hide or
+	// a new shape) leave `changed` empty but still need the affected rows re-sent
+	// so the inline cursor span follows. trackCursor folds those rows in.
+	look := cursorLook{style: screen.CursorStyle, hidden: screen.CursorHidden, blink: screen.CursorBlink}
+	changed, cursorChanged := b.trackCursor(changed, len(rows), curRow, curCol, look)
 
 	// A bell changes no cell, and the screen payload needs a changed row, so
 	// fold in the cursor row for its cursorFlags bell bit to reach the client.
-	if bell {
+	if bell || b.resendCursorRow {
 		changed = appendRowIfMissing(changed, curRow, len(rows))
+		b.resendCursorRow = false
 	}
 
 	ann := b.refreshAnnouncement(screen)
-	if len(changed) == 0 && len(scrollOut) == 0 && !cursorMoved && !anyBehind(&ann, writers) {
+	if len(changed) == 0 && len(scrollOut) == 0 && !cursorChanged && !anyBehind(&ann, writers) {
 		return nil
 	}
 
@@ -139,9 +155,9 @@ func (b *flushFrameBuilder) Build(screen *vt.Screen, sizeEstablished bool, clien
 		curCol:         curCol,
 		screenHeight:   screen.Height,
 		altActive:      screen.InAltScreen,
-		cursorStyle:    screen.CursorStyle,
-		cursorHidden:   screen.CursorHidden,
-		cursorBlink:    screen.CursorBlink,
+		cursorStyle:    look.style,
+		cursorHidden:   look.hidden,
+		cursorBlink:    look.blink,
 		announce:       ann,
 		bell:           bell,
 	}
@@ -186,19 +202,20 @@ func (b *flushFrameBuilder) prevRow(abs uint64) (runs []vt.WireRun, cached bool)
 	return b.prevRowWires[abs-b.prevBase], true
 }
 
-// trackCursor folds cursor-position changes into changed and updates the
-// cached previous-position fields. Returns the (possibly amended)
-// changed slice and whether the cursor moved versus the prior frame.
-func (b *flushFrameBuilder) trackCursor(changed []int, rowCount, curRow, curCol int) ([]int, bool) {
-	cursorMoved := !b.prevCurValid || curRow != b.prevCurRow || curCol != b.prevCurCol
-	if cursorMoved && b.prevCurValid {
+// trackCursor folds changes of the cursor's place and look into changed and
+// updates the cached previous ones. Returns the (possibly amended) changed
+// slice and whether the cursor changed versus the prior frame.
+func (b *flushFrameBuilder) trackCursor(changed []int, rowCount, curRow, curCol int, look cursorLook) ([]int, bool) {
+	cursorChanged := !b.prevCurValid || curRow != b.prevCurRow || curCol != b.prevCurCol || look != b.prevCurLook
+	if cursorChanged && b.prevCurValid {
 		changed = appendRowIfMissing(changed, b.prevCurRow, rowCount)
 		changed = appendRowIfMissing(changed, curRow, rowCount)
 	}
 	b.prevCurRow = curRow
 	b.prevCurCol = curCol
+	b.prevCurLook = look
 	b.prevCurValid = true
-	return changed, cursorMoved
+	return changed, cursorChanged
 }
 
 // appendRowIfMissing returns changed with y appended iff y is in

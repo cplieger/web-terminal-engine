@@ -26,7 +26,7 @@ import { MAX_REPLAY_LINES } from "./replay.js";
 import type { Renderer } from "./render.js";
 import type { MouseController } from "./mouse.js";
 import type { HistoryScrollController } from "./scroll.js";
-import type { ControlMessage, ScrollMessage, ServerMessage } from "./types.js";
+import type { ControlMessage, ScreenMessage, ScrollMessage, ServerMessage } from "./types.js";
 import { INITIAL_DELAY_MS, nextBackoffDelay } from "./reconnect.js";
 
 // First wire revision with typed client→server framing (text = control, binary
@@ -169,6 +169,11 @@ interface HistoryState {
   paging: boolean;
   /** An ack has been processed; before that, content frames are suppressed. */
   acked: boolean;
+  /**
+   * A clear from before the ack, without its rows. It is for a server whose
+   * resume does not tell of an erase, and waits for the batch to show which.
+   */
+  heldClear: ScreenMessage | null;
   /** The in-flight request's window, or null when nothing is outstanding. */
   inFlight: { fromAbs: number; end: number } | null;
   /** Token bucket fill and its last refill instant. */
@@ -189,6 +194,7 @@ function newHistoryState(): HistoryState {
   return {
     paging: false,
     acked: false,
+    heldClear: null,
     inFlight: null,
     // The bucket starts FULL so a fresh socket can burst; the server's bucket
     // does the same, so the two agree on the first few requests.
@@ -1784,21 +1790,30 @@ export function createConnection(
       // beside its re-wrapped copy. Never suppressed before the resumeAck: the
       // resume batch repeats a relayout's floor but not its translation.
       if (msg.type === "supersede") {
+        history.heldClear = null;
         renderer.handleSupersede(msg);
         cb.onMessage(msg);
         return;
       }
       // PRE-ACK CONTENT SUPPRESSION: on a busy session a live frame can arrive
       // before this socket's resumeAck, and its rows would mutate the store under
-      // a stale residency cap. Field-aware: the inputAck was applied above, ED3
-      // is a consumed one-shot the resume batch hard-codes false and is forwarded
-      // as a rows-less clear, `bell` announces a screen the batch is about to
-      // repaint and is dropped. The replay re-delivers the rows.
+      // a stale residency cap. The inputAck was applied above, `bell` announces a
+      // screen the batch is about to repaint, and the replay re-delivers the rows.
+      // ED3 is held: a supersede in the batch ends where the erase did, while the
+      // flag reaches up to the frame's window, past lines the replay brings.
       if (!history.acked && (msg.type === "screen" || msg.type === "scroll")) {
         if (msg.type === "screen" && msg.scrollbackCleared) {
-          cb.onMessage({ ...msg, changed: [], rows: [], bell: false });
+          history.heldClear = { ...msg, changed: [], rows: [], bell: false };
         }
         return;
+      }
+      if (history.heldClear !== null && (msg.type === "screen" || msg.type === "scroll")) {
+        const held = history.heldClear;
+        history.heldClear = null;
+        cb.onMessage(held);
+        if (!current()) {
+          return;
+        }
       }
       if (msg.type === "screen") {
         // A server that sends no modes frame must not hold input forever.

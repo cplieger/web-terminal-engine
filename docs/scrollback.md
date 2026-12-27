@@ -50,12 +50,12 @@ A width change re-wraps the retained history together with the screen ([Sessions
 The first frame after the resize settles carries the change, so a window being dragged sends it once:
 
 - A client whose resume declared `supersedeFrames` gets a [supersede (11)](wire-protocol.md#supersede-11) frame first. It drops every line below the frame's `below` index, then takes the screen and the newest re-wrapped history rows, at most 2000. Older rows stay on the server, and paging fetches them when a reader scrolls up to them.
-- A client that does not declare it gets the screen frame with `scrollbackCleared` set, the same frame an ED3 sends, then the same rows. It drops its old history and keeps the new.
+- A client that does not declare it gets the screen frame with `scrollbackCleared` set, as it does after an ED3, then the same rows. It drops its old history and keeps the new.
 - Every client attached to the session gets the same change, whichever client's size caused it.
 
 A reader at the bottom stays at the bottom. A reader scrolled into history keeps the line they were reading at the same place on screen: the supersede frame maps each old index to the row that now starts with that line's text, and the renderer holds that row. When that row is older than the rows the frame carried, the renderer fetches the page around it first and moves the reader there when it arrives.
 
-A client that was disconnected during a width change, or during an ED3, claims a `haveThrough` from before it. When its resume declared `supersedeFrames`, the server sends a supersede frame with no translation before the screen, so the client drops the stale lines, and the replay then brings it the lines at their new indices. The reading position is not kept across a missed width change: a reader scrolled into history comes back unanchored, as after an ED3. A page restored from a `LineStore` snapshot taken before the change is handled the same way.
+A client that was disconnected during a width change, or during an ED3, still holds lines from before it. When its resume declared `supersedeFrames`, the server sends a supersede frame with no translation before the screen, so the client drops the stale lines, and the replay then brings it the lines from after it. The reading position is not kept across a missed width change: a reader scrolled into history comes back unanchored, as after an ED3. A page restored from a `LineStore` snapshot taken before the change is handled the same way.
 
 A width change does not make earlier output look trimmed. When the server had dropped nothing, the supersede frame says so, and a client that reaches the first re-wrapped line shows no "earlier output trimmed" marker above it. A `LineStore` snapshot keeps that fact when it holds that line.
 

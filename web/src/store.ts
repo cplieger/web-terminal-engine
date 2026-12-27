@@ -469,11 +469,18 @@ export class LineStore {
    * starts at `below` untrimmed. The re-wrapped history above `below` arrives
    * as ordinary scroll frames or pages. Returns false, changing nothing, for a
    * supersede below one already applied: it was written late, from the space
-   * the newer one superseded.
+   * the newer one superseded. One told again, by a resume and by the frame after
+   * it, erases nothing new, so a request made since and a known start stand.
    */
   applySupersede(below: number, complete: boolean): boolean {
     if (below < this.supersededBelow) {
       return false;
+    }
+    if (below === this.supersededBelow) {
+      if (complete) {
+        this.historyStart = below;
+      }
+      return true;
     }
     this.supersededBelow = below;
     this.applyScrollbackCleared(below);

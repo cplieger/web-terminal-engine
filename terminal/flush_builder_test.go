@@ -289,6 +289,45 @@ func TestBuild_bellOnlyStillEmitsFrame(t *testing.T) {
 	}
 }
 
+// TestBuild_cursorLookOnlyStillEmitsFrame: a program that hides the cursor or
+// changes its shape without writing anything must see it happen on the page.
+func TestBuild_cursorLookOnlyStillEmitsFrame(t *testing.T) {
+	screen := vt.New(10, 40)
+	if _, err := screen.Write([]byte("hello world")); err != nil {
+		t.Fatalf("screen write: %v", err)
+	}
+	b := &flushFrameBuilder{}
+	if frame := b.Build(screen, true, noClients, nil, 0); frame == nil {
+		t.Fatal("baseline Build returned nil; expected full repaint")
+	}
+	for _, step := range []struct {
+		name, seq string
+		want      cursorLook
+	}{
+		{"hide", "\x1b[?25l", cursorLook{style: screen.CursorStyle, hidden: true, blink: screen.CursorBlink}},
+		{"steady bar while hidden", "\x1b[6 q", cursorLook{style: 6, hidden: true}},
+		{"show", "\x1b[?25h", cursorLook{style: 6}},
+		{"blink", "\x1b[?12h", cursorLook{style: 6, blink: true}},
+	} {
+		if _, err := screen.Write([]byte(step.seq)); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		frame := b.Build(screen, true, noClients, nil, 0)
+		if frame == nil {
+			t.Fatalf("%s: Build returned nil, want a frame", step.name)
+		}
+		if got := (cursorLook{style: frame.cursorStyle, hidden: frame.cursorHidden, blink: frame.cursorBlink}); got != step.want {
+			t.Errorf("%s: frame says %+v, want %+v", step.name, got, step.want)
+		}
+		if row, _ := screen.CursorPos(); !slices.Equal(frame.changed, []int{row}) {
+			t.Errorf("%s: changed = %v, want the cursor row %d alone", step.name, frame.changed, row)
+		}
+		if frame := b.Build(screen, true, noClients, nil, 0); frame != nil {
+			t.Errorf("%s: idle Build after it returned a frame: changed=%v", step.name, frame.changed)
+		}
+	}
+}
+
 // TestRefreshAnnouncement_kittyKeyboardFlag closes the flag->wire loop:
 // enabling the kitty disambiguate flag (CSI > 1 u) moves the modes version and
 // the modes frame's kbdFlags byte becomes 1; an unchanged screen keeps the

@@ -1127,6 +1127,46 @@ describe("LineStore paging: the supersede frame", () => {
   });
 });
 
+describe("LineStore: an ED3 told by a supersede frame", () => {
+  it("keeps the lines that scrolled off after the erase, live and when told again", () => {
+    // History through 299, window 300 to 319. The app erases at 300, then ten
+    // lines scroll off before the server's next frame, whose window starts at 310.
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.applyScreen(screenMsg(300, 20));
+
+    s.applySupersede(300, true);
+    s.applyScreen(screenMsg(310, 20));
+    s.applyScroll(pageMsg(300, 10));
+    const kept = Array.from({ length: 30 }, (_, i) => 300 + i);
+    expect(heldKeys(s)).toEqual(kept);
+
+    // A resume tells of the erase first, the pending live frame repeats it.
+    s.applySupersede(300, true);
+    s.applyScreen(screenMsg(310, 20));
+    expect(heldKeys(s)).toEqual(kept);
+    // The history starts there: an erase is no trim, so no marker stands above it.
+    expect(s.historyStartIndex()).toBe(s.oldestIndex());
+  });
+
+  it("told again, takes back neither the known start nor a page asked for since", () => {
+    // A resume told of the erase and brought its lines. By the live frame that
+    // repeats it a small server buffer has dropped the first of them.
+    const s = new LineStore();
+    fillTail(s, 300);
+    s.applySupersede(300, true);
+    s.applyScroll(pageMsg(300, 10));
+    s.applyScroll(pageMsg(400, 10));
+    s.noteSolicited(310, 400);
+
+    s.applySupersede(300, false);
+    s.applyHistoryScroll(pageMsg(310, 90), 410);
+
+    expect(s.historyStartIndex()).toBe(300);
+    expect(heldKeys(s)).toEqual(Array.from({ length: 110 }, (_, i) => 300 + i));
+  });
+});
+
 describe("LineStore paging: the ED3 (scrollbackCleared) lifecycle", () => {
   /** A screen frame carrying ED3, as the wire decodes it. */
   function ed3(base: number, height: number): ScreenMessage {

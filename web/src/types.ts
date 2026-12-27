@@ -61,10 +61,10 @@ export interface ScreenMessage {
   /** True if the server emitted a BEL since the last screen update. */
   bell?: boolean;
   /**
-   * True when the app issued ED3 (`CSI 3 J`, "erase saved lines") this frame:
-   * the client drops its scrollback history (all lines below `base`), matching
-   * a real terminal. Inline TUIs can emit ED3 on every resize redraw to
-   * discard the previous frame; honoring it stops stale frames accumulating.
+   * The client drops its scrollback history, all lines below `base`: the app
+   * issued ED3 (`CSI 3 J`, "erase saved lines") before this frame, or a width
+   * change re-wrapped the history. A socket whose resume declared
+   * `supersedeFrames` gets a `SupersedeMessage` instead.
    */
   scrollbackCleared?: boolean;
   /** Server-confirmed bytesReceived for the input ACK protocol. */
@@ -179,10 +179,10 @@ export interface GridMessage {
 
 /**
  * A width change re-wrapped the server's history and committed it at fresh
- * indices: every line below `below` is superseded, and the client drops it as
- * an ED3 clear drops history. Sent only to a socket whose resume declared
- * `supersedeFrames`. `points` translate an old index to the row that now holds
- * its first cell (`translateSuperseded`); a resume that only drops sends none.
+ * indices, or the app erased its saved lines (ED3): the client drops every line
+ * below `below`. Sent only to a socket whose resume declared `supersedeFrames`.
+ * `points` translate an old index to the row that now holds its first cell
+ * (`translateSuperseded`); an ED3, and a resume that only drops, send none.
  */
 export interface SupersedeMessage {
   /** Discriminator — always `"supersede"`. */

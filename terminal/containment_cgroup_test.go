@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -565,6 +566,49 @@ func TestReleaseFD_closesTheDescriptorOnce(t *testing.T) {
 		t.Errorf("sc.fd = %d after release, want -1 so a second release is a no-op", sc.fd)
 	}
 	sc.releaseFD() // idempotent: must not close an unrelated descriptor
+}
+
+// TestClaimRoot covers a process that joins the root between its emptying and the
+// enabling of its controllers: the kernel answers EBUSY, and the root is emptied
+// again before the next try.
+func TestClaimRoot(t *testing.T) {
+	busy := fmt.Errorf("enable controllers: %w", syscall.EBUSY)
+	denied := fmt.Errorf("enable controllers: %w", syscall.EACCES)
+	for name, tc := range map[string]struct {
+		vacate  error
+		enable  func(try int) error
+		want    error
+		vacated int
+	}{
+		"free at once":  {enable: func(int) error { return nil }, vacated: 1},
+		"busy twice":    {enable: func(try int) error { return map[bool]error{true: busy}[try < 3] }, vacated: 3},
+		"always busy":   {enable: func(int) error { return busy }, want: busy, vacated: 20},
+		"not permitted": {enable: func(int) error { return denied }, want: denied, vacated: 1},
+		"cannot vacate": {vacate: denied, want: denied, vacated: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vacated, enabled := 0, 0
+				start := time.Now()
+				err := claimRoot(func() error {
+					vacated++
+					return tc.vacate
+				}, func() error {
+					enabled++
+					return tc.enable(enabled)
+				})
+				if !errors.Is(err, tc.want) || (err == nil) != (tc.want == nil) {
+					t.Errorf("claimRoot() = %v, want %v", err, tc.want)
+				}
+				if vacated != tc.vacated {
+					t.Errorf("the root was emptied %d times, want %d", vacated, tc.vacated)
+				}
+				if got, want := time.Since(start), time.Duration(tc.vacated-1)*50*time.Millisecond; got != want {
+					t.Errorf("claimRoot() took %v, want %v of pauses", got, want)
+				}
+			})
+		})
+	}
 }
 
 // The probe runs with an empty environment, so a binary at its path in an

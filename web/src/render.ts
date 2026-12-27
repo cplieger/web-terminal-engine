@@ -916,6 +916,10 @@ export function createRenderer(
       noteDiscard({ below: msg.base, points: [] });
     }
     store.applyScreen(msg);
+    // Here and not at the draw: a resume between the two reads the deadline.
+    if (pendingRestore !== null && store.isAlt()) {
+      pendingRestore.deadline = restoreDeadline();
+    }
     storeChanged();
   }
 
@@ -955,8 +959,12 @@ export function createRenderer(
 
   /** Where this pass's discards moved line `abs`, or null when one dropped it. */
   function translateThisPass(abs: number): number | null {
+    return translateThrough(discardsThisPass, abs);
+  }
+
+  function translateThrough(discards: readonly Discard[], abs: number): number | null {
     let at = abs;
-    for (const { below, points } of discardsThisPass) {
+    for (const { below, points } of discards) {
       if (points.length > 0) {
         at = translateSuperseded(below, points, at);
       } else if (at < below) {
@@ -998,6 +1006,15 @@ export function createRenderer(
     }
     if (!next) {
       restFollowing = !scroll.isUserScrolledUp();
+      const armed = pendingRestore;
+      if (
+        armed !== null &&
+        Number.isFinite(armed.deadline) &&
+        (Date.now() > armed.deadline ||
+          Math.abs(scroll.currentScrollTop() - armed.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX)
+      ) {
+        clearPendingRestore(); // given up, or the reader went elsewhere since
+      }
       const view = pendingRestore === null ? captureViewMemory() : null;
       shown = false;
       if (view !== null && !view.following) {
@@ -1013,6 +1030,11 @@ export function createRenderer(
       return;
     }
     shown = true;
+    if (!scroll.isUserScrolledUp()) {
+      // Asked for meanwhile (scrollToBottom): a lost offset only ever ends following.
+      restFollowing = true;
+      clearPendingRestore();
+    }
     syncCursorBlink();
     if (metricsOwed) {
       metricsOwed = false;
@@ -1499,6 +1521,9 @@ export function createRenderer(
     if (!store || store.isAlt()) {
       return null;
     }
+    if (!shown) {
+      return restingView(store);
+    }
     const el = rowAtViewportTop();
     if (el === null) {
       return null;
@@ -1511,6 +1536,20 @@ export function createRenderer(
       screenTop: el.offsetTop - scroll.currentScrollTop(),
       following: !scroll.isUserScrolledUp(),
     };
+  }
+
+  // Off the screen nothing can be measured: the reader is at the bottom, or on the
+  // line held for them, moved as the output since would have moved it.
+  function restingView(of: LineStore): ViewMemory | null {
+    if (restFollowing || !scroll.isUserScrolledUp()) {
+      return { abs: Math.max(0, of.highestIndex()), screenTop: 0, following: true };
+    }
+    if (pendingRestore === null) {
+      return null;
+    }
+    const { view } = pendingRestore;
+    const abs = translateThrough(discardsPending, view.abs);
+    return abs === null ? null : { ...view, abs };
   }
 
   /** Drop any armed restore. Called on every bind. */
@@ -1552,7 +1591,6 @@ export function createRenderer(
       p.view = { ...p.view, abs };
     }
     if (store?.isAlt() === true) {
-      p.deadline = Number.POSITIVE_INFINITY;
       return false;
     }
     if (p.deadline === Number.POSITIVE_INFINITY) {

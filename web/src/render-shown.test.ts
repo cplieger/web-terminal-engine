@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRenderer, type Renderer } from "./render.js";
 import { createModeState } from "./modes.js";
-import { createScrollController } from "./scroll.js";
+import { createScrollController, type ScrollController } from "./scroll.js";
 import { appendTerminalElements, registerForDispose } from "./test-helpers/engine-fixture.js";
 import { LineStore } from "./store.js";
 import type { WireRun } from "./types.js";
@@ -15,6 +15,7 @@ describe("render: setShown", () => {
   let output: HTMLDivElement;
   let termWrap: HTMLDivElement;
   let render: Renderer & { setShown(shown: boolean): void };
+  let scroll: ScrollController;
   let frames: Map<number, FrameRequestCallback>;
   let changes: MutationObserver;
   let asked: number;
@@ -68,11 +69,12 @@ describe("render: setShown", () => {
       frames.delete(n);
     });
     ({ output, termWrap } = appendTerminalElements());
+    scroll = registerForDispose(createScrollController({ scrollEl: termWrap }));
     render = registerForDispose(
       createRenderer({
         output,
         termWrap,
-        scroll: registerForDispose(createScrollController({ scrollEl: termWrap })),
+        scroll,
         modes: createModeState(),
         requestHistory: () => {
           asked++;
@@ -264,6 +266,107 @@ describe("render: setShown", () => {
     print(400, 450);
     open();
     expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+  });
+
+  it("is at the bottom when that was asked for meanwhile", () => {
+    reading();
+    close();
+    scroll.scrollToBottom(); // the person types into another tab's prompt
+    open();
+    expect(scroll.isUserScrolledUp()).toBe(false);
+    expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+  });
+
+  it.each([1_000, 3_600_000])(
+    "is where the reader went after a line that never came, closed %i ms later",
+    (ms) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      reading();
+      const other = new LineStore();
+      render.bind(other, { view: { abs: 5, screenTop: 0, following: false } });
+      render.handleScroll({
+        type: "scroll",
+        firstIndex: 100, // the server dropped everything above
+        lines: Array.from({ length: 300 }, (_, i) => row(`other ${String(100 + i)}`)),
+      });
+      pump();
+      const line = output.querySelector<HTMLElement>('[data-abs="250"]')!;
+      termWrap.scrollTop = line.offsetTop;
+      termWrap.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(ms);
+      close();
+      open();
+      expect(atTop(250)).toBe(true);
+    },
+  );
+
+  it("answers the place of the tab that leaves while it is away", () => {
+    reading();
+    close();
+    expect(render.captureViewMemory()).toMatchObject({ abs: 200, following: false });
+    // A re-wrap no pass has seen moves the line.
+    render.handleSupersede({
+      type: "supersede",
+      below: 404,
+      complete: true,
+      points: [
+        [0, 404],
+        [404, 808],
+      ],
+    });
+    expect(render.captureViewMemory()).toMatchObject({ abs: 604, following: false });
+    scroll.scrollToBottom();
+    expect(render.captureViewMemory()).toMatchObject({ following: true });
+  });
+
+  it("answers the bottom for a reader who was there, though the element lost its offset", () => {
+    reading();
+    termWrap.scrollTop = termWrap.scrollHeight;
+    termWrap.dispatchEvent(new Event("scroll"));
+    close();
+    termWrap.dispatchEvent(new Event("scroll"));
+    expect(render.captureViewMemory()).toMatchObject({ following: true });
+  });
+
+  it("keeps the wait for a line over a resume between an alternate screen and its draw", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    reading();
+    const other = new LineStore();
+    render.bind(other, { view: { abs: 50, screenTop: 0, following: false } });
+    pump();
+    vi.advanceTimersByTime(29_000);
+    const screenOf = (altActive: boolean): void => {
+      render.handleScreen({
+        type: "screen",
+        base: 400,
+        cursor: [0, 0],
+        changed: [0],
+        rows: [row(altActive ? "vim" : "$ ")],
+        cursorStyle: 0,
+        cursorHidden: false,
+        altActive,
+      });
+    };
+    screenOf(true);
+    vi.advanceTimersByTime(2_000);
+    render.applyResumeTransition({
+      committed: 400,
+      serverOldest: 0,
+      paging: false,
+      sentHaveThrough: -1,
+      sentReplayMax: null,
+      serverEpoch: 1,
+    });
+    expect(render.pendingRestoreAbs()).toBe(50);
+    pump();
+    screenOf(false);
+    render.handleScroll({
+      type: "scroll",
+      firstIndex: 0,
+      lines: Array.from({ length: 400 }, (_, i) => row(`other ${String(i)}`)),
+    });
+    pump();
+    expect(atTop(50)).toBe(true);
   });
 
   it("holds the line of a view bound while it was away, whatever the old store dropped", () => {

@@ -9,7 +9,6 @@ package terminal
 // a screen that may since have been repainted, so it must never be replayed.
 
 import (
-	"io"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -29,16 +28,7 @@ func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func(
 	h.started.Store(true)
 	state = newClientState(nil)
 	h.registry.ResolveSession(state, "ephemeral-session")
-	return h, state, func() string {
-		var out strings.Builder
-		for {
-			frame, ok := h.input.next()
-			if !ok {
-				return out.String()
-			}
-			out.Write(frame)
-		}
-	}
+	return h, state, func() string { return drainQueue(h.input) }
 }
 
 // received is the session ledger the client's outbox reconciles against.
@@ -66,7 +56,7 @@ func TestEphemeralInput_writesWithoutCounting(t *testing.T) {
 	}
 	// The counter is genuinely observable through this fixture, so the zero above
 	// is a fact about the write path and not about the assertion.
-	if _, err := h.registry.ApplyInput(state, io.Discard, []byte("abc")); err != nil {
+	if _, err := h.registry.ApplyInput(state, newInputQueue(), []byte("abc")); err != nil {
 		t.Fatalf("ApplyInput: %v", err)
 	}
 	if got := received(t, state); got != 3 {
@@ -143,7 +133,7 @@ func TestEphemeralInput_refusals(t *testing.T) {
 
 	t.Run("a payload beside a full queue writes nothing", func(t *testing.T) {
 		h, state, drain := ephemeralFixture(t)
-		_, _ = h.input.Write(make([]byte, maxQueuedInput))
+		_ = h.input.put(make([]byte, maxQueuedInput), nil)
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); len(got) != maxQueuedInput {
 			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedInput)

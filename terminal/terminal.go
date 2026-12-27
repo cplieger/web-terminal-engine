@@ -353,12 +353,15 @@ type sessionState struct {
 	// clientRegistry.mu.
 	claimSeq    uint64
 	firstAttach uint64
-	// received is written only under mu, so the PTY write and the count are
-	// one step against a resume's ack read; readers that need no such
-	// ordering (Snapshot, the ack sweep, the GC) load it without mu.
+	// received counts the input queued for the PTY. It is written only under mu, so
+	// the queueing and the count are one step against a resume's ack read; readers
+	// that need no such ordering (the GC) load it without mu.
 	received atomic.Uint64
-	// mu is held across the owner's PTY write on purpose: it exists to
-	// serialize that write with the count. Lock order: never take mu while
+	// written is the part of received the PTY has taken: what every frame after the
+	// resumeAck acknowledges, so a client whose outbox is full sends no more to a
+	// program that reads nothing. It can be below the resumeAck's count.
+	written atomic.Uint64
+	// mu serializes the queueing with the count. Lock order: never take mu while
 	// holding clientRegistry.mu.
 	mu sync.Mutex
 }
@@ -377,7 +380,7 @@ type clientState struct {
 	ephemeral *ratelimit.Bucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
-	// count so input into a silent app is still acknowledged. Atomic because
+	// written count so input into a silent app is still acknowledged. Atomic because
 	// handleResume and flushLoop both write it.
 	lastAckSent atomic.Uint64
 	// cols/rows/attachSeq are guarded by clientRegistry.mu and feed OwnerSize.
@@ -2342,10 +2345,6 @@ func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, sta
 	if h.registry.Claim(state) {
 		h.resizeToOwner("size owner typed")
 	}
-	// Wake the scheduler even though no PTY output may follow (a silent
-	// reader, e.g. `read -s`): the pass's ack sweep is what trims the
-	// client's outbox for input that produces no echo.
-	h.markDirty()
 	return armed, true
 }
 

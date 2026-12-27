@@ -7,20 +7,28 @@ import (
 	"sync"
 )
 
-// maxQueuedInput is how much input waits for a program that does not read before its
-// sender's read loop waits too: what one web client keeps in flight (MAX_OUTBOX_BYTES).
-const maxQueuedInput = 1 << 20
+// maxQueuedInput is how much input waits for a program that does not read before a
+// sender's read loop waits too, its pings with it. A web client stops far below: it
+// keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and only written input is
+// acknowledged. A reconnect or another client adds 1 MiB at most.
+const maxQueuedInput = 4 << 20
 
 var errInputClosed = errors.New("terminal: the session takes no more input")
 
+// queuedInput is one frame, with the ledger that counted it, nil for an uncounted one.
+type queuedInput struct {
+	from *sessionState
+	data []byte
+}
+
 // inputQueue holds accepted input until inputLoop writes it to the PTY, one frame per
-// write and in order. The ledger counts a frame once it is queued, so a client never
-// waits for the program: neither does a reconnect, whose ack covers every queued byte.
+// write and in order. The ledger counts a frame as received once it is queued, so a
+// reconnect, whose ack covers every queued byte, does not wait for the program.
 type inputQueue struct {
 	wake chan struct{} // 1-buffered: a frame to write
 	// room is closed and replaced whenever a write ends or the queue closes.
 	room   chan struct{}
-	frames [][]byte
+	frames []queuedInput
 	size   int // bytes queued or being written
 	mu     sync.Mutex
 	closed bool
@@ -30,36 +38,36 @@ func newInputQueue() *inputQueue {
 	return &inputQueue{wake: make(chan struct{}, 1), room: make(chan struct{})}
 }
 
-// Write queues a copy of frame. It never waits.
-func (q *inputQueue) Write(frame []byte) (int, error) {
+// put queues a copy of data. It never waits.
+func (q *inputQueue) put(data []byte, from *sessionState) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
-		return 0, errInputClosed
+		return errInputClosed
 	}
-	q.frames = append(q.frames, bytes.Clone(frame))
-	q.size += len(frame)
+	q.frames = append(q.frames, queuedInput{from: from, data: bytes.Clone(data)})
+	q.size += len(data)
 	select {
 	case q.wake <- struct{}{}:
 	default:
 	}
-	return len(frame), nil
+	return nil
 }
 
 // next takes the oldest frame, and reports false when there is none.
-func (q *inputQueue) next() ([]byte, bool) {
+func (q *inputQueue) next() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.frames) == 0 {
-		return nil, false
+		return queuedInput{}, false
 	}
 	frame := q.frames[0]
-	q.frames[0] = nil
+	q.frames[0] = queuedInput{}
 	q.frames = q.frames[1:]
 	return frame, true
 }
 
-// wrote gives back the room of a frame next returned.
+// wrote gives back the room of the n bytes of a frame next returned.
 func (q *inputQueue) wrote(n int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -129,9 +137,14 @@ func (h *Handler) inputLoop(ctx context.Context) {
 			}
 			continue
 		}
-		if _, err := h.ptmx.Write(frame); err != nil {
+		if _, err := h.ptmx.Write(frame.data); err != nil {
 			h.cfg.logger.Debug("terminal: pty write", "error", err)
+		} else if frame.from != nil {
+			frame.from.written.Add(uint64(len(frame.data)))
+			// The program may print nothing (read -s): the pass's ack sweep then trims
+			// the client's outbox.
+			h.markDirty()
 		}
-		h.input.wrote(len(frame))
+		h.input.wrote(len(frame.data))
 	}
 }

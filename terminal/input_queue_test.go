@@ -3,15 +3,29 @@ package terminal
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+// drainQueue takes every queued frame.
+func drainQueue(q *inputQueue) string {
+	var out strings.Builder
+	for {
+		frame, ok := q.next()
+		if !ok {
+			return out.String()
+		}
+		out.Write(frame.data)
+	}
+}
 
 // TestInputQueue_order pins that frames come out whole and in the order they went in,
 // that a queued frame is a copy, and that a closed queue takes and gives nothing.
@@ -20,26 +34,26 @@ func TestInputQueue_order(t *testing.T) {
 	buf := []byte("one")
 	for _, s := range []string{"one", "two"} {
 		copy(buf, s)
-		if n, err := q.Write(buf); n != 3 || err != nil {
-			t.Fatalf("Write(%q) = (%d, %v), want (3, nil)", s, n, err)
+		if err := q.put(buf, nil); err != nil {
+			t.Fatalf("put(%q) = %v, want nil", s, err)
 		}
 	}
 	for _, want := range []string{"one", "two"} {
 		got, ok := q.next()
-		if !ok || string(got) != want {
-			t.Errorf("next() = (%q, %v), want %q", got, ok, want)
+		if !ok || string(got.data) != want {
+			t.Errorf("next() = (%q, %v), want %q", got.data, ok, want)
 		}
 	}
 	if _, ok := q.next(); ok {
 		t.Error("next() on an empty queue reports a frame")
 	}
-	_, _ = q.Write([]byte("three"))
+	_ = q.put([]byte("three"), nil)
 	q.close()
 	if _, ok := q.next(); ok {
 		t.Error("next() after close reports a frame")
 	}
-	if _, err := q.Write([]byte("four")); err == nil {
-		t.Error("Write after close = nil error, want a refusal")
+	if err := q.put([]byte("four"), nil); err == nil {
+		t.Error("put after close = nil error, want a refusal")
 	}
 }
 
@@ -52,7 +66,7 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 	}{
 		"a frame is written": {func(q *inputQueue, _ context.CancelFunc, _ chan struct{}) {
 			frame, _ := q.next()
-			q.wrote(len(frame))
+			q.wrote(len(frame.data))
 		}, true},
 		"the session ends":       {func(q *inputQueue, _ context.CancelFunc, _ chan struct{}) { q.close() }, true},
 		"the socket closes":      {func(_ *inputQueue, cancel context.CancelFunc, _ chan struct{}) { cancel() }, false},
@@ -61,7 +75,7 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				q := newInputQueue()
-				_, _ = q.Write(make([]byte, maxQueuedInput))
+				_ = q.put(make([]byte, maxQueuedInput), nil)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				displaced := make(chan struct{})
@@ -94,7 +108,8 @@ func resumeAs(t *testing.T, ws *websocket.Conn, key SessionID) {
 	sendControl(t, ws, map[string]any{"type": "resume", "sessionId": key, "haveThrough": -1})
 }
 
-func awaitPong(t *testing.T, ws *websocket.Conn) {
+// awaitPong reads up to the next pong and returns the highest inputAck on the way.
+func awaitPong(t *testing.T, ws *websocket.Conn) (acked uint64) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
 	defer cancel()
@@ -104,7 +119,10 @@ func awaitPong(t *testing.T, ws *websocket.Conn) {
 			t.Fatalf("waiting for a pong: %v", err)
 		}
 		if len(msg) > 0 && msg[0] == wireMsgPong {
-			return
+			return acked
+		}
+		if len(msg) >= 9 {
+			acked = max(acked, binary.LittleEndian.Uint64(msg[1:9]))
 		}
 	}
 }
@@ -112,33 +130,41 @@ func awaitPong(t *testing.T, ws *websocket.Conn) {
 // TestInput_aReconnectDoesNotWaitForTheProgram pins what a person sees after a large
 // paste into a program that reads nothing, such as one that computes: the page's ping
 // is answered, and a page that reconnects gets its screen at once, with an ack for
-// every byte the old socket delivered, so it sends none of them again.
+// every byte the old socket delivered, so it sends none of them again. Until then only
+// what the program's terminal took is acknowledged, so the page, which keeps 1 MiB
+// unacknowledged at most, stops there. After the reconnect it can send as much again.
 func TestInput_aReconnectDoesNotWaitForTheProgram(t *testing.T) {
 	_, url := fenceHandler(t, []string{"/bin/sh", "-c", "stty raw -echo; printf ready; exec sleep 600"})
 	a := dialWS(t, url)
 	resumeAs(t, a, "paste")
 	awaitResumeAck(t, a)
 	readUntil(t, a, []byte("ready"), waitPatience) // raw mode: the kernel holds unread input back
-	const frame, frames = 32 << 10, 16
-	for range frames {
-		writeBinary(t, a, bytes.Repeat([]byte("x"), frame))
+	const outbox = 1 << 20
+	paste := func(ws *websocket.Conn) (acked uint64) {
+		t.Helper()
+		for range outbox / (32 << 10) {
+			writeBinary(t, ws, bytes.Repeat([]byte("x"), 32<<10))
+		}
+		sendControl(t, ws, map[string]any{"type": "ping"})
+		return awaitPong(t, ws)
 	}
-	sendControl(t, a, map[string]any{"type": "ping"})
-	awaitPong(t, a)
+	if got := paste(a); got > outbox/2 {
+		t.Errorf("%d bytes are acknowledged that the program did not read", got)
+	}
 
 	b := dialWS(t, url)
 	resumeAs(t, b, "paste")
-	ack := awaitResumeAck(t, b)
-	if got := ack; got != frame*frames {
-		t.Errorf("the reconnect's ack = %d bytes, want all %d", got, frame*frames)
+	if got := awaitResumeAck(t, b); got != outbox {
+		t.Errorf("the reconnect's ack = %d bytes, want all %d", got, outbox)
 	}
+	paste(b)
 }
 
 // TestInput_everythingArrivesOnceAndInOrder pins the queue end to end, past its limit
 // and over a reconnect in the middle: the program reads every line once and in order.
 func TestInput_everythingArrivesOnceAndInOrder(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "read")
-	const line, lines = 1024, 2048 // twice maxQueuedInput
+	const line, lines = 1024, 6144 // past maxQueuedInput
 	_, url := fenceHandler(t, []string{"/bin/sh", "-c", fmt.Sprintf(
 		"stty raw -echo; printf ready; sleep 1; head -c %d > %q.tmp; mv %q.tmp %q; exec sleep 600", line*lines, out, out, out,
 	)})
@@ -197,22 +223,22 @@ func TestInput_refusedAfterTheProgramEnded(t *testing.T) {
 	}
 }
 
-// TestWriteUncounted_onlyFromTheOwner pins that a mouse report of a socket that lost its
-// ledger is not written, and that the owner's is written and not counted.
-func TestWriteUncounted_onlyFromTheOwner(t *testing.T) {
+// TestApplyUncounted_onlyFromTheOwner pins that a mouse report of a socket that lost its
+// ledger is not queued, and that the owner's is queued and not counted.
+func TestApplyUncounted_onlyFromTheOwner(t *testing.T) {
 	r := newClientRegistry(nil)
 	a, b := newClientState(nil), newClientState(nil)
 	r.ResolveSession(a, "sid")
 	r.ResolveSession(b, "sid")
-	var pty bytes.Buffer
-	if applied, err := r.WriteUncounted(a, &pty, []byte("old")); applied || err != nil {
+	q := newInputQueue()
+	if applied, err := r.ApplyUncounted(a, q, []byte("old")); applied || err != nil {
 		t.Errorf("the displaced socket's report = (%v, %v), want (false, nil)", applied, err)
 	}
-	if applied, err := r.WriteUncounted(b, &pty, []byte("new")); !applied || err != nil {
+	if applied, err := r.ApplyUncounted(b, q, []byte("new")); !applied || err != nil {
 		t.Errorf("the owner's report = (%v, %v), want (true, nil)", applied, err)
 	}
-	if got := pty.String(); got != "new" {
-		t.Errorf("written %q, want %q", got, "new")
+	if got := drainQueue(q); got != "new" {
+		t.Errorf("queued %q, want %q", got, "new")
 	}
 	if got := b.session.Load().received.Load(); got != 0 {
 		t.Errorf("received = %d, want 0: a report is not counted", got)

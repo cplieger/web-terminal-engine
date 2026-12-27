@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -261,7 +260,7 @@ func (r *clientRegistry) Snapshot() (
 	for ws, state := range r.clients {
 		var ack uint64
 		if sess := state.session.Load(); sess != nil {
-			ack = sess.received.Load()
+			ack = sess.written.Load()
 		}
 		acks[ws] = ack
 		writers[ws] = state
@@ -325,15 +324,14 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	return ack, created, displaced
 }
 
-// ApplyInput writes one input frame to pty, which must not block, and counts it on
-// state's ledger as one step, so a resume's ack can never fall between the two.
-// applied is false, with nothing written, when another socket has taken the
-// ledger over; the caller then ends this socket. A socket that has not
-// resumed yet has no ledger: its input is written but counted nowhere.
-func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byte) (applied bool, err error) {
+// ApplyInput queues one input frame and counts it on state's ledger as one step, so a
+// resume's ack can never fall between the two. applied is false, with nothing queued,
+// when another socket has taken the ledger over; the caller then ends this socket. A
+// socket that has not resumed yet has no ledger: its input is queued but counted nowhere.
+func (r *clientRegistry) ApplyInput(state *clientState, q *inputQueue, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
 	if sess == nil {
-		_, err = pty.Write(msg)
+		err = q.put(msg, nil)
 		return err == nil, err
 	}
 	sess.mu.Lock()
@@ -341,7 +339,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byt
 		sess.mu.Unlock()
 		return false, nil
 	}
-	_, err = pty.Write(msg)
+	err = q.put(msg, sess)
 	if err == nil {
 		sess.received.Add(uint64(len(msg)))
 	}
@@ -355,9 +353,9 @@ func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byt
 	return true, nil
 }
 
-// WriteUncounted is ApplyInput for best-effort input: the same check for the ledger's
+// ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
 // owner, and no count.
-func (r *clientRegistry) WriteUncounted(state *clientState, pty io.Writer, msg []byte) (applied bool, err error) {
+func (r *clientRegistry) ApplyUncounted(state *clientState, q *inputQueue, msg []byte) (applied bool, err error) {
 	if sess := state.session.Load(); sess != nil {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
@@ -365,7 +363,7 @@ func (r *clientRegistry) WriteUncounted(state *clientState, pty io.Writer, msg [
 			return false, nil
 		}
 	}
-	_, err = pty.Write(msg)
+	err = q.put(msg, nil)
 	return err == nil, err
 }
 
@@ -440,8 +438,8 @@ func (r *clientRegistry) evictOldestSession() {
 	}
 }
 
-// AckSweepTargets returns the clients whose session's received count has
-// advanced past the last ack actually written to them, and optimistically
+// AckSweepTargets returns the clients whose session's written count has
+// advanced past the last ack actually sent to them, and optimistically
 // records the new value as sent. flushLoop calls it on ticks that produced
 // no content frame, then writes a bare ackOnly frame to each target — so
 // input into a silent app (no echo, no output) still acks within one tick.
@@ -457,7 +455,7 @@ func (r *clientRegistry) AckSweepTargets() map[*websocket.Conn]uint64 {
 		if sess == nil {
 			continue
 		}
-		if ack := sess.received.Load(); ack != state.lastAckSent.Load() {
+		if ack := sess.written.Load(); ack > state.lastAckSent.Load() {
 			if m == nil {
 				m = make(map[*websocket.Conn]uint64)
 			}

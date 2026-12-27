@@ -46,7 +46,7 @@ func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 		h.cfg.logger.Debug("terminal: the program reads no input; dropping ephemeral input")
 		return
 	}
-	if applied, err := h.registry.WriteUncounted(state, h.input, []byte(c.Data)); err != nil || !applied {
+	if applied, err := h.registry.ApplyUncounted(state, h.input, []byte(c.Data)); err != nil || !applied {
 		h.cfg.logger.Debug("terminal: ephemeral input not taken", "displaced", err == nil)
 		return
 	}

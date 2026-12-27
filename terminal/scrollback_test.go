@@ -63,7 +63,7 @@ func TestScrollbackRing_Eviction(t *testing.T) {
 func TestScrollbackRing_Clear(t *testing.T) {
 	r := newScrollbackRing(5)
 	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b")}...))
-	r.Clear()
+	r.Clear(r.Committed())
 	if r.Len() != 0 {
 		t.Fatalf("expected 0 after clear, got %d", r.Len())
 	}
@@ -178,7 +178,7 @@ func TestScrollbackRing_LinesFrom(t *testing.T) {
 func TestScrollbackRing_ClearPreservesCommitted(t *testing.T) {
 	r := newScrollbackRing(5)
 	r.Append(historyOf([][]vt.WireRun{makeLine("a"), makeLine("b")}...))
-	r.Clear()
+	r.Clear(r.Committed())
 	if r.Committed() != 2 {
 		t.Fatalf("after clear: committed=%d, want 2 (preserved)", r.Committed())
 	}
@@ -288,7 +288,7 @@ func TestScrollbackRing_GrowsThenWraps(t *testing.T) {
 func TestScrollbackRing_ClearReleasesAndRegrows(t *testing.T) {
 	r := newScrollbackRing(10)
 	r.Append(historyOf([][]vt.WireRun{makeLine("old1"), makeLine("old2"), makeLine("old3")}...))
-	r.Clear()
+	r.Clear(r.Committed())
 	if got := len(r.buf); got != 0 {
 		t.Errorf("buffer length %d after Clear; want 0, or the next append reads back a stale row", got)
 	}

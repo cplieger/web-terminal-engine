@@ -67,13 +67,18 @@ func TestDrainedLinesAfterAltExitAreRetained(t *testing.T) {
 			t.Errorf("ring after the suspended pass = %d lines %q, want line 1 … line 18", len(got), got)
 		}
 	})
-	t.Run("the resume commits every line before its replay", func(t *testing.T) {
+	t.Run("the resume replays every line", func(t *testing.T) {
 		h := suspendedHandler(t)
-		server, cleanup := serverSideConn(t)
+		server, client, cleanup := wsPair(t)
 		defer cleanup()
+		frames := framePump(t, client)
 		h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
-		if got := h.scrollback.Committed(); got != 18 {
-			t.Errorf("committed after resume = %d, want 18", got)
+		got := historyStream(drainWire(t, frames))
+		if len(got) != 18 || got[0] != "0:line 1" || got[17] != "17:line 18" {
+			t.Errorf("replay = %d lines %q, want line 1 … line 18 from index 0", len(got), got)
+		}
+		if committed, _ := h.ScrollbackBounds(); committed != 0 {
+			t.Errorf("committed = %d after the resume, want 0: the next frame brings these lines to the others", committed)
 		}
 	})
 	t.Run("the plain-text reader includes the pending drain", func(t *testing.T) {

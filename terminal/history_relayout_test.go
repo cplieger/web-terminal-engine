@@ -459,16 +459,175 @@ func TestED3AloneMakesAFrame(t *testing.T) {
 }
 
 // TestED3TellsOfLinesTrimmedSince: a small ring that dropped lines from after the
-// erase before any frame carried them leaves the history incomplete.
+// erase, while nobody was connected, leaves the history incomplete.
 func TestED3TellsOfLinesTrimmedSince(t *testing.T) {
 	p := newRelayoutProbe(t, WithScrollbackCapacity(1))
 	p.h.handlePTYData([]byte(relayoutText))
 	p.flush(t)
+	p.h.registry.Remove(p.declWS)
+	p.h.registry.Remove(p.undeclWS)
 	p.h.handlePTYData([]byte("\x1b[3J\r\nggg\r\nhhh"))
-	resumeFrames(t, p.h, p.undeclWS, p.undecl, p.undeclared, "s-other", 3)
+	if frame, _ := p.h.buildFrame(); frame != nil {
+		t.Fatal("setup: a frame with nobody connected")
+	}
+	p.decl, p.undecl = p.h.registry.Add(p.declWS), p.h.registry.Add(p.undeclWS)
+	p.decl.supersedeFrames.Store(true)
+	p.h.builder.RepaintWindow()
 	decl, _ := p.flush(t)
 	if sups := framesOf(decl, wireMsgSupersede); len(sups) != 1 || sups[0].index != 4 || sups[0].complete {
 		t.Errorf("supersede frames %+v, want one with below 4, not complete", sups)
+	}
+}
+
+// historyStream is every history line in frames as "index:text", in wire order.
+func historyStream(frames []wireFrame) []string {
+	var out []string
+	for _, f := range framesOf(frames, wireMsgScroll) {
+		for i := range len(f.rows) {
+			out = append(out, fmt.Sprintf("%d:%s", f.index+uint64(i), f.rows[i]))
+		}
+	}
+	return out
+}
+
+// TestAResumeKeepsNoLineFromTheOthers: a resume replays the lines that scrolled off
+// since the last frame. The next frame still brings them to the other pages, once
+// and in order, also when little or no history is kept.
+func TestAResumeKeepsNoLineFromTheOthers(t *testing.T) {
+	for name, capacity := range map[string]int{"history kept": 100, "one line kept": 1, "no history kept": 0} {
+		t.Run(name, func(t *testing.T) {
+			p := newRelayoutProbe(t, WithScrollbackCapacity(capacity))
+			resume := func(haveThrough int64) []string {
+				t.Helper()
+				got := resumeFrames(t, p.h, p.undeclWS, p.undecl, p.undeclared, "s-one", haveThrough)
+				return historyStream(append(got, drainWire(t, p.undeclared)...))
+			}
+			p.h.handlePTYData([]byte("l0\r\nl1\r\nl2\r\nl3"))
+			p.flush(t)
+			p.h.handlePTYData([]byte("\r\nl4"))
+			if got := resume(-1); !slices.Equal(got, []string{"0:l0"}) {
+				t.Errorf("the first resume replays %q, want line 0", got)
+			}
+			p.h.handlePTYData([]byte("\r\nl5"))
+			if got := resume(0); !slices.Equal(got, []string{"1:l1"}) {
+				t.Errorf("a resume that holds line 0 replays %q, want line 1", got)
+			}
+			p.h.handlePTYData([]byte("\r\nl6"))
+			decl, _ := p.flush(t)
+			if got := historyStream(decl); !slices.Equal(got, []string{"0:l0", "1:l1", "2:l2"}) {
+				t.Errorf("the other page got %q, want lines 0 to 2", got)
+			}
+			p.h.handlePTYData([]byte("\r\nl7"))
+			decl, _ = p.flush(t)
+			if got := historyStream(decl); !slices.Equal(got, []string{"3:l3"}) {
+				t.Errorf("the frame after it brings %q, want line 3 alone", got)
+			}
+		})
+	}
+}
+
+// TestED3SpendsTheIndicesAResumeRead: lines a resume replayed and an erase took
+// before any frame leave their indices unused, since a client reads another line at
+// one of them as a repeat.
+func TestED3SpendsTheIndicesAResumeRead(t *testing.T) {
+	p := newRelayoutProbe(t)
+	p.h.handlePTYData([]byte("l0\r\nl1\r\nl2\r\nl3"))
+	p.flush(t)
+	p.h.handlePTYData([]byte("\r\nl4\r\nl5"))
+	got := resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-spent", -1)
+	if lines := historyStream(append(got, drainWire(t, p.declared)...)); !slices.Equal(lines, []string{"0:l0", "1:l1"}) {
+		t.Fatalf("setup: the resume replays %q, want lines 0 and 1", lines)
+	}
+	p.h.handlePTYData([]byte("\x1b[3J\r\nl6"))
+	decl, _ := p.flush(t)
+	checkFloor(t, "erase", decl, 2)
+	if lines := historyStream(decl); !slices.Equal(lines, []string{"2:l2"}) {
+		t.Errorf("the line after the erase came as %q, want it at index 2", lines)
+	}
+}
+
+// TestAPageReadsALineNoFrameHasCarried: a page request reaches the lines that
+// scrolled off since the last frame, takes none of them from the other page, and an
+// erase spends their indices too. It brings no more lines than it was asked for.
+func TestAPageReadsALineNoFrameHasCarried(t *testing.T) {
+	setup := func(t *testing.T) *relayoutProbe {
+		t.Helper()
+		p := newRelayoutProbe(t, WithScrollbackCapacity(MinPagingCapacity))
+		p.h.handlePTYData([]byte("l0\r\nl1\r\nl2\r\nl3"))
+		p.flush(t)
+		resumeFrames(t, p.h, p.undeclWS, p.undecl, p.undeclared, "s-page", -1)
+		p.h.handlePTYData([]byte("\r\nl4\r\nl5"))
+		return p
+	}
+	page := func(t *testing.T, p *relayoutProbe, from int64) []string {
+		t.Helper()
+		p.h.historyControl(p.undeclWS, p.undecl, &controlMsg{Type: ctlTypeHistory, FromAbs: from, MaxLines: 10})
+		return historyStream(drainWire(t, p.undeclared))
+	}
+	t.Run("both pages get it", func(t *testing.T) {
+		p := setup(t)
+		if got := page(t, p, 1); !slices.Equal(got, []string{"1:l1"}) {
+			t.Errorf("the page reply brings %q, want line 1", got)
+		}
+		decl, _ := p.flush(t)
+		if got := historyStream(decl); !slices.Equal(got, []string{"0:l0", "1:l1"}) {
+			t.Errorf("the other page got %q, want lines 0 and 1", got)
+		}
+	})
+	t.Run("no more than asked", func(t *testing.T) {
+		p := setup(t)
+		p.h.historyControl(p.undeclWS, p.undecl, &controlMsg{Type: ctlTypeHistory, FromAbs: 0, MaxLines: 1})
+		if got := historyStream(drainWire(t, p.undeclared)); !slices.Equal(got, []string{"0:l0"}) {
+			t.Errorf("a page of one line brings %q, want line 0", got)
+		}
+	})
+	t.Run("an erase after it", func(t *testing.T) {
+		p := setup(t)
+		page(t, p, 0)
+		p.h.handlePTYData([]byte("\x1b[3J"))
+		decl, _ := p.flush(t)
+		checkFloor(t, "erase", decl, 2)
+	})
+}
+
+// TestAResumeBesideAWidthChangeChangesNothingForTheOthers: with one line kept, a
+// resume just before or after a width change takes no row the change or the next
+// frame needs: the other page gets what it gets without that resume.
+func TestAResumeBesideAWidthChangeChangesNothingForTheOthers(t *testing.T) {
+	stream := func(t *testing.T, scrollFirst, resume bool) []string {
+		t.Helper()
+		p := newRelayoutProbe(t, WithScrollbackCapacity(1))
+		p.h.handlePTYData([]byte("l0\r\nl1\r\nl2\r\nl3"))
+		p.flush(t)
+		steps := []func(){
+			func() { p.h.handlePTYData([]byte("\r\n" + strings.Repeat("w", 30) + "\r\nl5\r\nl6")) },
+			func() { p.resize(4, 40) },
+		}
+		if !scrollFirst {
+			slices.Reverse(steps)
+		}
+		for i, step := range steps {
+			step()
+			if resume && (i == 0) == scrollFirst {
+				resumeFrames(t, p.h, p.undeclWS, p.undecl, p.undeclared, "s-one", -1)
+			}
+		}
+		decl, _ := p.flush(t)
+		var text []string
+		for _, line := range historyStream(decl) {
+			_, line, _ = strings.Cut(line, ":") // a resume moves the indices on
+			text = append(text, line)
+		}
+		screens := framesOf(decl, wireMsgScreen)
+		return append(text, screenRows(t, screens[len(screens)-1])...)
+	}
+	for _, scrollFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("scroll first %v", scrollFirst), func(t *testing.T) {
+			want := stream(t, scrollFirst, false)
+			if got := stream(t, scrollFirst, true); !slices.Equal(got, want) {
+				t.Errorf("with a resume the other page gets %q, without it %q", got, want)
+			}
+		})
 	}
 }
 

@@ -299,6 +299,21 @@ const lateWhereAnotherStartTold: Sequence = {
     { c: "dispose" },
   ],
 };
+// As above with both fingers down before the move, so that the second one's lift tells.
+const lateWhereAnotherLiftTold: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "known", known: false },
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "down", id: 2, row: 0, y: 300 },
+    { c: "move", id: 1, dx: 8, dy: -14, cancelable: false },
+    { c: "up", id: 2, cancelable: true, seen: true },
+    { c: "hidden" },
+    { c: "dispose" },
+  ],
+};
 // As lateOnUnheardMove with the finger lifted unheard before the late events: its lift's
 // own events then find its guard spent.
 const lateOnUnheardLift: Sequence = {
@@ -691,6 +706,12 @@ function replay(
       }
       if (suppressed === true && cancelable) {
         suppressedEnds.push(cancelled);
+      }
+      // The end of a touch the controller knows tells where the others are.
+      if (f.retired !== true && f.displaced !== true) {
+        for (const g of fingers.values()) {
+          g.heardAt = { x: g.x, y: g.y };
+        }
       }
     } else if (f.retired !== true) {
       unseen = true;
@@ -1167,6 +1188,7 @@ describe("the mouse controller over generated touch input", SLOW, () => {
           [lateOnUnheardLift],
           [lateWhereTheFingerWas],
           [lateWhereAnotherStartTold],
+          [lateWhereAnotherLiftTold],
           [releasedWhileUnknown],
         ],
       },

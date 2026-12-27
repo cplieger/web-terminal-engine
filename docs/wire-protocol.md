@@ -79,14 +79,14 @@ For each line:
 The header's inputAck carries the ack value. The body:
 
 ```text
-[8B] serverEpoch        uint64  random name of this server process, 1 to 2^53
+[8B] serverEpoch        uint64  random name of the serving handler, 1 to 2^53-1
 [8B] committed          uint64  absolute index of the next line to commit
 [8B] oldestIndex        uint64  absolute index of the oldest retained line
 [1B] serverWireVersion  uint8   the server's wire protocol revision
 [1B] ackFlags           uint8   capability and condition bits
 ```
 
-`serverEpoch` identifies one server process, and 0 means the server reports none. The client compares it twice. The bound `LineStore` compares it with the epoch its content came from and discards content from another process. The connection drops the session's queued input when it was meant for another process: the one the session's last answer named or, before the first answer, the one whose content the store showed, so input typed at discarded content goes with it. Either loss is reported instead of hidden.
+`serverEpoch` identifies one session's handler in one server process, and 0 means the server reports none. The client compares it twice. The bound `LineStore` compares it with the epoch its content came from and discards content from another process. The connection drops the session's queued input when it was meant for another process: the one the session's last answer named or, before the first answer, the one whose content the store showed, so input typed at discarded content goes with it. Either loss is reported instead of hidden.
 
 `serverWireVersion` and `ackFlags` form a length-gated optional tail: a frame from a server that predates them is shorter, and the client reads a short frame as version-silent with every flag clear. `serverWireVersion` lets the client report a stale-bundle skew.
 

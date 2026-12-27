@@ -119,13 +119,14 @@ type ParserState struct {
 	numGroups uint8            // number of semicolon-separated groups
 	curParam  uint16           // current param being accumulated
 
-	pIntermed [maxIntermed]byte
-	numInterm uint8
-	utf8Len   uint8
-	utf8Got   uint8
-	pState    parserState
-	dcsFunc   dcsFunction
-	ignoring  bool // set when params overflow
+	pIntermed  [maxIntermed]byte
+	numInterm  uint8
+	utf8Len    uint8
+	utf8Got    uint8
+	pState     parserState
+	dcsFunc    dcsFunction
+	ignoring   bool // set when params overflow
+	paramDigit bool // a digit was given, which tells CSI ? 0 u from CSI ? u
 	// Private marker for CSI (?, >, <, !)
 	privateMarker byte
 	oscOverflow   bool // the OSC payload ran past its cap

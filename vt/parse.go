@@ -132,6 +132,7 @@ func (s *Screen) handleParam(b byte) {
 		v := min(uint32(s.curParam)*10+uint32(b-'0'), maxCSIArgValue)
 		// min caps v at maxCSIArgValue (65535), so the narrowing cannot overflow.
 		s.curParam = uint16(v)
+		s.paramDigit = true
 	}
 }
 
@@ -189,6 +190,7 @@ func (s *Screen) parserClear() {
 	s.curParam = 0
 	s.numInterm = 0
 	s.ignoring = false
+	s.paramDigit = false
 	s.privateMarker = 0
 	s.pGroupLen[0] = 0
 	s.numGroups = 1

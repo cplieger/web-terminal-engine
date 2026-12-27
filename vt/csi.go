@@ -146,7 +146,7 @@ var csiMain = [256]csiHandler{
 		case 0:
 			s.restoreCursor()
 		case '?': // query current flags -> CSI ? flags u, which is no query itself
-			if s.paramGroup(0).Len == 0 {
+			if !s.paramDigit {
 				s.reportKeyboardFlags()
 			}
 		case '>': // push flags (default 0)
@@ -732,7 +732,7 @@ func (s *Screen) deviceAttributes() {
 		// at VT level 5); Pv is the firmware/patch level. daFirmwareVersion sits
 		// in xterm's plausible range so version-probing apps get a sane answer.
 		// Its > sends output into the file 64 at a prompt without a line editor.
-		if s.AllowScreenReport {
+		if s.AllowScreenReport && s.paramVal(0, 0) == 0 {
 			s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
 		}
 	case '=':

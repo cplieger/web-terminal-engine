@@ -310,8 +310,9 @@ func WithKeepUnfocused(keep bool) Option {
 
 // WithTheme sets the default foreground, background, and cursor colors. Pass
 // the colors your client actually renders: the background decides what
-// COLORFGBG tells programs, dark or light, and is what WithMinimumContrast
-// measures against. Sessions answer no color query (docs/security-model.md).
+// COLORFGBG tells programs, dark or light, and WithMinimumContrast measures
+// against it where the program set no background of its own. Sessions answer no
+// color query (docs/security-model.md).
 // Defaults to vt.DefaultTheme (a dark scheme). Build colors with vt.RGB.
 func WithTheme(t vt.Theme) Option {
 	return func(c *handlerConfig) { c.theme = &t }

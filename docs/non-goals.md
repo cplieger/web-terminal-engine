@@ -6,7 +6,7 @@ This page lists the VT and DEC features the engine leaves out on purpose, the de
 
 The engine reads the bytes of these sequences and does nothing with them. They are never echoed or half-drawn.
 
-Two rows leave out less than their name suggests. For window geometry, DECCOLM's clear and home effects work, and so do XTWINOPS operations 22 and 23 for the title stack and 18 and 19 for the size reports. The label reports, 20 and 21, need a setting, as [Device queries the engine answers](#device-queries-the-engine-answers) describes. For X11 colors, the `rgb:` and `#hex` forms work, as do setting, querying and resetting the palette and the dynamic colors.
+Two rows leave out less than their name suggests. For window geometry, DECCOLM's clear and home effects work, and so do XTWINOPS operations 22 and 23 for the title stack and 18 and 19 for the size reports. The label reports, 20 and 21, need a setting, as [Device queries the engine answers](#device-queries-the-engine-answers) describes. For X11 colors, the `rgb:` and `#hex` forms work, as do setting and resetting the palette and the dynamic colors. Querying a color needs the same setting as the label reports.
 
 | Category | Sequences | Reason |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Two rows leave out less than their name suggests. For window geometry, DECCOLM's
 
 Several reports and queries that share the DCS or CSI parsers work, those in DCS form while `Screen.AllowScreenReport` is on:
 
-- DECRQSS (`DCS $ q … ST`) answers for SGR (`m`), the scroll region (`r`), the cursor style (`SP q`), protection (`" q`), the conformance level (`" p`), the left and right margins (`s`) and lines per page and screen (`t`, `* |`). Anything else gets `DCS 0 $ r ST`.
+- DECRQSS (`DCS $ q … ST`) answers for SGR (`m`), the scroll region (`r`), the cursor style (`SP q`), protection (`" q`), the conformance level (`" p`), the left and right margins (`s`) and lines per page and screen (`t`, `* |`). It answers with the default for the attribute change extent (`* x`), the active status display (`$ }`) and the status line type (`$ ~`), which the engine does not change. Anything else gets `DCS 0 $ r ST`.
 - XTGETTCAP (`DCS + q … ST`) answers the color-count capability with 256.
 - DECRQCRA, the rectangle checksum, the OSC 52 clipboard read-back, the color queries (OSC 4, 5 and 10 to 19), every query with an answer in DCS form, the secondary device attributes, the macro space report and the title and icon label reports (XTWINOPS 21 and 20) are answered only when `Screen.AllowScreenReport` is on. Shown text could use their replies to type into a shell, so they are off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) has the details.
 

@@ -547,14 +547,19 @@ func TestReleaseFD_closesTheDescriptorOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a directory fd: %v", err)
 	}
+	var dir unix.Stat_t
+	if err := unix.Fstat(fd, &dir); err != nil {
+		t.Fatalf("fstat the directory: %v", err)
+	}
 	sc := &sessionCgroup{fd: fd, log: slog.New(slog.DiscardHandler)}
 
 	sc.releaseFD()
 
+	// A parallel test may hold the number by now, so the question is whether it
+	// still names this directory.
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); !errors.Is(err, unix.EBADF) {
-		_ = unix.Close(fd)
-		t.Errorf("fstat on the released fd = %v, want EBADF: the descriptor was not closed", err)
+	if err := unix.Fstat(fd, &st); err == nil && st.Dev == dir.Dev && st.Ino == dir.Ino {
+		t.Error("the released fd still names the directory: the descriptor was not closed")
 	}
 	if sc.fd != -1 {
 		t.Errorf("sc.fd = %d after release, want -1 so a second release is a no-op", sc.fd)

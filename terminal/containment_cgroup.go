@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -380,7 +381,8 @@ func (s *sessionCgroup) liveProcs() []int {
 		}
 		return nil
 	})
-	return out
+	slices.Sort(out)
+	return slices.Compact(out) // one that moved during the walk is listed twice
 }
 
 // populated reports the kernel's own "any live process in this subtree" flag,
@@ -439,22 +441,33 @@ func eventsPopulated(body string) bool {
 }
 
 // termLive sends SIGTERM to every live member and returns the pids signalled.
-//
-// A pidfd keeps signalling tied to the opened process even if its numeric PID
-// is reused after the open.
 func (s *sessionCgroup) termLive() []int {
 	var sent []int
 	for _, pid := range s.liveProcs() {
-		pidfd, err := unix.PidfdOpen(pid, 0)
-		if err != nil {
-			continue // already gone
-		}
-		if err := unix.PidfdSendSignal(pidfd, unix.SIGTERM, nil, 0); err == nil {
+		if signalMember(pid, unix.SIGTERM, s.holds) {
 			sent = append(sent, pid)
 		}
-		_ = unix.Close(pidfd)
 	}
 	return sent
+}
+
+// holds reports whether pid is in this cgroup or a sub-cgroup now. It reads the
+// process's own record: listing the whole tree for each pid would be quadratic.
+func (s *sessionCgroup) holds(pid int) bool {
+	b, err := readProcBounded("/proc/"+strconv.Itoa(pid)+"/cgroup", reapStatusMaxBytes)
+	return err == nil && cgroupWithin(string(b), filepath.Base(s.dir))
+}
+
+// cgroupWithin reports whether a /proc/<pid>/cgroup body names the cgroup leaf
+// or one beneath it. leaf is matched as one element, because the start of the
+// path depends on the reader's cgroup namespace.
+func cgroupWithin(body, leaf string) bool {
+	for line := range strings.Lines(body) {
+		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok {
+			return slices.Contains(strings.Split(path, "/"), leaf)
+		}
+	}
+	return false
 }
 
 // killAll is the backstop: cgroup.kill SIGKILLs every member of this cgroup and

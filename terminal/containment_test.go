@@ -4,10 +4,105 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+// Between the listing and the signal a member can exit and its pid can go to
+// another process, which sits in another cgroup.
+func TestContainmentTermLiveSparesAPidThatChangedHands(t *testing.T) {
+	sc := &sessionCgroup{dir: filepath.Join(t.TempDir(), "wt-closed")}
+	stranger := startStranger(t)
+	if err := os.Mkdir(sc.dir, 0o700); err != nil {
+		t.Fatalf("make the cgroup directory: %v", err)
+	}
+	listed := strconv.Itoa(stranger.Process.Pid) + "\n"
+	if err := os.WriteFile(filepath.Join(sc.dir, "cgroup.procs"), []byte(listed), 0o600); err != nil {
+		t.Fatalf("write cgroup.procs: %v", err)
+	}
+
+	if got := sc.termLive(); len(got) != 0 {
+		t.Errorf("termLive() = %v, want nothing signalled", got)
+	}
+	requireUntouched(t, stranger)
+}
+
+// The directory is named after the cgroup this test runs in, so its child counts
+// as a member without a cgroup the test may write to.
+func TestContainmentTermLiveEndsAMember(t *testing.T) {
+	own, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatalf("read the test's own cgroup: %v", err)
+	}
+	leaf := filepath.Base(strings.TrimSpace(string(own)))
+	if !cgroupWithin(string(own), leaf) || leaf == "/" {
+		t.Skipf("the test runs in no named version 2 cgroup: %q", own)
+	}
+	sc := &sessionCgroup{dir: filepath.Join(t.TempDir(), leaf)}
+	if err := os.Mkdir(sc.dir, 0o700); err != nil {
+		t.Fatalf("make the cgroup directory: %v", err)
+	}
+	member := startStranger(t)
+	pid := member.Process.Pid
+	if err := os.WriteFile(filepath.Join(sc.dir, "cgroup.procs"), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		t.Fatalf("write cgroup.procs: %v", err)
+	}
+
+	if got := sc.termLive(); !slices.Equal(got, []int{pid}) {
+		t.Fatalf("termLive() = %v, want the member %d", got, pid)
+	}
+	if got := endedBy(t, member); got != unix.SIGTERM {
+		t.Errorf("the member was ended by %v, want SIGTERM", got)
+	}
+}
+
+func TestCgroupWithin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"the cgroup itself", "0::/wt-abc\n", true},
+		{"a sub-cgroup", "0::/wt-abc/sub/deeper\n", true},
+		{"seen from the host's namespace", "0::/docker/0123/wt-abc\n", true},
+		{"beside version 1 hierarchies", "1:name=systemd:/other\n0::/wt-abc\n", true},
+		{"a longer name", "0::/wt-abcd\n", false},
+		{"another session", "0::/wt-xyz\n", false},
+		{"the root", "0::/\n", false},
+		{"named in a version 1 hierarchy only", "1:name=systemd:/wt-abc\n0::/\n", false},
+		{"empty", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cgroupWithin(tc.body, "wt-abc"); got != tc.want {
+				t.Errorf("cgroupWithin(%q) = %v, want %v", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+// A process that moves to a sub-cgroup during the walk can stand in both lists.
+func TestLiveProcsNamesEachPidOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatalf("make the sub-cgroup: %v", err)
+	}
+	for file, pids := range map[string]string{"cgroup.procs": "30\n10\n", "sub/cgroup.procs": "10\n20\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(pids), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+	if got := (&sessionCgroup{dir: dir}).liveProcs(); !slices.Equal(got, []int{10, 20, 30}) {
+		t.Errorf("liveProcs() = %v, want 10, 20 and 30 once each", got)
+	}
+}
 
 // TestSanitizeCgroupName pins the whitelist. A sanitized id becomes a directory
 // name under a root the server owns, so a traversal or an absolute path must be

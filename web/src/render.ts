@@ -425,12 +425,14 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // discards a REGION rather than trimming the cap.
   let discardedBelowPending = -1;
   let discardedBelowThisPass = -1;
-  // The supersede translations since the last flush, composed in arrival
-  // order. A discard without points (ED3, a resume's floor supersede) voids
-  // them for the pass: no map then reaches the new index space.
-  let translatePending: ((abs: number) => number) | null = null;
-  let translationVoidedPending = false;
-  let translateThisPass: ((abs: number) => number) | null = null;
+  interface Discard {
+    below: number;
+    points: SupersedeMessage["points"];
+  }
+  // The discards since the last flush, in arrival order. One without points (ED3,
+  // a resume's floor supersede) only drops the lines below it.
+  let discardsPending: Discard[] = [];
+  let discardsThisPass: Discard[] = [];
   // Whether THIS pass removed rows. Announcing a shrink for a pass that did not
   // is unsound on Safari, which moves scrollTop PAST the maximum during an
   // overscroll bounce: the settle back is a downward move with no content
@@ -887,8 +889,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       // consumes it, so restoreReadAnchor can tell a region DISCARD from a cap
       // trim; the two need opposite recoveries.
       // Max, because several frames can land between flushes.
-      discardedBelowPending = Math.max(discardedBelowPending, msg.base);
-      translationVoidedPending = true;
+      noteDiscard({ below: msg.base, points: [] });
     }
     store.applyScreen(msg);
     storeChanged();
@@ -912,15 +913,33 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!store.applySupersede(below, msg.complete)) {
       return;
     }
-    discardedBelowPending = Math.max(discardedBelowPending, below);
-    if (points.length === 0) {
-      translationVoidedPending = true;
-    } else {
-      const prev = translatePending;
-      const step = (abs: number): number => translateSuperseded(below, points, abs);
-      translatePending = prev === null ? step : (abs) => step(prev(abs));
-    }
+    noteDiscard({ below, points });
     storeChanged();
+  }
+
+  // Neighbours without points join: a hidden page renders nothing for hours while
+  // an app erases at every repaint.
+  function noteDiscard(d: Discard): void {
+    discardedBelowPending = Math.max(discardedBelowPending, d.below);
+    const last = discardsPending.at(-1);
+    if (last?.points.length === 0 && d.points.length === 0) {
+      last.below = Math.max(last.below, d.below);
+    } else {
+      discardsPending.push(d);
+    }
+  }
+
+  /** Where this pass's discards moved line `abs`, or null when one dropped it. */
+  function translateThisPass(abs: number): number | null {
+    let at = abs;
+    for (const { below, points } of discardsThisPass) {
+      if (points.length > 0) {
+        at = translateSuperseded(below, points, at);
+      } else if (at < below) {
+        return null;
+      }
+    }
+    return at;
   }
 
   function handleGrid(msg: GridMessage): void {
@@ -1101,8 +1120,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       // to a different region. Only the anchor's index is tested; a supersede's
       // translation identifies the reader's original row.
       if (discardedBelowThisPass >= 0 && anchor.abs < discardedBelowThisPass) {
-        if (translateThisPass !== null) {
-          holdTranslated(translateThisPass(anchor.abs), anchor.screenTop);
+        const now = translateThisPass(anchor.abs);
+        if (now !== null) {
+          holdTranslated(now, anchor.screenTop);
         }
         return;
       }
@@ -1190,7 +1210,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // this frame's mutations, its drift would measure the restore's own write and
     // correct it straight back out. Skipping it while merely ARMED would
     // reintroduce the WebKit slide for every frame of a multi-frame rebuild.
-    const restoreLanded = applyPendingRestore();
+    const restoreLanded = applyPendingRestore(scrollTopBefore);
     if (!restoreLanded && gen === bindGen) {
       restoreReadAnchor(anchor);
     }
@@ -1246,9 +1266,8 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     fullResetThisPass = ch.fullReset;
     discardedBelowThisPass = discardedBelowPending;
     discardedBelowPending = -1;
-    translateThisPass = translationVoidedPending ? null : translatePending;
-    translatePending = null;
-    translationVoidedPending = false;
+    discardsThisPass = discardsPending;
+    discardsPending = [];
     removedRowsThisPass = false;
 
     if (ch.fullReset) {
@@ -1429,7 +1448,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // Re-asserts an armed view restore, because the anchored row may not be BUILT
   // yet: a reader parked deep in history has their row materialize several
   // frames after the switch. Returns true when it landed (and disarmed).
-  function applyPendingRestore(): boolean {
+  // `before` is the offset ahead of this pass's own changes, whose clamp is no
+  // gesture.
+  function applyPendingRestore(before: number): boolean {
     const p = pendingRestore;
     if (p === null) {
       return false;
@@ -1441,14 +1462,14 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return false;
     }
     if (discardedBelowThisPass >= 0 && p.view.abs < discardedBelowThisPass) {
-      if (translateThisPass === null) {
+      const abs = translateThisPass(p.view.abs);
+      if (abs === null) {
         clearPendingRestore();
         return false;
       }
-      p.view = { ...p.view, abs: translateThisPass(p.view.abs) };
+      p.view = { ...p.view, abs };
     }
-    const now = scroll.currentScrollTop();
-    if (Math.abs(now - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX) {
+    if (Math.abs(before - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX) {
       clearPendingRestore(); // the user moved: never fight a gesture
       return false;
     }
@@ -1469,7 +1490,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // Same arithmetic as the read anchor's drift correction, for the same
     // space-cancelling reason, and idempotent: an already-satisfied restore
     // measures zero and writes nothing.
-    const drift = el.offsetTop - now - p.view.screenTop;
+    const drift = el.offsetTop - scroll.currentScrollTop() - p.view.screenTop;
     clearPendingRestore();
     scroll.adjustForContentShift(drift);
     return true;

@@ -917,7 +917,7 @@ describe("connection: acks that ride other frames still trim the outbox", () => 
     expect(replayAfterReconnect()).toEqual([]);
   });
 
-  it("a pre-ack scrollback clear is forwarded rows-less and without the bell", () => {
+  it("a pre-ack screen is not shown, and its bell does not ring", () => {
     const id = freshId("preack");
     conn.setSession(id);
     const sock = latest();
@@ -925,19 +925,9 @@ describe("connection: acks that ride other frames still trim the outbox", () => 
 
     sock.fireMessage(screenFrame({ bell: true, scrollbackCleared: true }));
 
-    // ED3 is a consumed one-shot: dropping it entirely would leave the client
-    // displaying history the server has already discarded. The bell is dropped
-    // on purpose — it announces a screen the user has not been shown yet, and
-    // the resume batch is about to repaint it.
-    expect(onMessage).toHaveBeenCalledTimes(1);
-    const msg = onMessage.mock.calls[0]![0];
-    expect(msg).toMatchObject({
-      type: "screen",
-      scrollbackCleared: true,
-      bell: false,
-      rows: [],
-      changed: [],
-    });
+    // The resume batch is about to repaint the screen the bell announces. The
+    // scrollback clear waits for it too (connection-paging.test.ts).
+    expect(onMessage).not.toHaveBeenCalled();
   });
 });
 

@@ -14,7 +14,14 @@ import { connectionDeps } from "./test-helpers/connection-fakes.js";
 import { registerForDispose } from "./test-helpers/engine-fixture.js";
 import { supersedeFrame } from "./test-helpers/supersede-frame.js";
 import { WIRE_PROTOCOL_VERSION } from "./wire-compatibility.js";
-import type { ScrollMessage, ServerMessage, SupersedeMessage } from "./types.js";
+import { decodeWireBinary } from "./wire-binary.js";
+import type {
+  ScreenMessage,
+  ScrollMessage,
+  ServerMessage,
+  SupersedeMessage,
+  WireRun,
+} from "./types.js";
 
 interface MockWS {
   readyState: number;
@@ -753,17 +760,70 @@ describe("connection: history paging", () => {
       expect(h.messages.some((m) => m.type === "scroll")).toBe(true);
     });
 
-    it("still forwards a pre-ack scrollbackCleared, without its rows", () => {
-      // ED3 is a consumed one-shot: the resume batch hard-codes it false, so a
-      // dropped frame loses the clear forever and the client keeps showing
-      // history the application erased.
+    /** A page that holds lines 0 to 3 and the window row 4, fed what onMessage gets. */
+    function heldAfter(fire: (sock: ReturnType<typeof openSocket>) => void): number[] {
+      const store = new LineStore();
+      const row = (t: string): WireRun[] => [{ t, f: -1, b: -1, a: 0, uc: -1 }];
+      store.applyScroll({ type: "scroll", firstIndex: 0, lines: ["a", "b", "c", "d"].map(row) });
+      store.applyScreen(decodeWireBinary(screenFrame(4)) as ScreenMessage);
       const sock = openSocket({ ack: false });
-      sock.fireMessage(screenFrame(0, { scrollbackCleared: true }));
-      const screens = h.messages.filter((m) => m.type === "screen");
-      expect(screens.length).toBe(1);
-      const msg = screens[0] as Extract<ServerMessage, { type: "screen" }>;
-      expect(msg.scrollbackCleared).toBe(true);
-      expect(msg.changed.length).toBe(0); // rows withheld
+      fire(sock);
+      return feed(store);
+    }
+
+    /** Applies what onMessage got to `store` and returns the lines it then holds. */
+    function feed(store: LineStore): number[] {
+      for (const m of h.messages) {
+        if (m.type === "screen") {
+          store.applyScreen(m);
+        } else if (m.type === "scroll") {
+          store.applyScroll(m);
+        } else if (m.type === "supersede") {
+          store.applySupersede(m.below, m.complete);
+        }
+      }
+      const held: number[] = [];
+      store.forEachLine((abs) => held.push(abs));
+      return held;
+    }
+
+    it("lets the resume say where an erase from before the ack ended", () => {
+      // The app erased at 4, then lines 4 and 5 scrolled off. The first live frame
+      // still says it with the flag, which would reach up to its window at 6.
+      const held = heldAfter((sock) => {
+        sock.fireMessage(screenFrame(6, { scrollbackCleared: true }));
+        sock.fireMessage(resumeAckFrame({ paging: true }));
+        sock.fireMessage(supersedeFrame(4, [], { complete: true }));
+        sock.fireMessage(screenFrame(6));
+        sock.fireMessage(scrollFrame(4, 2));
+        sock.fireMessage(supersedeFrame(4, [], { complete: true }));
+        sock.fireMessage(screenFrame(6));
+      });
+      expect(held).toEqual([4, 5, 6]);
+    });
+
+    it("keeps the first lines of a session that erased before any scrolled off", () => {
+      const store = new LineStore();
+      store.applyScreen(decodeWireBinary(screenFrame(0)) as ScreenMessage);
+      const sock = openSocket({ ack: false });
+      sock.fireMessage(screenFrame(2, { scrollbackCleared: true }));
+      sock.fireMessage(resumeAckFrame({ paging: true }));
+      sock.fireMessage(supersedeFrame(0, [], { complete: true }));
+      sock.fireMessage(screenFrame(2));
+      sock.fireMessage(scrollFrame(0, 2));
+      expect(feed(store)).toEqual([0, 1, 2]);
+    });
+
+    it("applies a pre-ack clear, without its rows, when the resume tells of none", () => {
+      // A server that sends no supersede frames said it once, before the ack.
+      const held = heldAfter((sock) => {
+        sock.fireMessage(screenFrame(4, { scrollbackCleared: true }));
+        expect(h.messages).toEqual([]);
+        sock.fireMessage(resumeAckFrame({ paging: true }));
+        sock.fireMessage(screenFrame(4));
+      });
+      expect(held).toEqual([4]);
+      expect(h.messages[0]).toMatchObject({ type: "screen", scrollbackCleared: true, rows: [] });
     });
 
     it("forwards a pre-ack supersede with its translation", () => {

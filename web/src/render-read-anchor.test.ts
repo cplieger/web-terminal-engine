@@ -655,6 +655,69 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(render.pendingRestoreAbs()).toBeNull();
     });
 
+    it("holds a reader above an erase that is told again beside a widening", () => {
+      // The erase ended at 20, and the reader is on a line from after it.
+      userScrollTo(rowAt(60)!.offsetTop);
+
+      render.handleSupersede({ type: "supersede", below: 20, complete: true, points: [] });
+      sendWidening(widening(), 10);
+
+      const rejoined = rowAt(BELOW + 30);
+      expect(rejoined?.textContent).toBe(joinedText(30));
+      expect(screenPosOf(rejoined!)).toBe(0);
+    });
+
+    it("keeps an armed restore through a pass whose shrink clamps the offset", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      sendWidening(widening(), 31);
+      expect(render.pendingRestoreAbs()).toBe(BELOW + 30);
+      expect(termWrap.scrollTop).toBeGreaterThan(0);
+
+      // An erase that ends above the reader's line, then a second width change,
+      // whose rows are still to come: nothing is left to scroll in this pass.
+      render.handleSupersede({
+        type: "supersede",
+        below: BELOW + 25,
+        complete: true,
+        points: [],
+      });
+      render.handleSupersede({
+        type: "supersede",
+        below: SECOND_BELOW,
+        complete: true,
+        points: [
+          [BELOW + 25, SECOND_BELOW],
+          [NEW_BASE, SECOND_BELOW + 25],
+        ],
+      });
+      pump();
+
+      expect(render.pendingRestoreAbs()).toBe(SECOND_BELOW + 5);
+    });
+
+    it("joins the erases of a long hidden time, and drops a line below them", () => {
+      userScrollTo(rowAt(10)!.offsetTop);
+
+      for (let n = 0; n < 50_000; n++) {
+        render.handleSupersede({ type: "supersede", below: 20, complete: true, points: [] });
+      }
+      sendWidening(widening(), 10);
+
+      expect(render.pendingRestoreAbs()).toBeNull();
+      expect(rowAt(NEW_BASE)?.textContent).toBe("n0");
+    });
+
+    it("does not move a reader of an erased line to a row of the widening", () => {
+      userScrollTo(rowAt(10)!.offsetTop);
+
+      render.handleSupersede({ type: "supersede", below: 20, complete: true, points: [] });
+      sendWidening(widening(), 10);
+
+      // The points alone would name line 5's row, which the tail did not bring, and
+      // arm a restore that waits for it.
+      expect(render.pendingRestoreAbs()).toBeNull();
+    });
+
     it("does not hold the reader when an ED3 lands in the same flush as the supersede", () => {
       userScrollTo(rowAt(60)!.offsetTop);
 

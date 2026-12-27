@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -420,8 +422,8 @@ func TestResumeAfterRelayoutSupersedesOldHistory(t *testing.T) {
 }
 
 // TestResumeAfterMissedED3SupersedesErasedHistory: a client away while the
-// application erased scrollback must drop the erased lines on its resume,
-// and a client that already holds lines past the erase is sent nothing.
+// application erased scrollback must drop the erased lines on its resume, also one
+// that claims lines past the erase, which can still hold some from before it.
 func TestResumeAfterMissedED3SupersedesErasedHistory(t *testing.T) {
 	p := newRelayoutProbe(t)
 	p.h.handlePTYData([]byte(relayoutText))
@@ -430,19 +432,177 @@ func TestResumeAfterMissedED3SupersedesErasedHistory(t *testing.T) {
 	// frame follows before the resume: the client was away.
 	p.h.handlePTYData([]byte("\x1b[3J"))
 
-	got := resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-ed3", 2)
-	sups := framesOf(got, wireMsgSupersede)
-	if len(sups) != 1 || sups[0].index != 4 || sups[0].numPoints != 0 {
-		t.Fatalf("resume after a missed ED3: supersede frames %+v, want one with below 4 and no points", sups)
+	for _, haveThrough := range []int64{-1, 2, 7} {
+		got := resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-ed3", haveThrough)
+		checkFloor(t, fmt.Sprintf("resume holding lines through %d", haveThrough), got, 4)
 	}
-	if !sups[0].complete {
-		t.Error("resume after a missed ED3: supersede not marked complete; an erase is not a trim")
-	}
+}
 
-	got = resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-ed3", 4)
-	if n := len(framesOf(got, wireMsgSupersede)); n != 0 {
-		t.Errorf("resume holding lines past the erase: %d supersede frames, want 0", n)
+// TestED3AloneMakesAFrame: an erase that changes nothing on the screen reaches the
+// clients at once, not with the next output.
+func TestED3AloneMakesAFrame(t *testing.T) {
+	p := newRelayoutProbe(t)
+	p.h.handlePTYData([]byte(relayoutText))
+	p.flush(t)
+	p.h.handlePTYData([]byte("\x1b[3J"))
+	decl, undecl := p.flush(t)
+	checkFloor(t, "declared", decl, 4)
+	if got := framesOf(undecl, wireMsgScreen); len(got) != 1 || !got[0].ed3 {
+		t.Errorf("undeclared: screen frames %+v, want one with scrollbackCleared", got)
 	}
+	if got := framesOf(undecl, wireMsgSupersede); len(got) != 0 {
+		t.Errorf("undeclared: supersede frames %+v, want none", got)
+	}
+	if frame, _ := p.h.buildFrame(); frame != nil {
+		t.Errorf("a second frame changes rows %v, want none after the erase was told", frame.changed)
+	}
+}
+
+// TestED3TellsOfLinesTrimmedSince: a small ring that dropped lines from after the
+// erase before any frame carried them leaves the history incomplete.
+func TestED3TellsOfLinesTrimmedSince(t *testing.T) {
+	p := newRelayoutProbe(t, WithScrollbackCapacity(1))
+	p.h.handlePTYData([]byte(relayoutText))
+	p.flush(t)
+	p.h.handlePTYData([]byte("\x1b[3J\r\nggg\r\nhhh"))
+	resumeFrames(t, p.h, p.undeclWS, p.undecl, p.undeclared, "s-other", 3)
+	decl, _ := p.flush(t)
+	if sups := framesOf(decl, wireMsgSupersede); len(sups) != 1 || sups[0].index != 4 || sups[0].complete {
+		t.Errorf("supersede frames %+v, want one with below 4, not complete", sups)
+	}
+}
+
+// checkFloor checks that a declaring socket is told of an erase below floor by one
+// supersede ahead of the screen, whose own flag would erase up to its window.
+func checkFloor(t *testing.T, who string, frames []wireFrame, floor uint64) {
+	t.Helper()
+	sups := framesOf(frames, wireMsgSupersede)
+	if len(sups) != 1 || sups[0].index != floor || sups[0].numPoints != 0 || !sups[0].complete {
+		t.Errorf("%s: supersede frames %+v, want one complete with below %d and no points", who, sups, floor)
+	}
+	if kindAt(frames, wireMsgSupersede) > kindAt(frames, wireMsgScreen) {
+		t.Errorf("%s: the supersede follows the screen", who)
+	}
+	for _, s := range framesOf(frames, wireMsgScreen) {
+		if s.ed3 {
+			t.Errorf("%s: the screen at base %d has scrollbackCleared set", who, s.index)
+		}
+	}
+}
+
+// TestED3KeepsTheLinesScrolledSince: lines that scroll off after an erase and
+// before its frame lie below that frame's window, so the erase must end at the
+// floor. It comes again after a resume that already told of it.
+func TestED3KeepsTheLinesScrolledSince(t *testing.T) {
+	const erase = "\x1b[3J\r\nggg\r\nhhh"
+	for name, tc := range map[string]struct {
+		opts   []Option
+		resume bool
+	}{
+		"live":                  {},
+		"live, no history kept": {opts: []Option{WithScrollbackCapacity(0)}},
+		"after a resume":        {resume: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newRelayoutProbe(t, tc.opts...)
+			p.h.handlePTYData([]byte(relayoutText))
+			p.flush(t)
+			p.h.handlePTYData([]byte(erase))
+			var got []wireFrame
+			if tc.resume {
+				got = resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-since", 3)
+				checkFloor(t, "resume", got, 4)
+				got = append(got, drainWire(t, p.declared)...)
+				if n := len(scrollText(got)); n != 2 {
+					t.Errorf("the resume replayed %d lines, want 2", n)
+				}
+			}
+			decl, _ := p.flush(t)
+			checkFloor(t, "frame", decl, 4)
+			got = append(got, decl...)
+			if s := framesOf(got, wireMsgScreen); len(s) == 0 || s[len(s)-1].index != 6 {
+				t.Fatalf("screen frames %+v, want the last at base 6", s)
+			}
+			lines := scrollText(got)
+			if lines[4] != strings.Repeat("d", 20) || lines[5] != "ddddd" {
+				t.Errorf("history rows %v, want the two that scrolled off at 4 and 5", lines)
+			}
+		})
+	}
+}
+
+// TestResumeAfterED3BeforeAnyHistory: an erase before the first line scrolled off
+// ends at 0, and a resume tells of that floor too. The page may have been told of
+// the erase by a flag that reaches further.
+func TestResumeAfterED3BeforeAnyHistory(t *testing.T) {
+	p := newRelayoutProbe(t)
+	p.h.handlePTYData([]byte("one\r\ntwo\r\nthree\r\nfour"))
+	p.flush(t)
+	p.h.handlePTYData([]byte("\x1b[3J\r\nfive\r\nsix"))
+	got := resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-zero", -1)
+	checkFloor(t, "resume", got, 0)
+	if lines := scrollText(append(got, drainWire(t, p.declared)...)); lines[0] != "one" || lines[1] != "two" {
+		t.Errorf("replay %v, want the two lines that scrolled off at 0 and 1", lines)
+	}
+}
+
+// TestED3BesideAWidthChange: when one frame tells of both, an erase before the
+// change leads it, so no erased line is translated, and the change maps the rows
+// that scrolled off since. An erase after the change leaves nothing to translate.
+func TestED3BesideAWidthChange(t *testing.T) {
+	setup := func(t *testing.T) *relayoutProbe {
+		t.Helper()
+		p := newRelayoutProbe(t)
+		p.h.handlePTYData([]byte(relayoutText))
+		p.flush(t)
+		return p
+	}
+	// The two rows of the "d" line scroll off after the erase, so a wider screen
+	// has a line to join.
+	const eraseThenScroll = "\x1b[3J\r\nggg\r\nhhh"
+
+	t.Run("erase first", func(t *testing.T) {
+		p := setup(t)
+		p.h.handlePTYData([]byte(eraseThenScroll))
+		p.resize(4, 40)
+		change := *p.h.supersedePending
+		decl, _ := p.flush(t)
+		sups := framesOf(decl, wireMsgSupersede)
+		if len(sups) != 2 || sups[0].index != 4 || sups[0].numPoints != 0 {
+			t.Fatalf("supersede frames %+v, want the erase's below 4 first, then the change's", sups)
+		}
+		if got := sups[1]; got.index != change.below || !slices.Equal(got.points, change.points) || !got.complete {
+			t.Errorf("the change's supersede %+v, want below %d, points %v and complete", got, change.below, change.points)
+		}
+		if first := sups[1].points[0].oldIdx; first < 4 {
+			t.Errorf("the change maps line %d, which was erased", first)
+		}
+	})
+
+	t.Run("change first", func(t *testing.T) {
+		p := setup(t)
+		p.resize(4, 40)
+		change := p.h.supersedePending.below
+		p.h.handlePTYData([]byte("\x1b[3J"))
+		if p.h.historyFloor <= change {
+			t.Fatalf("setup: the erase's floor %d is not above the change's %d", p.h.historyFloor, change)
+		}
+		decl, _ := p.flush(t)
+		checkFloor(t, "erase", decl, p.h.historyFloor)
+	})
+
+	t.Run("change, erase, change", func(t *testing.T) {
+		p := setup(t)
+		p.h.scrollback.capacity = 3 // the first change trims, which the erase makes void
+		p.resize(4, 10)
+		p.h.handlePTYData([]byte(eraseThenScroll))
+		p.resize(4, 40)
+		decl, _ := p.flush(t)
+		sups := framesOf(decl, wireMsgSupersede)
+		if len(sups) != 2 || !sups[1].complete {
+			t.Errorf("supersede frames %+v, want the erase's, then the second change's as complete", sups)
+		}
+	})
 }
 
 // TestHistoryRelayoutStartsAboveAResumeWindow: a resume's window frame is the
@@ -510,6 +670,10 @@ func TestHistoryRelayoutMarksATrimmedHistoryIncomplete(t *testing.T) {
 			}
 			if sups[0].complete != c.want {
 				t.Errorf("complete = %v, want %v", sups[0].complete, c.want)
+			}
+			again := framesOf(resumeFrames(t, p.h, p.declWS, p.decl, p.declared, "s-trim", -1), wireMsgSupersede)
+			if len(again) != 1 || again[0].complete != c.want {
+				t.Errorf("the next resume's supersede frames %+v, want one with complete %v", again, c.want)
 			}
 		})
 	}

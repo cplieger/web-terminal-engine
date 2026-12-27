@@ -471,3 +471,24 @@ describe("LineStore: a window that sits below everything retained", () => {
     expect(s.oldestIndex()).toBe(0);
   });
 });
+
+describe("LineStore: what a page that draws nothing collects", () => {
+  it("names no line that came and went since the last drain, and every drawn one", () => {
+    const s = new LineStore(50);
+    s.applyScroll({ type: "scroll", firstIndex: 0, lines: Array.from({ length: 40 }, () => []) });
+    s.drainChanges(); // drawn: 0 to 39
+    for (let first = 40; first < 5_040; first += 100) {
+      s.applyScroll({
+        type: "scroll",
+        firstIndex: first,
+        lines: Array.from({ length: 100 }, () => []),
+      });
+    }
+    const { dirtyLines, evictedLines } = s.drainChanges();
+    expect([...evictedLines].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 40 }, (_, i) => i),
+    );
+    expect(dirtyLines.length).toBeLessThanOrEqual(100);
+    expect(dirtyLines.every((abs) => s.getLine(abs) !== undefined)).toBe(true);
+  });
+});

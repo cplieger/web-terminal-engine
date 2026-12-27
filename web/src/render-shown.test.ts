@@ -1,0 +1,385 @@
+// A terminal that is not on the screen: its store keeps taking lines, its page is
+// left alone, and it is right again when it is shown.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRenderer, type Renderer } from "./render.js";
+import { createModeState } from "./modes.js";
+import { createScrollController } from "./scroll.js";
+import { appendTerminalElements, registerForDispose } from "./test-helpers/engine-fixture.js";
+import { LineStore } from "./store.js";
+import type { WireRun } from "./types.js";
+
+const ROWS = 4;
+const row = (t: string): WireRun[] => [{ t, f: -1, b: -1, a: 0, uc: -1 }];
+
+describe("render: setShown", () => {
+  let output: HTMLDivElement;
+  let termWrap: HTMLDivElement;
+  let render: Renderer & { setShown(shown: boolean): void };
+  let frames: Map<number, FrameRequestCallback>;
+  let changes: MutationObserver;
+  let asked: number;
+
+  function runFrame(): void {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const cb of due) {
+      cb(performance.now());
+    }
+  }
+  function pump(): void {
+    while (frames.size > 0) {
+      runFrame();
+    }
+  }
+  function screen(base: number, blink = false): void {
+    render.handleScreen({
+      type: "screen",
+      base,
+      cursor: [ROWS - 1, 2],
+      changed: Array.from({ length: ROWS }, (_, y) => y),
+      rows: Array.from({ length: ROWS }, (_, y) => row(`line ${String(base + y)}`)),
+      cursorStyle: 0,
+      cursorHidden: false,
+      cursorBlink: blink,
+    });
+  }
+  /** New output: `n` lines scroll off and the window moves on to `base`. */
+  function print(first: number, base: number): void {
+    screen(base);
+    render.handleScroll({
+      type: "scroll",
+      firstIndex: first,
+      lines: Array.from({ length: base - first }, (_, i) => row(`line ${String(first + i)}`)),
+    });
+  }
+  function shownText(): string[] {
+    return [...output.querySelectorAll(".term-row")].map((el) => el.textContent);
+  }
+
+  beforeEach(() => {
+    frames = new Map();
+    asked = 0;
+    let id = 0;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback): number => {
+      frames.set(++id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (n: number): void => {
+      frames.delete(n);
+    });
+    ({ output, termWrap } = appendTerminalElements());
+    render = registerForDispose(
+      createRenderer({
+        output,
+        termWrap,
+        scroll: registerForDispose(createScrollController({ scrollEl: termWrap })),
+        modes: createModeState(),
+        requestHistory: () => {
+          asked++;
+          return true;
+        },
+      }),
+    );
+    screen(0);
+    pump();
+    changes = new MutationObserver(() => undefined);
+    changes.observe(termWrap, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+  });
+
+  afterEach(() => {
+    changes.disconnect();
+    termWrap.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("changes nothing on the page while it is not shown, and keeps every line", () => {
+    screen(1); // a frame is on its way when the panel closes
+    render.setShown(false);
+    for (let base = 2; base < 50; base++) {
+      print(base - 1, base);
+      runFrame();
+    }
+
+    expect(changes.takeRecords()).toEqual([]);
+    expect(frames.size).toBe(0);
+    expect(render.getHighestIndex()).toBe(49 + ROWS - 1);
+  });
+
+  it("draws what changed when it is shown again", () => {
+    render.setShown(false);
+    print(0, 700);
+    render.setShown(true);
+
+    runFrame(); // the live screen comes with the first frame, history behind it
+    expect(shownText().slice(-ROWS)).toEqual(["line 700", "line 701", "line 702", "line 703"]);
+    pump();
+    expect(shownText()).toEqual(Array.from({ length: 700 + ROWS }, (_, i) => `line ${String(i)}`));
+    expect(render.pendingRowCount()).toBe(0);
+  });
+
+  it("does not blink the cursor of a terminal nobody sees", () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    screen(0, true);
+    pump();
+    vi.advanceTimersByTime(5_000);
+    changes.takeRecords();
+
+    render.setShown(false);
+    changes.takeRecords(); // the caret goes solid once
+    vi.advanceTimersByTime(5_000);
+    expect(changes.takeRecords()).toEqual([]);
+
+    render.setShown(true);
+    pump();
+    changes.takeRecords();
+    vi.advanceTimersByTime(5_000);
+    expect(changes.takeRecords().length).toBeGreaterThan(0);
+  });
+
+  it("draws the store that was bound to it meanwhile", () => {
+    const other = new LineStore();
+    other.applyScroll({ type: "scroll", firstIndex: 0, lines: ["x0", "x1"].map(row) });
+    render.setShown(false);
+    render.bind(other, { view: null });
+    runFrame();
+    expect(shownText()).toEqual([]);
+
+    render.setShown(true);
+    pump();
+    expect(shownText()).toEqual(["x0", "x1"]);
+  });
+
+  it("keeps the reader's line, however long nobody looks and wherever the offset went", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    print(0, 400);
+    pump();
+    termWrap.style.cssText = "height: 100px; overflow-y: scroll; line-height: 17px;";
+    const reading = output.querySelector<HTMLElement>('[data-abs="200"]')!;
+    for (const top of [termWrap.scrollHeight, reading.offsetTop]) {
+      termWrap.scrollTop = top;
+      termWrap.dispatchEvent(new Event("scroll"));
+    }
+    pump();
+    const at = reading.offsetTop - termWrap.scrollTop;
+
+    render.setShown(false);
+    termWrap.style.display = "none";
+    print(400, 450);
+    render.handleScrollPosition();
+    expect(render.pendingRestoreAbs()).toBe(200);
+    vi.advanceTimersByTime(3_600_000);
+    expect(render.pendingRestoreAbs()).toBe(200);
+    termWrap.style.display = "";
+    termWrap.scrollTop = 0;
+    render.setShown(true);
+    pump();
+
+    expect(render.pendingRestoreAbs()).toBeNull();
+    expect(Math.round(reading.offsetTop - termWrap.scrollTop)).toBe(Math.round(at));
+  });
+
+  it("measures nothing until it is shown: neither fonts nor its size", () => {
+    termWrap.style.cssText =
+      "width: 800px; height: 400px; font: 14px monospace; line-height: 17px;";
+    render.updateFontMetrics();
+    const size = render.computeSize();
+    const cell = render.cellSize();
+    expect(cell.width).toBeGreaterThan(0);
+
+    render.setShown(false);
+    termWrap.style.display = "none";
+    render.updateFontMetrics();
+    expect(render.computeSize()).toEqual(size);
+    expect(render.cellSize()).toEqual(cell);
+
+    termWrap.style.display = "";
+    termWrap.style.fontSize = "28px";
+    termWrap.style.lineHeight = "34px";
+    render.setShown(true);
+    expect(render.cellSize().width).toBeGreaterThan(cell.width);
+    expect(render.cellSize().height).toBe(34);
+  });
+
+  it("has no size to announce before it was ever on the screen", () => {
+    const fresh = appendTerminalElements();
+    const r = registerForDispose(
+      createRenderer({
+        ...fresh,
+        scroll: registerForDispose(createScrollController({ scrollEl: fresh.termWrap })),
+        modes: createModeState(),
+      }),
+    );
+    r.setShown(false);
+    fresh.termWrap.style.display = "none";
+    expect(r.computeSize()).toEqual({ cols: 0, rows: 0 });
+    fresh.termWrap.style.cssText = "width: 800px; height: 400px;";
+    r.setShown(true);
+    expect(r.computeSize().cols).toBeGreaterThan(20);
+    fresh.termWrap.remove();
+  });
+
+  /** 400 lines in a box that scrolls, the reader on line 200 at the top. */
+  function reading(): HTMLElement {
+    print(0, 400);
+    pump();
+    termWrap.style.cssText = "height: 100px; overflow-y: scroll; line-height: 17px;";
+    const line = output.querySelector<HTMLElement>('[data-abs="200"]')!;
+    for (const top of [termWrap.scrollHeight, line.offsetTop]) {
+      termWrap.scrollTop = top;
+      termWrap.dispatchEvent(new Event("scroll"));
+    }
+    pump();
+    return line;
+  }
+  /** The panel closes, and its element is out of the layout. */
+  function close(): void {
+    render.setShown(false);
+    termWrap.style.display = "none";
+  }
+  /** The panel is back, its offset lost. */
+  function open(): void {
+    termWrap.style.display = "";
+    termWrap.scrollTop = 0;
+    termWrap.dispatchEvent(new Event("scroll"));
+    render.setShown(true);
+    pump();
+  }
+  function atTop(abs: number): boolean {
+    const line = output.querySelector<HTMLElement>(`[data-abs="${String(abs)}"]`);
+    return line !== null && Math.abs(line.offsetTop - termWrap.scrollTop) < 1;
+  }
+
+  it("is at the bottom again for a reader who was", () => {
+    reading();
+    termWrap.scrollTop = termWrap.scrollHeight;
+    termWrap.dispatchEvent(new Event("scroll"));
+    pump();
+    close();
+    print(400, 450);
+    open();
+    expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
+  });
+
+  it("holds the line of a view bound while it was away, whatever the old store dropped", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    reading();
+    close();
+    render.handleSupersede({ type: "supersede", below: 404, complete: true, points: [] });
+    const other = new LineStore();
+    other.applyScroll({
+      type: "scroll",
+      firstIndex: 0,
+      lines: Array.from({ length: 500 }, (_, i) => row(`other ${String(i)}`)),
+    });
+    render.bind(other, { view: { abs: 100, screenTop: 0, following: false } });
+    vi.advanceTimersByTime(3_600_000);
+    expect(render.pendingRestoreAbs()).toBe(100);
+    open();
+    expect(atTop(100)).toBe(true);
+  });
+
+  it("holds the line through the alternate screen", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    reading();
+    close();
+    const alt = (on: boolean): void => {
+      render.handleScreen({
+        type: "screen",
+        base: 400,
+        cursor: [0, 0],
+        changed: [0, 1, 2, 3],
+        rows: ["a", "b", "c", "d"].map(row),
+        cursorStyle: 0,
+        cursorHidden: false,
+        altActive: on,
+      });
+    };
+    alt(true);
+    open();
+    expect(shownText()).toEqual(["a", "b", "c", "d"]);
+    vi.advanceTimersByTime(3_600_000);
+    alt(false);
+    pump();
+    expect(atTop(200)).toBe(true);
+  });
+
+  it("draws the history of a store whose alternate screen ended before the first pass", () => {
+    const other = new LineStore();
+    other.applyScroll({ type: "scroll", firstIndex: 0, lines: ["x0", "x1"].map(row) });
+    const frame = (altActive: boolean): void => {
+      render.handleScreen({
+        type: "screen",
+        base: 2,
+        cursor: [0, 0],
+        changed: [0],
+        rows: [row(altActive ? "vim" : "$ ")],
+        cursorStyle: 0,
+        cursorHidden: false,
+        altActive,
+      });
+    };
+    render.bind(other, { view: null });
+    frame(true);
+    render.rebuild();
+    frame(false);
+    pump();
+    expect(shownText()).toEqual(["x0", "x1", "$ "]);
+  });
+
+  it("forgets the line when the server was restarted meanwhile", () => {
+    reading();
+    const ack = {
+      committed: 0,
+      serverOldest: 0,
+      paging: false,
+      sentHaveThrough: 399,
+      sentReplayMax: null,
+    };
+    render.applyResumeTransition({ ...ack, serverEpoch: 1 });
+    pump();
+    close();
+    expect(render.pendingRestoreAbs()).toBe(200);
+    render.applyResumeTransition({ ...ack, serverEpoch: 2 });
+    expect(render.pendingRestoreAbs()).toBeNull();
+  });
+
+  it("asks for no history while nobody reads, and does when somebody is back", () => {
+    reading();
+    render.noteResumeBounds(0);
+    render.boundStore().raisePagingFloor(0);
+    render.boundStore().applyResumeAck({
+      serverEpoch: null,
+      committed: 400,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: 399,
+      sentReplayMax: null,
+      viewportAbs: 200,
+      following: false,
+    });
+    render.handleScreen({
+      type: "screen",
+      base: 5_000,
+      cursor: [0, 0],
+      changed: [0, 1, 2, 3],
+      rows: ["a", "b", "c", "d"].map(row),
+      cursorStyle: 0,
+      cursorHidden: false,
+    });
+    termWrap.scrollTop = output.querySelector<HTMLElement>('[data-abs="399"]')!.offsetTop;
+    termWrap.dispatchEvent(new Event("scroll"));
+    close();
+    asked = 0;
+    render.handleScrollPosition();
+    render.maybeFetchHistory();
+    expect(asked).toBe(0);
+    open();
+    expect(asked).toBeGreaterThan(0);
+  });
+});

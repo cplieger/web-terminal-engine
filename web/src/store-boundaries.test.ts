@@ -469,7 +469,7 @@ describe("LineStore.enforceCap: the walk's boundaries", () => {
 
     const changes = s.drainChanges();
     expect(changes.dirtyLines.sort((a, b) => a - b)).toEqual([1, 2]);
-    expect(changes.evictedLines).toContain(0);
+    expect(changes.evictedLines).toEqual([]); // no row stands for it
   });
 });
 

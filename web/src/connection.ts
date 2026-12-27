@@ -1040,6 +1040,8 @@ export function createConnection(
     if (
       isDisposed() ||
       connState !== live ||
+      cols <= 0 || // not measured yet
+      rows <= 0 ||
       (live.size?.cols === cols && live.size.rows === rows)
     ) {
       return;

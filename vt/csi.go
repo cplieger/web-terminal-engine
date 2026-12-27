@@ -23,10 +23,10 @@ func csiCHA(s *Screen) {
 
 // csiClearsWrap marks the cursor-affecting CSI finals that clear the deferred
 // autowrap state before dispatch (printing at the right margin sets it; any
-// cursor motion cancels it).
+// cursor motion but a forward tab cancels it, see tab).
 var csiClearsWrap = [256]bool{
 	'A': true, 'B': true, 'C': true, 'D': true, 'E': true, 'F': true, 'G': true,
-	'H': true, 'f': true, 'd': true, 'e': true, '`': true, 'a': true, 'I': true,
+	'H': true, 'f': true, 'd': true, 'e': true, '`': true, 'a': true,
 	'Z': true, 'u': true,
 }
 
@@ -666,10 +666,29 @@ func (s *Screen) scrollDown(n int) {
 // stopping at the right margin.
 func (s *Screen) cursorTabForward(n int) {
 	for range n {
-		if !s.tabOnce() {
+		if !s.tab() {
 			break
 		}
 	}
+}
+
+// tab is one forward tab, for HT and CHT alike, as xterm's TabToNextStop. With a
+// wrap pending the cursor is at the right margin already: it stays, and so does the
+// wrap, so the next character still goes to the next line. Under the more(1) fix
+// (DEC ?41) and DECAWM the tab does the wrap itself. Returns false when the cursor
+// could not advance.
+func (s *Screen) tab() bool {
+	if !s.pendingWrap {
+		return s.tabOnce()
+	}
+	if !s.moreFix || !s.AutoWrap {
+		return false
+	}
+	s.pendingWrap = false
+	s.curX = s.wrapColumn()
+	s.curY++
+	s.scrollIfNeeded()
+	return s.tabOnce()
 }
 
 // tabOnce advances the cursor to the next tab stop, stopping at the right margin

@@ -286,23 +286,7 @@ func (s *Screen) execControl(b byte) {
 		}
 		s.pendingWrap = false
 	case '\t':
-		switch {
-		case !s.pendingWrap:
-			s.tabOnce()
-		case s.moreFix:
-			// more(1) fix (DEC mode ?41): a TAB in the deferred-wrap position
-			// honors the pending wrap (advance to the next line) before tabbing.
-			s.pendingWrap = false
-			s.curX = s.wrapColumn()
-			s.curY++
-			s.scrollIfNeeded()
-			s.tabOnce()
-		default:
-			// With mode 41 off, a TAB in the deferred-wrap position is a no-op:
-			// the cursor stays at the right margin and the pending wrap is
-			// preserved, so the NEXT printable still wraps. This reproduces the
-			// curses/more(1) behavior xterm's mode 41 works around.
-		}
+		s.tab()
 	case 0x0E: // SO — Shift Out: activate G1 in GL
 		s.gl = 1
 	case 0x0F: // SI — Shift In: activate G0 in GL

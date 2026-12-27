@@ -803,6 +803,15 @@ func (s *Screen) putCombining(r rune) {
 	}
 }
 
+// takeWrap ends a pending wrap and reports whether to do it. As in xterm, DECAWM
+// is asked only now, for the program may have switched it since: with it off the
+// next character replaces the last one.
+func (s *Screen) takeWrap() bool {
+	wrap := s.pendingWrap && s.AutoWrap
+	s.pendingWrap = false
+	return wrap
+}
+
 func (s *Screen) put(r rune) {
 	w := runeWidth(r)
 
@@ -817,8 +826,7 @@ func (s *Screen) put(r rune) {
 	// Pending wrap: if the previous put landed the cursor on the wrap edge and
 	// another char arrives, wrap to the next line first (to the left margin when
 	// inside the box). xterm.js behavior.
-	if s.pendingWrap {
-		s.pendingWrap = false
+	if s.takeWrap() {
 		s.autowrap()
 	}
 
@@ -858,12 +866,11 @@ func (s *Screen) put(r rune) {
 	switch {
 	case s.curX >= s.Width:
 		s.curX = s.Width - 1
-		s.pendingWrap = s.AutoWrap
+		s.pendingWrap = true
 	case s.curX >= edge:
-		// At the wrap edge, arm a deferred wrap only when autowrap (DECAWM) is
-		// on. With DECAWM off the cursor stays and the next printable overwrites.
+		// Armed with DECAWM off too, as in xterm: takeWrap asks for it.
 		s.curX = edge
-		s.pendingWrap = s.AutoWrap
+		s.pendingWrap = true
 	default:
 		s.curX++
 	}

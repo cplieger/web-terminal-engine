@@ -145,8 +145,10 @@ var csiMain = [256]csiHandler{
 		switch s.privateMarker {
 		case 0:
 			s.restoreCursor()
-		case '?': // query current flags -> CSI ? flags u
-			s.reportKeyboardFlags()
+		case '?': // query current flags -> CSI ? flags u, which is no query itself
+			if s.paramGroup(0).Len == 0 {
+				s.reportKeyboardFlags()
+			}
 		case '>': // push flags (default 0)
 			s.pushKeyboardFlags(s.paramVal(0, 0))
 		case '<': // pop n entries (default 1)

@@ -579,6 +579,31 @@ func TestAnswersThatActAtAPromptAreGatedOff(t *testing.T) {
 	}
 }
 
+// A program can echo its input back. An answer that reads as a query would then
+// be answered again without end.
+func TestNoAnswerIsAQuery(t *testing.T) {
+	queries := []string{
+		"\x1b[c", "\x1b[>c", "\x1b[=c", "\x1b[>q", "\x1b[5n", "\x1b[6n", "\x1b[?6n", "\x1b[?15n", "\x1b[?25n",
+		"\x1b[?26n", "\x1b[?55n", "\x1b[?56n", "\x1b[?62n", "\x1b[?63;1n", "\x1b[?75n", "\x1b[?85n", "\x1b[18t",
+		"\x1b[19t", "\x1b[20t", "\x1b[21t", "\x1b[?2026$p", "\x1b[4$p", "\x1b[?u", "\x1b[1;0;1;1;1;1*y",
+		"\x1bP$qm\x1b\\", "\x1bP$qz\x1b\\", "\x1bP+q436f\x1b\\", "\x1bP+qfade\x1b\\", "\x1b]4;1;?\x07",
+		"\x1b]5;0;?\x07", "\x1b]10;?\x07", "\x1b]52;c;aGk=\x07\x1b]52;c;?\x07", "\x1b]7501;?\x07",
+	}
+	for _, q := range queries {
+		s := New(2, 10)
+		s.AllowScreenReport = true
+		s.Write([]byte(q))
+		answer := s.TakeResponse()
+		if len(answer) == 0 {
+			t.Errorf("no answer to %q", q)
+		}
+		s.Write(answer)
+		if again := s.TakeResponse(); len(again) != 0 {
+			t.Errorf("the answer %q to %q was answered with %q", answer, q, again)
+		}
+	}
+}
+
 // TestTitleReportStripsControlRunes verifies XTWINOPS 20/21 title/icon reports
 // carry no unsafe rune on the query-hex-off (default, non-hex) path, for both
 // the icon (WINOP 20) and window (WINOP 21) reports, whatever bytes a set-hex

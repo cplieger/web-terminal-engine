@@ -390,12 +390,29 @@ describe("render: setShown", () => {
   it("keeps the wait over an alternate screen the host wrote into the store itself", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const other = waiting();
+    vi.advanceTimersByTime(29_000);
     other.applyScreen(altFrame(true));
     render.rebuild();
+    vi.advanceTimersByTime(2_000);
+    render.applyResumeTransition(resume); // before the draw
+    expect(render.pendingRestoreAbs()).toBe(5);
     pump();
     vi.advanceTimersByTime(3_600_000);
-    render.applyResumeTransition(resume);
+    render.applyResumeTransition(resume); // and after it
     expect(render.pendingRestoreAbs()).toBe(5);
+  });
+
+  it("holds the reader's line when the host puts an alternate screen up and takes it down", () => {
+    reading();
+    render.updateFontMetrics(); // arms the line the reader is on
+    expect(render.pendingRestoreAbs()).toBe(200);
+    render.boundStore().applyScreen(altFrame(true));
+    render.rebuild();
+    pump();
+    render.boundStore().applyScreen(altFrame(false));
+    render.rebuild();
+    pump();
+    expect(atTop(200)).toBe(true);
   });
 
   it("waits half a minute for a line once the main screen is back", () => {
@@ -412,6 +429,7 @@ describe("render: setShown", () => {
     pump();
     vi.advanceTimersByTime(3_600_000);
     render.handleScreen(altFrame(false));
+    vi.advanceTimersByTime(10_000); // the page is busy; the time runs from the draw
     pump();
     vi.advanceTimersByTime(29_000);
     expect(render.pendingRestoreAbs()).toBe(5);

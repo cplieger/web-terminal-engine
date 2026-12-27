@@ -566,6 +566,10 @@ export function createRenderer(
     noteLayout();
     const gen = bindGen;
     const scrollTopBeforeWipe = scroll.currentScrollTop();
+    if (pendingRestore !== null && movedFrom(pendingRestore, scrollTopBeforeWipe)) {
+      clearPendingRestore(); // asked before the wipe, whose clamp is no gesture
+    }
+    suspendRestoreOnAlt();
     output.replaceChildren();
     rowEls.clear();
     renderQueue.clear();
@@ -593,6 +597,7 @@ export function createRenderer(
       queueRowsViewportFirst();
     }
     scroll.noteContentShrink(scrollTopBeforeWipe);
+    noteOwnOffset();
     scheduleFlush();
   }
 
@@ -916,10 +921,7 @@ export function createRenderer(
       noteDiscard({ below: msg.base, points: [] });
     }
     store.applyScreen(msg);
-    // Here and not at the draw: a resume between the two reads the deadline.
-    if (pendingRestore !== null && store.isAlt()) {
-      pendingRestore.deadline = restoreDeadline();
-    }
+    suspendRestoreOnAlt();
     storeChanged();
   }
 
@@ -1573,6 +1575,14 @@ export function createRenderer(
     }
     const abs = translateThrough(discardsPending, p.view.abs);
     return Date.now() > p.deadline && (abs === null || store?.getLine(abs) === undefined);
+  }
+
+  // As soon as the store shows the alternate screen, not at its draw: a resume
+  // between the two reads the deadline.
+  function suspendRestoreOnAlt(): void {
+    if (pendingRestore !== null && store?.isAlt() === true) {
+      pendingRestore.deadline = restoreDeadline();
+    }
   }
 
   /** This module's own writes moved the offset; that is no gesture. */

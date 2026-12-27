@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,32 +287,178 @@ func TestStartAfterShutdown_spawnsNothing(t *testing.T) {
 	}
 }
 
-// TestResizeAfterShutdown_endsTheSocket covers a client attached to a handler
-// shut down before its first child: no process exit will ever close its socket,
-// so the refused start must.
-func TestResizeAfterShutdown_endsTheSocket(t *testing.T) {
-	h, wsURL := fenceHandler(t, []string{"/bin/sleep", "30"})
+// TestCloseBeforeStart_endsTheSockets covers clients of a handler closed before
+// its first child: no process exit will ever close their sockets, so Close must,
+// whether they wait for the start or attach afterwards. None of them sends
+// anything.
+func TestCloseBeforeStart_endsTheSockets(t *testing.T) {
+	h, wsURL := fenceHandler(t, []string{"/bin/sleep", "30"}, withStartBound(time.Hour))
+	waiting := dialWS(t, wsURL)
+	if !awaitAttached(h, 1) {
+		t.Fatal("setup: the first client never attached")
+	}
+	h.Close()
+	late := dialWS(t, wsURL)
 	ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
 	defer cancel()
-	if err := h.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown on an unstarted handler = %v, want nil", err)
+	for name, ws := range map[string]*websocket.Conn{"waiting": waiting, "late": late} {
+		for {
+			_, _, err := ws.Read(ctx)
+			if err == nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("%s client: socket still open after %v; Close must end it", name, waitPatience)
+			}
+			if got := websocket.CloseStatus(err); got != statusProcessExited {
+				t.Errorf("%s client: close status %v (err %v), want %v as for a session that ran", name, got, err, statusProcessExited)
+			}
+			break
+		}
 	}
-	ws := dialWS(t, wsURL)
-	resize := append([]byte{0x00}, `{"type":"resize","cols":80,"rows":24}`...)
-	if err := ws.Write(ctx, websocket.MessageBinary, resize); err != nil {
-		t.Fatalf("writing the resize: %v", err)
+	if err := h.StartEager(); err == nil {
+		t.Error("StartEager after Close = nil, want an error")
 	}
-	for {
-		_, _, err := ws.Read(ctx)
-		if err == nil {
-			continue
+}
+
+// TestManagerShutdownWaitsForSessionsOutsideTheSet covers the sessions a Shutdown
+// does not find in the set: each still has a process or a teardown of its own, and
+// a host that exits on Shutdown's nil would leave it behind.
+func TestManagerShutdownWaitsForSessionsOutsideTheSet(t *testing.T) {
+	received := func(t *testing.T, what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(waitPatience):
+			t.Fatalf("%s not reached within %v", what, waitPatience)
 		}
-		if ctx.Err() != nil {
-			t.Fatalf("socket still open after %v; a resize refused after Shutdown must end it", waitPatience)
+	}
+	// leave takes the manager's one session out of the set; its teardown is held.
+	for name, leave := range map[string]func(t *testing.T, m *SessionManager, id SessionID){
+		"closed": func(t *testing.T, m *SessionManager, id SessionID) {
+			if !m.Close(id) {
+				t.Fatal("Close = false, want true")
+			}
+		},
+		"reaped when idle": func(_ *testing.T, m *SessionManager, _ SessionID) {
+			m.mu.Lock()
+			m.idleWindow, m.idleSince = time.Nanosecond, time.Time{}
+			m.mu.Unlock()
+			m.maybeReap()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseOnce)
+			m := NewSessionManager(func(SessionID) *Handler {
+				return NewHandler([]string{"/bin/sleep", "30"}, WithWorkDir("/"), WithLogger(nil),
+					WithOnProcessExit(func(error) {
+						close(entered)
+						<-release
+					}))
+			})
+			id, err := m.Create()
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			leave(t, m, id)
+			received(t, "the exit callback", entered)
+			if n := len(m.List()); n != 0 {
+				t.Fatalf("List() has %d sessions, want the one gone", n)
+			}
+			assertShutdownWaits(t, m, releaseOnce)
+		})
+	}
+
+	t.Run("removed and not yet closed", func(t *testing.T) {
+		m := NewSessionManager(catFactory)
+		id, err := m.Create()
+		if err != nil {
+			t.Fatalf("Create: %v", err)
 		}
-		if got := websocket.CloseStatus(err); got != websocket.StatusNormalClosure {
-			t.Errorf("Read after a refused resize: close status %v (err %v), want %v", got, err, websocket.StatusNormalClosure)
+		removed, release := make(chan struct{}), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		prev := closeRemovedHook
+		t.Cleanup(func() { closeRemovedHook = prev })
+		closeRemovedHook = func() {
+			close(removed)
+			<-release
 		}
-		return
+		closed := make(chan bool, 1)
+		go func() { closed <- m.Close(id) }()
+		received(t, "the removal", removed)
+		assertShutdownWaits(t, m, releaseOnce)
+		if !<-closed {
+			t.Error("Close = false, want true")
+		}
+	})
+
+	t.Run("create under way", func(t *testing.T) {
+		m := NewSessionManager(catFactory)
+		started, release := make(chan struct{}), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		prev := createStartedHook
+		t.Cleanup(func() { createStartedHook = prev })
+		createStartedHook = func() {
+			close(started)
+			<-release
+		}
+		created := make(chan error, 1)
+		go func() {
+			_, err := m.Create()
+			created <- err
+		}()
+		received(t, "the fork", started)
+		assertShutdownWaits(t, m, releaseOnce)
+		if err := <-created; !errors.Is(err, ErrManagerClosed) {
+			t.Errorf("Create across Shutdown = %v, want ErrManagerClosed", err)
+		}
+	})
+}
+
+// assertShutdownWaits requires that m's Shutdown gives up on a short budget while
+// one session outside the set is held, and returns nil once it is released.
+func assertShutdownWaits(t *testing.T, m *SessionManager, release func()) {
+	t.Helper()
+	for _, call := range []string{"first", "repeated"} {
+		short, cancelShort := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		err := m.Shutdown(short)
+		cancelShort()
+		if !errors.Is(err, ErrTeardownUnfinished) || !strings.Contains(err.Error(), "1 of 1 sessions") {
+			t.Errorf("%s Shutdown while the session is held = %v, want ErrTeardownUnfinished naming 1 of 1 sessions", call, err)
+		}
+	}
+	release()
+	shutdownManager(t, m)
+}
+
+// TestManagerForgetsFinishedTeardowns: a host that opens and closes sessions for
+// months keeps nothing of them.
+func TestManagerForgetsFinishedTeardowns(t *testing.T) {
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	for range 5 {
+		id, err := m.Create()
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		m.mu.Lock()
+		h := m.sessions[id].handler
+		m.mu.Unlock()
+		m.Close(id)
+		ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
+		if err := h.wait(ctx); err != nil {
+			t.Fatalf("teardown = %v, want done within %v", err, waitPatience)
+		}
+		cancel()
+		m.mu.Lock()
+		n := len(m.ending)
+		m.mu.Unlock()
+		if n > 1 {
+			t.Fatalf("%d teardowns kept, want at most the newest", n)
+		}
 	}
 }

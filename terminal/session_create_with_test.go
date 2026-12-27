@@ -158,7 +158,8 @@ func TestCreateWith_afterShutdown(t *testing.T) {
 		t.Cleanup(func() { shutdownManager(t, m) })
 		prev := createStartedHook
 		t.Cleanup(func() { createStartedHook = prev })
-		createStartedHook = func() { shutdownManager(t, m) }
+		var shutdownDone func()
+		createStartedHook = func() { shutdownDone = shutdownAcross(t, m) }
 		var h *Handler
 		_, err := m.CreateWith(CreateSpec{Build: func(SessionID) *Handler {
 			h = NewHandler([]string{"/bin/cat"}, WithLogger(nil))
@@ -169,6 +170,7 @@ func TestCreateWith_afterShutdown(t *testing.T) {
 		if !errors.Is(err, ErrManagerClosed) {
 			t.Errorf("CreateWith across Shutdown = %v, want ErrManagerClosed", err)
 		}
+		shutdownDone()
 		if n := len(m.List()); n != 0 {
 			t.Errorf("List() after a create across Shutdown has %d sessions, want 0", n)
 		}

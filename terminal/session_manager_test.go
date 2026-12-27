@@ -49,6 +49,29 @@ func shutdownManager(t *testing.T, m *SessionManager) {
 	}
 }
 
+// shutdownAcross starts a Shutdown and returns once it has emptied and closed the
+// set, for a test seam inside an operation that Shutdown waits for. The returned
+// func waits for its end.
+func shutdownAcross(t *testing.T, m *SessionManager) (wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdownManager(t, m)
+	}()
+	for deadline := time.Now().Add(waitPatience); ; time.Sleep(time.Millisecond) {
+		m.mu.Lock()
+		closed := m.closed
+		m.mu.Unlock()
+		if closed {
+			return func() { <-done }
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Shutdown did not close the manager within %v", waitPatience)
+		}
+	}
+}
+
 func TestSessionManagerCreateListClose(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })

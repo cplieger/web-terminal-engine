@@ -504,7 +504,7 @@ func TestOSC7501Probe(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", term), func(t *testing.T) {
 			s := New(24, 80)
 			s.Write([]byte("\x1b]7501;?" + term))
-			want := "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+			want := "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
 			if got := string(s.TakeResponse()); got != want {
 				t.Errorf("reply = %q, want %q", got, want)
 			}

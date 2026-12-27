@@ -87,6 +87,27 @@ func TestReplies_fullInputQueueNeverStallsTheReadLoop(t *testing.T) {
 	}
 }
 
+// TestReplies_gatedReportsNeverReachTheChild shows a session a text that stores a
+// title, an icon label, a selection and colors and asks for each back, along with
+// the answers in DCS form. Of the bytes written to the child's input, only the
+// answer to the cursor query that ends the text may be there.
+func TestReplies_gatedReportsNeverReachTheChild(t *testing.T) {
+	h, pr := focusPipeHandler(t)
+	h.handlePTYData([]byte("\x1b]2;echo title\x07\x1b[21t" +
+		"\x1b]1;echo icon\x07\x1b[20t" +
+		"\x1b]52;c;ZWNobyBjbGlw\x07\x1b]52;c;?\x07" +
+		"\x1b]4;1;rgb:61/62/63\x07\x1b]4;1;?\x07" +
+		"\x1b]5;0;rgb:61/62/63\x07\x1b]5;0;?\x07" +
+		"\x1b]10;rgb:61/62/63\x07\x1b]10;?\x07" +
+		"\x1b[>q\x1bP+qfade\x1b\\\x1b[>c\x1b[=c\x1bP$qm\x1b\\\x1b[?62n\x1b[?63;1n" +
+		"\x1b[1;0;1;1;1;1*y" +
+		"\x1b[6n"))
+	const cursor = "\x1b[1;1R"
+	if got := readPipeUntil(t, pr, cursor); got != cursor {
+		t.Errorf("written to the child = %q, want only %q", got, cursor)
+	}
+}
+
 // TestReplies_queueIsBounded pins that replies owed to a child that never reads
 // stop queueing at maxPendingReplies.
 func TestReplies_queueIsBounded(t *testing.T) {

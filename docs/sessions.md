@@ -178,7 +178,7 @@ When several clients share a session, the screen takes the size of the client th
 
 ## The processes a session starts
 
-A session's process inherits the server's environment plus a default terminal identity: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=iTerm.app` and `TERM_PROGRAM_VERSION=3.6.6`. This identity advertises truecolor, `OSC 9;4` progress reporting and DEC 2026 synchronized output, which the engine implements. `WithEnv` values come after these defaults, so your entry for the same variable wins.
+A session's process inherits the server's environment plus a default terminal identity: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=iTerm.app` and `TERM_PROGRAM_VERSION=3.6.6`. This identity advertises truecolor, `OSC 9;4` progress reporting and DEC 2026 synchronized output, which the engine implements. `COLORFGBG` tells programs whether the background is dark (`15;0`) or light (`0;15`), as `WithTheme` sets it. The engine answers no color query, for the reason in [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty). `WithEnv` values come after these defaults, so your entry for the same variable wins.
 
 ### Session reaping
 

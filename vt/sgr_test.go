@@ -273,3 +273,16 @@ func TestSGRSubparamNonColorAttrPreservesFollowingGroups(t *testing.T) {
 		t.Errorf("4:3;31;1: Bold = false, want true (group 2 = 1 must apply after the colon group)")
 	}
 }
+
+// A bright-color style round-trips through the SGR emitter (DECRQSS m),
+// e.g. bright red fg (91) is reported as 91, not 39.
+func TestBrightColorRoundTrip(t *testing.T) {
+	s := New(2, 10)
+	s.AllowScreenReport = true
+	s.Write([]byte("\x1b[91m")) // bright red fg
+	s.response = nil
+	s.Write([]byte("\x1bP$qm\x1b\\")) // DECRQSS SGR
+	if got, want := string(s.response), "\x1bP1$r0;91m\x1b\\"; got != want {
+		t.Errorf("DECRQSS after 91m = %q, want %q", got, want)
+	}
+}

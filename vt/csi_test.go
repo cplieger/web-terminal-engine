@@ -542,6 +542,7 @@ func TestDSRCursorPosition(t *testing.T) {
 // '?' enables a private mode (hide cursor) and '>' selects the secondary DA.
 func TestCSIPrivateMarkerRouting(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?25l")) // hide cursor
 	if !s.CursorHidden {
 		t.Error("CSI ?25l should hide cursor")
@@ -852,6 +853,7 @@ func TestDECSLRMMarginRange(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte("\x1b[?69h")) // DECLRMM — DECSLRM is inert without it
 			s.Write([]byte(tc.seq))
 			s.response = nil
@@ -881,6 +883,7 @@ func TestDECSLPPTracksLinesFrom24Up(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte(tc.seq))
 			s.response = nil
 			s.Write([]byte("\x1bP$qt\x1b\\")) // DECRQSS DECSLPP
@@ -909,6 +912,7 @@ func TestDECLRMMRequiresLevel4(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(8, 20)
+			s.AllowScreenReport = true
 			s.Write([]byte(tc.level))
 			s.Write([]byte("\x1b[?69h\x1b[3;8s"))
 			s.response = nil
@@ -969,6 +973,7 @@ func TestXTRestoreReappliesSavedMode(t *testing.T) {
 // afterwards without a fresh DECSLRM must describe a full-width box.
 func TestDECCOLMResetsRegionAndMarginsToFullScreen(t *testing.T) {
 	s := New(8, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?69h\x1b[3;8s")) // a narrow margin box
 	s.Write([]byte("\x1b[2;6r"))          // and a partial scroll region
 	s.Write([]byte("\x1b[?3h"))           // DECCOLM
@@ -990,6 +995,7 @@ func TestDECCOLMResetsRegionAndMarginsToFullScreen(t *testing.T) {
 // describes a full-width box rather than one running past the last column.
 func TestSoftResetRestoresFullWidthMargins(t *testing.T) {
 	s := New(8, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?69h\x1b[3;8s")) // a narrow margin box
 	s.Write([]byte("\x1b[!p"))            // DECSTR
 	s.Write([]byte("\x1b[?69h"))          // DECLRMM again, no DECSLRM
@@ -1162,5 +1168,15 @@ func TestScrollDownCarriesSoftWrapFlag(t *testing.T) {
 	}
 	if got, want := wireRowText(s.RenderRowWire(1)), "foo       "; got != want {
 		t.Errorf("RenderRowWire(1) after SD 1 = %q, want %q (the wrap flag must move with the row)", got, want)
+	}
+}
+
+// XTVERSION (CSI > q) is answered with a generic name.
+func TestXTVERSION_Answered(t *testing.T) {
+	s := New(5, 20)
+	s.AllowScreenReport = true
+	s.Write([]byte("\x1b[>q"))
+	if got, want := string(s.response), "\x1bP>|web-terminal-engine\x1b\\"; got != want {
+		t.Errorf("CSI >q = %q, want %q", got, want)
 	}
 }

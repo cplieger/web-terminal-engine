@@ -26,6 +26,7 @@ A socket's first control is the resume, which binds the socket to a session's in
 | `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server has taken for the program, and the client retransmits the rest. Input that still waited on the server is dropped at the resume, so nothing arrives twice. |
 | `haveThrough` | integer | The client's replay boundary: the highest line index it holds as committed history, or -1 for none. The TypeScript client sends `renderer.getReplayBoundary()`, never `getHighestIndex()`, which also counts rows the application drew that the server has not committed. Claiming those rows leaves a stale copy of the last screen in scrollback. |
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
+| `serverEpoch` | integer | Optional. The `serverEpoch` of the resumeAck the lines up to `haveThrough` came with. When it names another process than the one that answers, the server replays as if `haveThrough` were -1, because the client discards those lines at the resumeAck. Absent, `null`, `0` or malformed, `haveThrough` counts as sent. A server older than this field ignores it. |
 | `protocolVersion` | integer, optional | The client's wire revision; absent is version-silent ([Revisions and floors](#revisions-and-floors)). |
 | `gridFrames` | boolean, optional | The client decodes grid frames ([grid (8)](#grid-8)). |
 | `supersedeFrames` | boolean, optional | The client decodes supersede frames ([supersede (11)](#supersede-11)). |
@@ -78,14 +79,14 @@ For each line:
 The header's inputAck carries the ack value. The body:
 
 ```text
-[8B] serverEpoch        uint64  process-start nanoseconds since the Unix epoch
+[8B] serverEpoch        uint64  random name of the serving handler, 1 to 2^53-1
 [8B] committed          uint64  absolute index of the next line to commit
 [8B] oldestIndex        uint64  absolute index of the oldest retained line
 [1B] serverWireVersion  uint8   the server's wire protocol revision
 [1B] ackFlags           uint8   capability and condition bits
 ```
 
-`serverEpoch` identifies one server process, and 0 means the server reports none. The client compares it twice. The bound `LineStore` compares it with the epoch its content came from and discards content from another process. The connection drops the session's queued input when it was meant for another process: the one the session's last answer named or, before the first answer, the one whose content the store showed, so input typed at discarded content goes with it. Either loss is reported instead of hidden.
+`serverEpoch` identifies one session's handler in one server process, and 0 means the server reports none. The client compares it twice. The bound `LineStore` compares it with the epoch its content came from and discards content from another process. The connection drops the session's queued input when it was meant for another process: the one the session's last answer named or, before the first answer, the one whose content the store showed, so input typed at discarded content goes with it. Either loss is reported instead of hidden.
 
 `serverWireVersion` and `ackFlags` form a length-gated optional tail: a frame from a server that predates them is shorter, and the client reads a short frame as version-silent with every flag clear. `serverWireVersion` lets the client report a stale-bundle skew.
 

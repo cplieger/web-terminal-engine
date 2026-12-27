@@ -15,6 +15,7 @@ import {
   WIRE_PROTOCOL_VERSION,
   type WireIncompatibility,
 } from "./wire-compatibility.js";
+import { LineStore } from "./store.js";
 import type { ServerMessage } from "./types.js";
 import { connectionDeps, type FakeRenderer } from "./test-helpers/connection-fakes.js";
 import { createEngineFixture, registerForDispose } from "./test-helpers/engine-fixture.js";
@@ -337,6 +338,15 @@ function spyRenderer(): Partial<FakeRenderer> {
     },
   };
 }
+
+const NO_CLAIM = {
+  serverOldest: null,
+  paging: false,
+  sentHaveThrough: -1,
+  sentReplayMax: 100,
+  viewportAbs: 0,
+  following: true,
+};
 
 function installConsumer(extra: Partial<ConnectionCallbacks> = {}): void {
   onMessage = vi.fn<(msg: ServerMessage) => void>();
@@ -818,6 +828,76 @@ describe("connection: what a resume ack tells the store", () => {
   afterEach(() => {
     conn.disconnect();
     vi.useRealTimers();
+  });
+
+  it("a resume names the process its lines came from, so a replaced one starts over", () => {
+    conn.dispose();
+    const store = new LineStore();
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps({
+          ...spyRenderer(),
+          boundStore: () => store,
+          getReplayBoundary: () => store.replayBoundary(),
+          applyResumeTransition: (ack) =>
+            store.applyResumeAck({ ...ack, viewportAbs: 0, following: true }),
+        }),
+        callbacks: baseCallbacks(),
+      }),
+    );
+    const asked = (sock: MockWS): unknown => {
+      const { haveThrough, serverEpoch } = controlsOfType(sock, "resume")[0]!;
+      return { haveThrough, serverEpoch };
+    };
+    const { sock: first } = openSession("replaced", { serverEpoch: 777, committed: 2 });
+    expect(asked(first)).toEqual({ haveThrough: -1, serverEpoch: undefined });
+    store.applyScroll({ type: "scroll", firstIndex: 0, lines: [[], []] });
+
+    conn.reconnectNow();
+    const second = latest();
+    expect(second).not.toBe(first);
+    second.fireOpen();
+    expect(asked(second)).toEqual({ haveThrough: 1, serverEpoch: 777 });
+
+    // The replaced process: the store drops the old lines and holds none of the new.
+    second.fireMessage(resumeAckFrame({ serverEpoch: 888, committed: 1 }));
+    expect(store.highestIndex()).toBe(-1);
+    conn.reconnectNow();
+    const third = latest();
+    third.fireOpen();
+    expect(asked(third)).toEqual({ haveThrough: -1, serverEpoch: 888 });
+  });
+
+  it("a resume's claim is one store's, also when the host binds another as it is asked", () => {
+    conn.dispose();
+    let store = new LineStore();
+    const other = new LineStore();
+    for (const [s, epoch, n] of [
+      [store, 777, 5],
+      [other, 888, 2],
+    ] as const) {
+      s.applyResumeAck({ ...NO_CLAIM, serverEpoch: epoch, committed: n });
+      s.applyScroll({ type: "scroll", firstIndex: 0, lines: Array.from({ length: n }, () => []) });
+    }
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps({
+          ...spyRenderer(),
+          boundStore: () => store,
+          getReplayBoundary: () => store.replayBoundary(),
+        }),
+        callbacks: {
+          ...baseCallbacks(),
+          getReplayMax: () => {
+            store = other;
+            return 100;
+          },
+        },
+      }),
+    );
+    const { sock } = openSession("switched");
+    const { haveThrough, serverEpoch } = controlsOfType(sock, "resume")[0]!;
+    expect({ haveThrough, serverEpoch }).toEqual({ haveThrough: 1, serverEpoch: 888 });
   });
 
   it("an ack hands the store the server's epoch", () => {

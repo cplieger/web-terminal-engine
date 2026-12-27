@@ -272,11 +272,11 @@ func encodeScrollMsg(ack, firstIndex uint64, lines [][]vt.WireRun) []byte {
 // encodeResumeAck builds a resumeAck frame: the ledger's received count, the
 // boot epoch, the retained-history bounds, and a length-gated
 // [serverWireVersion, ackFlags] tail that a shorter frame reads as all clear.
-func encodeResumeAck(ack uint64, epochNanos int64, committed, oldestIndex uint64, flags resumeAckFlags) []byte {
+func encodeResumeAck(ack, epoch, committed, oldestIndex uint64, flags resumeAckFlags) []byte {
 	buf := make([]byte, 0, 35)
 	buf = append(buf, wireMsgResumeAck)
 	buf = binary.LittleEndian.AppendUint64(buf, ack)
-	buf = binary.LittleEndian.AppendUint64(buf, uint64(epochNanos)) // #nosec G115 -- epochNanos is always positive
+	buf = binary.LittleEndian.AppendUint64(buf, epoch)
 	buf = binary.LittleEndian.AppendUint64(buf, committed)
 	buf = binary.LittleEndian.AppendUint64(buf, oldestIndex)
 	buf = append(buf, wireProtocolVersion, flags.bits())

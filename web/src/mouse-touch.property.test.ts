@@ -268,7 +268,53 @@ const lateOnUnheardMove: Sequence = {
   ],
 };
 
-// As above with the finger lifted unheard before the late events: its lift's
+// With tracking unknown a finger moves, unheard, further than a mouse event is matched
+// over, its lift goes unheard on a hidden page, and the terminal goes: nothing tells
+// whose the late click is.
+const lateWhereTheFingerWas: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "known", known: false },
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "move", id: 1, dx: 8, dy: -14, cancelable: false },
+    { c: "hidden" },
+    { c: "dispose" },
+  ],
+};
+// As above, but a second finger's start tells the terminal where the first one is, so
+// the late click is known to be the first one's.
+const lateWhereAnotherStartTold: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "known", known: false },
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "move", id: 1, dx: 8, dy: -14, cancelable: false },
+    { c: "down", id: 2, row: 0, y: 300 },
+    { c: "up", id: 2, cancelable: true, seen: true },
+    { c: "hidden" },
+    { c: "dispose" },
+  ],
+};
+// As above with both fingers down before the move, so that the second one's lift tells.
+const lateWhereAnotherLiftTold: Sequence = {
+  history: false,
+  caps: false,
+  bystander: false,
+  commands: [
+    { c: "known", known: false },
+    { c: "down", id: 1, row: 0, y: 100 },
+    { c: "down", id: 2, row: 0, y: 300 },
+    { c: "move", id: 1, dx: 8, dy: -14, cancelable: false },
+    { c: "up", id: 2, cancelable: true, seen: true },
+    { c: "hidden" },
+    { c: "dispose" },
+  ],
+};
+// As lateOnUnheardMove with the finger lifted unheard before the late events: its lift's
 // own events then find its guard spent.
 const lateOnUnheardLift: Sequence = {
   history: false,
@@ -344,6 +390,8 @@ interface Finger {
   displaced?: boolean;
   // Every point it has held: its guard stays at the last one the controller heard.
   readonly path: { readonly x: number; readonly y: number }[];
+  // The last point the controller heard: it listens to no move while tracking is off.
+  heardAt: { readonly x: number; readonly y: number };
   cause: Cause | "unknown" | null;
 }
 
@@ -659,6 +707,12 @@ function replay(
       if (suppressed === true && cancelable) {
         suppressedEnds.push(cancelled);
       }
+      // The end of a touch the controller knows tells where the others are.
+      if (f.retired !== true && f.displaced !== true) {
+        for (const g of fingers.values()) {
+          g.heardAt = { x: g.x, y: g.y };
+        }
+      }
     } else if (f.retired !== true) {
       unseen = true;
     }
@@ -704,7 +758,10 @@ function replay(
         cause: f.swiped === true ? "unknown" : f.cause,
         next: "down",
         overlapped: false,
-        displaced: f.displaced === true,
+        // An unheard lift further off than the guard reaches: nothing tells whose it is.
+        displaced:
+          f.displaced === true ||
+          (!seen && Math.hypot(f.x - f.heardAt.x, f.y - f.heardAt.y) > COMPAT_MOUSE_PX),
         path: f.path,
       });
     }
@@ -857,6 +914,10 @@ function replay(
         }
         fling = "none";
         unseen = false;
+        // A touch's start tells where the others are.
+        for (const f of fingers.values()) {
+          f.heardAt = { x: f.x, y: f.y };
+        }
         const x = 16 + 40 * cmd.id;
         const key = ++keys;
         fingers.set(cmd.id, {
@@ -872,6 +933,7 @@ function replay(
           suppressed: stops,
           tainted: false,
           path: [{ x, y: cmd.y }],
+          heardAt: { x, y: cmd.y },
           cause: stops === true ? "stop" : stops === null ? "unknown" : null,
         });
         contacts.push({ key, x, y: cmd.y, until: Infinity, lift: null });
@@ -888,6 +950,9 @@ function replay(
         f.path.push({ x: f.x, y: f.y });
         groupMoved ||= cmd.dx !== 0 || cmd.dy !== 0;
         f.swiped ||= tracking() && (cmd.dx !== 0 || cmd.dy !== 0);
+        if (tracking()) {
+          f.heardAt = { x: f.x, y: f.y };
+        }
         const c = contactOf(f);
         if (c !== undefined) {
           c.x = f.x;
@@ -1121,6 +1186,9 @@ describe("the mouse controller over generated touch input", SLOW, () => {
           [lateOnHeldFinger],
           [lateOnUnheardMove],
           [lateOnUnheardLift],
+          [lateWhereTheFingerWas],
+          [lateWhereAnotherStartTold],
+          [lateWhereAnotherLiftTold],
           [releasedWhileUnknown],
         ],
       },

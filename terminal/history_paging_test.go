@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -761,5 +762,70 @@ func TestResumeControl_absentHaveThroughReplaysFromTheStart(t *testing.T) {
 	}
 	if total != 5 {
 		t.Errorf("replayed %d lines, want all 5 retained", total)
+	}
+}
+
+// TestNewEpoch_exactInAPage pins that two processes' epochs differ after the page held
+// them as doubles.
+func TestNewEpoch_exactInAPage(t *testing.T) {
+	for range 1000 {
+		if e := newEpoch(); e == 0 || uint64(float64(e)) != e || e > 1<<53 {
+			t.Fatalf("epoch %d is no exact double", e)
+		}
+	}
+	if first, second := newEpoch(), newEpoch(); first == second {
+		t.Errorf("two processes got one epoch, %d", first)
+	}
+}
+
+// TestResumeControl_linesOfAnotherProcess pins what a resume's serverEpoch does: the
+// client discards another process's lines at the resumeAck, so this one replays all of
+// its own, whatever haveThrough claims. A value that names no process changes nothing.
+func TestResumeControl_linesOfAnotherProcess(t *testing.T) {
+	h := NewHandler([]string{"/bin/cat"}, WithScrollbackCapacity(100), WithLogger(nil))
+	defer h.Close()
+	h.screen = vt.New(3, 20)
+	fillRing(h, 5)
+	own := strconv.FormatUint(h.bootEpoch, 10)
+	other := strconv.FormatUint(h.bootEpoch+1, 10)
+
+	for _, tc := range []struct {
+		name, epoch string
+		haveThrough int64
+		first, n    int
+	}{
+		{"its own", own, 2, 3, 2},
+		{"another process", other, 2, 0, 5},
+		{"another process with more lines", other, 399, 0, 5},
+		{"none named", "", 2, 3, 2},
+		{"null", "null", 2, 3, 2},
+		{"zero", "0", 2, 3, 2},
+		{"malformed", `"soon"`, 2, 3, 2},
+		{"a fraction", "1.5", 2, 3, 2},
+		{"negative", "-1", 2, 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client, cleanup := dualConn(t)
+			defer cleanup()
+			c := controlMsg{Type: ctlTypeResume, SessionID: SessionID("e-" + tc.name), HaveThrough: &tc.haveThrough}
+			if tc.epoch != "" {
+				c.ServerEpoch = json.RawMessage(tc.epoch)
+			}
+			h.handleControl(server, newClientState(nil), mustJSON(t, c), nil)
+			first, n := -1, 0
+			for _, f := range readServerFrames(t, client, 400*time.Millisecond) {
+				if len(f) == 0 || f[0] != wireMsgScroll {
+					continue
+				}
+				idx, lines := decodeScroll(t, f)
+				if first < 0 {
+					first = int(idx)
+				}
+				n += lines
+			}
+			if first != tc.first || n != tc.n {
+				t.Errorf("replay = %d lines from %d, want %d from %d", n, first, tc.n, tc.first)
+			}
+		})
 	}
 }

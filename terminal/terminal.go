@@ -1428,13 +1428,14 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 // childEnv assembles a session's environment. TERM/COLORTERM advertise 256-color
 // and truecolor; TERM_PROGRAM=iTerm.app at version 3.6.6 advertises an iTerm2
 // identity, whose OSC 9;4 progress and DEC 2026 synchronized output the engine
-// implements. h.cfg.env is appended last so WithEnv wins. The reap marker goes
+// implements. COLORFGBG stands in for the color answers, which the screen keeps
+// off. h.cfg.env is appended last so WithEnv wins. The reap marker goes
 // FIRST so the reap scan reads a bounded environ prefix. stripEngineKeys owns
 // why both sources lose the engine's keys.
 func (h *Handler) childEnv(reap *sessionReap) []string {
 	inherited := stripEngineKeys(os.Environ())
 	consumer := stripEngineKeys(h.cfg.env)
-	env := make([]string, 0, len(inherited)+len(consumer)+6)
+	env := make([]string, 0, len(inherited)+len(consumer)+7)
 	if pair := reap.envPair(); pair != "" {
 		env = append(env, pair)
 	}
@@ -1444,11 +1445,25 @@ func (h *Handler) childEnv(reap *sessionReap) []string {
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=iTerm.app",
 		"TERM_PROGRAM_VERSION=3.6.6",
+		"COLORFGBG="+colorFGBG(h.cfg.theme),
 	)
 	if pair := h.resume.envPair(); pair != "" {
 		env = append(env, pair)
 	}
 	return append(env, consumer...)
+}
+
+// colorFGBG names the palette entries nearest to the theme's foreground and
+// background: programs that read COLORFGBG only tell light from dark by it.
+func colorFGBG(theme *vt.Theme) string {
+	if theme != nil {
+		bg := theme.Background
+		r, g, b := bg>>16&0xff, bg>>8&0xff, bg&0xff
+		if 299*r+587*g+114*b >= 128_000 { // ITU-R BT.601 brightness, half of 255
+			return "0;15"
+		}
+	}
+	return "15;0"
 }
 
 // stripEngineKeys returns env without any assignment to the reap marker or

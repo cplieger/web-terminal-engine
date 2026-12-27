@@ -4,6 +4,13 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## The color queries need `AllowScreenReport`
+
+A `vt.Screen` now answers color queries (OSC 4, 5 and 10 to 19 with `?`) only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. Setting a color works as before. Sessions of the `terminal` package get `COLORFGBG` in their environment, `15;0` for a dark theme and `0;15` for a light one, so that programs can still choose a theme.
+
+1. Go code that uses `vt` directly and needs these answers sets `screen.AllowScreenReport = true`. The same switch turns on the title reports, the OSC 52 read-back and DECRQCRA, so set it only for trusted output.
+2. If you pass your own `COLORFGBG` with `WithEnv`, nothing changes, because your value wins.
+
 ## The title reports need `AllowScreenReport`
 
 A `vt.Screen` now answers the icon label and window title reports (XTWINOPS 20 and 21) only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. A program in a session of the `terminal` package that asks for its title gets no answer.

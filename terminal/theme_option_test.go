@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cplieger/web-terminal-engine/v6/vt"
@@ -14,10 +15,41 @@ func TestWithThemeReachesTheScreen(t *testing.T) {
 	// queryBG writes an OSC 11 background query and returns the screen's reply.
 	queryBG := func(t *testing.T, h *Handler) string {
 		t.Helper()
+		h.screen.AllowScreenReport = true
 		if _, err := h.screen.Write([]byte("\x1b]11;?\x1b\\")); err != nil {
 			t.Fatalf("screen write: %v", err)
 		}
 		return string(h.screen.TakeResponse())
+	}
+
+	// A color answer is off by default, so programs learn light or dark from the
+	// environment.
+	for _, c := range []struct {
+		name  string
+		theme *vt.Theme
+		want  string
+	}{
+		{"no theme", nil, "15;0"},
+		{"a dark background", &vt.Theme{Background: vt.RGB(0x28, 0x2c, 0x34)}, "15;0"},
+		{"a light background", &vt.Theme{Background: vt.RGB(0xfd, 0xf6, 0xe3)}, "0;15"},
+		{"saturated blue counts as dark", &vt.Theme{Background: vt.RGB(0x00, 0x00, 0xff)}, "15;0"},
+	} {
+		t.Run("COLORFGBG for "+c.name, func(t *testing.T) {
+			t.Parallel()
+			h := NewHandler([]string{"true"})
+			if c.theme != nil {
+				h = NewHandler([]string{"true"}, WithTheme(*c.theme))
+			}
+			got := ""
+			for _, kv := range h.childEnv(nil) {
+				if v, ok := strings.CutPrefix(kv, "COLORFGBG="); ok {
+					got = v // the last one counts, as in os/exec
+				}
+			}
+			if got != c.want {
+				t.Errorf("COLORFGBG = %q, want %q", got, c.want)
+			}
+		})
 	}
 
 	t.Run("default reports the built-in dark background", func(t *testing.T) {

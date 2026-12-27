@@ -405,6 +405,7 @@ func TestMinimumContrastRespectsPaletteOverride(t *testing.T) {
 // one, and a "restore my palette" round trip corrupts itself.
 func TestMinimumContrastLeavesOSC4QueryAlone(t *testing.T) {
 	s := New(1, 8, WithMinimumContrast(21))
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b]4;4;?\x07"))
 	const want = "\x1b]4;4;rgb:0d0d/7373/cccc\x1b\\"
 	if got := string(s.response); got != want {

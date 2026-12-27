@@ -173,9 +173,9 @@ type Screen struct {
 	curProtected     bool
 	moreFix          bool
 	// AllowScreenReport turns on the replies that put a title, an icon label,
-	// the OSC 52 selection or a DECRQCRA checksum into the program's input. Set
-	// it only when all output comes from a trusted program: any shown text can
-	// ask for them.
+	// a color, the OSC 52 selection or a DECRQCRA checksum into the program's
+	// input. Set it only when all output comes from a trusted program: any shown
+	// text can ask for them.
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool

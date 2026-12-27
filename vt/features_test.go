@@ -27,6 +27,7 @@ func TestOSC4PaletteOverride(t *testing.T) {
 // OSC 4 with a "?" spec reports the current color of the index.
 func TestOSC4Query(t *testing.T) {
 	s := New(2, 10)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b]4;1;?\x07"))
 	// Default palette index 1 is 0xcc0403; reported as 16-bit-per-channel.
 	want := "\x1b]4;1;rgb:cccc/0404/0303\x1b\\"
@@ -533,6 +534,34 @@ func TestTitleReportsGatedOff(t *testing.T) {
 			s.Write([]byte(c.query))
 			if got := string(s.TakeResponse()); got != c.wantOn {
 				t.Errorf("report with AllowScreenReport on = %q, want %q", got, c.wantOn)
+			}
+		})
+	}
+}
+
+// The color answers are gated too: shown text picks the digits, and the slashes
+// make the answer a path, which names a file in the directory a shell stands in.
+func TestColorAnswersGatedOff(t *testing.T) {
+	cases := []struct{ name, set, query, wantOn string }{
+		{"palette", "\x1b]4;1;rgb:61/62/63\x07", "\x1b]4;1;?\x07", "\x1b]4;1;rgb:6161/6262/6363\x1b\\"},
+		{"palette, default", "", "\x1b]4;1;?\x07", "\x1b]4;1;rgb:cccc/0404/0303\x1b\\"},
+		{"special color through the palette", "\x1b]4;256;rgb:61/62/63\x07", "\x1b]4;256;?\x07", "\x1b]4;256;rgb:6161/6262/6363\x1b\\"},
+		{"special color", "\x1b]5;0;rgb:61/62/63\x07", "\x1b]5;0;?\x07", "\x1b]5;0;rgb:6161/6262/6363\x1b\\"},
+		{"foreground", "\x1b]10;rgb:61/62/63\x07", "\x1b]10;?\x07", "\x1b]10;rgb:6161/6262/6363\x1b\\"},
+		{"background, default", "", "\x1b]11;?\x07", "\x1b]11;rgb:0000/0000/0000\x1b\\"},
+		{"last dynamic color", "\x1b]19;rgb:61/62/63\x07", "\x1b]19;?\x07", "\x1b]19;rgb:6161/6262/6363\x1b\\"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := New(2, 10)
+			s.Write([]byte(c.set + c.query))
+			if got := string(s.TakeResponse()); got != "" {
+				t.Errorf("answer with AllowScreenReport off = %q, want none", got)
+			}
+			s.AllowScreenReport = true
+			s.Write([]byte(c.query))
+			if got := string(s.TakeResponse()); got != c.wantOn {
+				t.Errorf("answer with AllowScreenReport on = %q, want %q", got, c.wantOn)
 			}
 		})
 	}

@@ -74,12 +74,13 @@ Records never reach a client. The REST list and the status stream leave them out
 
 A terminal answers a program's queries by writing into the program's input. Text that is only shown, such as a file read with `cat`, can hold the same queries, and at a shell prompt the answer stands where a typed command would.
 
-The engine keeps the answers to four queries off for that reason:
+The engine keeps the answers to these queries off for that reason:
 
 - The window title report (XTWINOPS 21) and the icon label report (XTWINOPS 20) repeat a text that the shown text can set just before.
+- The color answers (OSC 4, 5 and 10 to 19) hold digits that the shown text can set just before. They also hold slashes, so a shell takes the answer for the path of a program in the current directory.
 - The OSC 52 read-back returns the session's clipboard selection in base64.
 - The DECRQCRA report returns a checksum of a part of the screen, from which its content can be worked out.
 
-They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup.
+They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup. A program that asks for the background color to choose a light or a dark theme gets no answer either. It can read `COLORFGBG` instead, which every session has in its environment.
 
-Every other answer consists of fixed text, numbers and hexadecimal digits. Shown text can choose some of those digits, such as a color it has just set. No answer holds a line break, so nothing an answer leaves at a prompt runs until someone presses Enter.
+Every other answer consists of fixed text, numbers and hexadecimal digits, and shown text can choose some of those digits. No answer holds a slash, so what is left at a prompt cannot name a program in the current directory. No answer holds a line break, so nothing left at a prompt runs until someone presses Enter.

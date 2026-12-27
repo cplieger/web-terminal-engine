@@ -542,6 +542,7 @@ func TestDSRCursorPosition(t *testing.T) {
 // '?' enables a private mode (hide cursor) and '>' selects the secondary DA.
 func TestCSIPrivateMarkerRouting(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[?25l")) // hide cursor
 	if !s.CursorHidden {
 		t.Error("CSI ?25l should hide cursor")

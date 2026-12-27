@@ -26,7 +26,7 @@ Several reports and queries that share the DCS or CSI parsers work, those in DCS
 
 - DECRQSS (`DCS $ q … ST`) answers for SGR (`m`), the scroll region (`r`), the cursor style (`SP q`), protection (`" q`), the conformance level (`" p`), the left and right margins (`s`) and lines per page and screen (`t`, `* |`). Anything else gets `DCS 0 $ r ST`.
 - XTGETTCAP (`DCS + q … ST`) answers the color-count capability with 256.
-- DECRQCRA, the rectangle checksum, the OSC 52 clipboard read-back, the color queries (OSC 4, 5 and 10 to 19), every query with an answer in DCS form and the title and icon label reports (XTWINOPS 21 and 20) are answered only when `Screen.AllowScreenReport` is on. Shown text could use their replies to type into a shell, so they are off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) has the details.
+- DECRQCRA, the rectangle checksum, the OSC 52 clipboard read-back, the color queries (OSC 4, 5 and 10 to 19), every query with an answer in DCS form, the secondary device attributes, the macro space report and the title and icon label reports (XTWINOPS 21 and 20) are answered only when `Screen.AllowScreenReport` is on. Shown text could use their replies to type into a shell, so they are off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) has the details.
 
 The [esctest2](https://github.com/ThomasDickey/esctest2) conformance suite checks the VT model. [CONTRIBUTING](../CONTRIBUTING.md) shows how to run it.
 

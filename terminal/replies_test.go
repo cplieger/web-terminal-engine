@@ -98,7 +98,7 @@ func TestReplies_gatedReportsNeverReachTheChild(t *testing.T) {
 		"\x1b]4;1;rgb:61/62/63\x07\x1b]4;1;?\x07" +
 		"\x1b]5;0;rgb:61/62/63\x07\x1b]5;0;?\x07" +
 		"\x1b]10;rgb:61/62/63\x07\x1b]10;?\x07" +
-		"\x1b[>q\x1bP+qfade\x1b\\\x1b[=c\x1bP$qm\x1b\\\x1b[?62n\x1b[?63;1n" +
+		"\x1b[>q\x1bP+qfade\x1b\\\x1b[>c\x1b[=c\x1bP$qm\x1b\\\x1b[?62n\x1b[?63;1n" +
 		"\x1b[1;0;1;1;1;1*y" +
 		"\x1b[6n"))
 	const cursor = "\x1b[1;1R"

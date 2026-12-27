@@ -729,7 +729,10 @@ func (s *Screen) deviceAttributes() {
 		// Secondary DA (DA2): CSI > 64 ; Pv ; 0 c. 64 = VT525-class model (xterm
 		// at VT level 5); Pv is the firmware/patch level. daFirmwareVersion sits
 		// in xterm's plausible range so version-probing apps get a sane answer.
-		s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
+		// Its > sends output into the file 64 at a prompt without a line editor.
+		if s.AllowScreenReport {
+			s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
+		}
 	case '=':
 		// Tertiary DA (DA3): DCS ! | <unit id> ST. A fixed all-zero site id.
 		s.reportDCS("!|00000000")

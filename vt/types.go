@@ -42,8 +42,8 @@ type Style struct {
 }
 
 // Theme holds the default foreground, background, and cursor colors a terminal
-// reports via OSC 10/11/12 queries and restores on OSC 110/111/112 reset — the
-// engine's analogue of xterm's -fg/-bg/-cr resources. Each color is packed
+// restores on OSC 110/111/112 reset, the engine's analogue of xterm's
+// -fg/-bg/-cr resources. [WithTheme] says when a query reports them. Each color is packed
 // 0xRRGGBB (use RGB to build one). A consumer sets these to its real rendering
 // colors via WithTheme, so what depends on them, such as the contrast floor and
 // "reset to default", matches the terminal's actual appearance.

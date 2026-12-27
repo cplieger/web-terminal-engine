@@ -553,6 +553,7 @@ func TestAnswersThatActAtAPromptAreGatedOff(t *testing.T) {
 		{"background, default", "", "\x1b]11;?\x07", "\x1b]11;rgb:0000/0000/0000\x1b\\"},
 		{"terminal name", "", "\x1b[>q", "\x1bP>|web-terminal-engine\x1b\\"},
 		{"terminal name with a parameter", "", "\x1b[>0q", "\x1bP>|web-terminal-engine\x1b\\"},
+		{"secondary device attributes", "", "\x1b[>c", "\x1b[>64;410;0c"},
 		{"tertiary device attributes", "", "\x1b[=c", "\x1bP!|00000000\x1b\\"},
 		{"macro checksum", "", "\x1b[?63;7n", "\x1bP7!~0000\x1b\\"},
 		{"macro space", "", "\x1b[?62n", "\x1b[0*{"},

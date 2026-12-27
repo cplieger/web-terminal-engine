@@ -10,7 +10,7 @@ import (
 )
 
 // The theme is reported by the screen, so this checks NewHandler's plumbing
-// through the OSC 11 reply a color-probing program reads.
+// through the OSC 11 reply, which the test turns on and a session never sends.
 func TestWithThemeReachesTheScreen(t *testing.T) {
 	t.Parallel()
 

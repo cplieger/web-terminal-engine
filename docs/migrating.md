@@ -6,10 +6,11 @@ Each section below names one change a consumer has to act on, newest first, and 
 
 ## Color queries and answers in DCS form need `AllowScreenReport`
 
-A `vt.Screen` now answers color queries (OSC 4, 5 and 10 to 19 with `?`), XTVERSION, XTGETTCAP, DECRQSS, the secondary and tertiary device attributes and the two macro reports only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. Setting a color works as before. Sessions of the `terminal` package get `COLORFGBG` in their environment, `15;0` for a dark theme and `0;15` for a light one, so that programs can still choose a theme.
+A `vt.Screen` now answers color queries (OSC 4, 5 and 10 to 19 with `?`), XTVERSION, XTGETTCAP, DECRQSS, the secondary and tertiary device attributes and the two macro reports only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. Setting a color works as before. Sessions of the `terminal` package get `COLORFGBG` in their environment, `15;0` for a dark theme and `0;15` for a light one, so that programs can still choose a theme. The answer to a bare OSC 7501 query now ends with BEL instead of `ESC \`.
 
-1. Go code that uses `vt` directly and needs these answers sets `screen.AllowScreenReport = true`. The same switch turns on the title reports, the OSC 52 read-back and DECRQCRA, so set it only for trusted output.
-2. A program in a session that asks for exact colors, the terminal's name, a capability or a setting gets no answer any more, whatever `WithTheme` says. If you pass your own `COLORFGBG` with `WithEnv`, your value wins over the engine's.
+1. Go code that uses `vt` directly and needs these answers sets `screen.AllowScreenReport = true`. The same switch turns on the title reports, the OSC 52 read-back and DECRQCRA, so set it only for trusted output. If you have it on already, any text the screen shows can now get these answers too, so check that you still want that.
+2. A program in a session that asks for exact colors, the terminal's name, a capability or a setting gets no answer any more, whatever `WithTheme` says. If a program of yours waits for one, give that wait a time limit. If you pass your own `COLORFGBG` with `WithEnv`, your value wins over the engine's. One in the server's own environment does not.
+3. Code that reads the answer to a bare OSC 7501 query accepts BEL as its end.
 
 ## The title reports need `AllowScreenReport`
 

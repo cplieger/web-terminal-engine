@@ -190,6 +190,7 @@ func TestDECRQSSBufferBoundedAtMax(t *testing.T) {
 // buffers no data and returns to Ground on ST.
 func TestUnknownDCSNotBuffered(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bPz")) // unknown DCS final 'z'
 	s.Write([]byte("this should not be buffered at all"))
 	if len(s.dcsBuf) != 0 {
@@ -249,6 +250,7 @@ func TestMultipleSequentialDECRQSS(t *testing.T) {
 // (no response).
 func TestDCSAbortedByCAN(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$qm")) // DECRQSS for SGR
 	s.Write([]byte{0x18})       // CAN
 	if s.pState != stGround {
@@ -262,6 +264,7 @@ func TestDCSAbortedByCAN(t *testing.T) {
 // TestDCSAbortedBySUB verifies SUB aborts an in-progress DCS without dispatching.
 func TestDCSAbortedBySUB(t *testing.T) {
 	s := New(24, 80)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1bP$qm")) // DECRQSS for SGR
 	s.Write([]byte{0x1A})       // SUB
 	if s.pState != stGround {

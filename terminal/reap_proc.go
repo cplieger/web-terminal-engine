@@ -36,6 +36,10 @@ func reapFindByMarker(marker string) []int {
 		return nil
 	}
 	entries, err := os.ReadDir("/proc")
+	for deadline := time.Now().Add(containGrace); err != nil && time.Now().Before(deadline); {
+		time.Sleep(reapPoll)
+		entries, err = os.ReadDir("/proc")
+	}
 	if err != nil {
 		return nil
 	}
@@ -90,7 +94,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 type reapState int
 
 const (
-	reapOutside reapState = iota // no marker, gone, unreadable, or exiting
+	reapOutside reapState = iota // no marker, gone, another user's, or exiting
 	reapMember
 	reapUnsettled // mid-execve, or the read failed: membership is not known yet
 )

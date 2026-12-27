@@ -295,6 +295,8 @@ func WithOriginPolicy(p *OriginPolicy) Option {
 // holding the terminal keeps it open past a one-second drain bound. It also runs,
 // with the error, when a session that starts at its first client's resize ends
 // before its process starts: the start failed or the queued input passed 64 KiB.
+// It does not run for a session closed before its process started. The teardown
+// waits for fn, so fn may call Close but never Shutdown, which would wait for it.
 func WithOnProcessExit(fn func(error)) Option {
 	return func(c *handlerConfig) { c.onProcessExit = fn }
 }
@@ -561,7 +563,7 @@ type Handler struct {
 	// inputDraining marks the one drainPendingInput call that owns the queue.
 	// Guarded by h.mu.
 	inputDraining bool
-	// endedBeforeStart latches once endBeforeStart has ended the session; every
+	// endedBeforeStart latches once endBeforeStart or Close has ended the session; every
 	// later start and input is refused. Guarded by h.mu.
 	endedBeforeStart bool
 	// headAtClose is what Close's probe found of a started first process
@@ -673,6 +675,11 @@ func (h *Handler) Close() {
 		if h.headAtClose == headGone {
 			h.resume.endUnseen()
 		}
+	}
+	if first && !h.started.Load() && !h.endedBeforeStart {
+		// No process monitor will tell the clients that wait for the start.
+		h.endedBeforeStart = true
+		close(h.procExitCh)
 	}
 	h.resume.freeze(now)
 	if h.startTimer != nil {
@@ -790,7 +797,7 @@ func (h *Handler) Title() string {
 }
 
 // Exited reports whether the child process has exited, or the session ended
-// before its process started (endBeforeStart). Non-blocking and race-free
+// before its process started (endBeforeStart, Close). Non-blocking and race-free
 // (procExitCh is closed exactly once). False for a handler whose process has not
 // started yet.
 func (h *Handler) Exited() bool {
@@ -805,7 +812,7 @@ func (h *Handler) Exited() bool {
 // ExitError returns what cmd.Wait() reported for the child, the error
 // WithOnProcessExit's callback receives: an *exec.ExitError for a non-zero or
 // signalled exit, and nil for a clean exit, a process not yet exited, or one
-// not started and not ended. A session that ended before its process started
+// that never started, closed or not. A session that ended before its process started
 // returns the start error or input overflow that ended it. Pair it with Exited
 // to tell "not dead yet" from "died cleanly"; the value is final once Exited
 // reports true. Safe for concurrent use.

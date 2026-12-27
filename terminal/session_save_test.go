@@ -497,7 +497,8 @@ func TestSessionSetSave_deleteDuringShutdown(t *testing.T) {
 	l.awaitSaved(t, "holding a", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "a") })
 	prev := closeRemovedHook
 	t.Cleanup(func() { closeRemovedHook = prev })
-	closeRemovedHook = func() { shutdownManager(t, m) }
+	var shutdownDone func()
+	closeRemovedHook = func() { shutdownDone = shutdownAcross(t, m) }
 	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+string(id), nil)
 	req.SetPathValue("id", string(id))
 	rec := httptest.NewRecorder()
@@ -505,6 +506,7 @@ func TestSessionSetSave_deleteDuringShutdown(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE = %d %s, want 204 once Shutdown saved the set without the session", rec.Code, rec.Body.String())
 	}
+	shutdownDone()
 	if set, _ := l.last(); slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.Alias == "alias-r" }) {
 		t.Fatalf("the last save still holds the deleted tab: %+v", set.Sessions)
 	}

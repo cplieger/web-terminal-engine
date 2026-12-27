@@ -37,7 +37,7 @@ Each `POST /api/sessions` starts a process, at its first client's size (below). 
 
 The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`.
 
-`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. When the budget runs out, its error wraps `ErrTeardownUnfinished` and reports how many sessions were still unfinished. A manager built with `WithSessionSetSave` makes its last save of the session set first, as [Restoring sessions](session-restore.md#saving-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
+`(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. It also waits for sessions that were closed or reaped shortly before, and for a create that is under way, so a nil return means that every teardown is finished. [Session reaping](#session-reaping) says what a teardown can miss. When the budget runs out, its error wraps `ErrTeardownUnfinished` and reports how many sessions were still unfinished. A manager built with `WithSessionSetSave` makes its last save of the session set first, as [Restoring sessions](session-restore.md#saving-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
 
 ## The REST routes
 

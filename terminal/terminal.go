@@ -353,16 +353,10 @@ type sessionState struct {
 	// clientRegistry.mu.
 	claimSeq    uint64
 	firstAttach uint64
-	// received counts the input queued for the PTY. It is written only under mu, so
-	// the queueing and the count are one step against a resume's ack read; readers
-	// that need no such ordering (the GC) load it without mu.
+	// received counts the input the PTY's writer has taken (inputQueue.next).
 	received atomic.Uint64
-	// written is the part of received the PTY has taken: what every frame after the
-	// resumeAck acknowledges, so a client whose outbox is full sends no more to a
-	// program that reads nothing. It can be below the resumeAck's count.
-	written atomic.Uint64
-	// mu serializes the queueing with the count. Lock order: never take mu while
-	// holding clientRegistry.mu.
+	// mu serializes a transfer of the ledger with its owner's queueing. Lock order:
+	// never take mu while holding clientRegistry.mu.
 	mu sync.Mutex
 }
 
@@ -380,7 +374,7 @@ type clientState struct {
 	ephemeral *ratelimit.Bucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
-	// written count so input into a silent app is still acknowledged. Atomic because
+	// count so input into a silent app is still acknowledged. Atomic because
 	// handleResume and flushLoop both write it.
 	lastAckSent atomic.Uint64
 	// cols/rows/attachSeq are guarded by clientRegistry.mu and feed OwnerSize.
@@ -499,10 +493,7 @@ type Handler struct {
 	replyWake chan struct{}
 	// pendingReplies holds device-query answers for replyLoop. Guarded by h.mu.
 	pendingReplies []byte
-	// input is the clients' input on its way to the PTY, queued from before the
-	// spawn on.
-	input         *inputQueue
-	sizeHoldTimer *time.Timer
+	sizeHoldTimer  *time.Timer
 	// startTimer is the deferred start's fallback (deferStart). Guarded by h.mu.
 	startTimer *time.Timer
 	// The redraw-settle hold's fields are guarded by h.mu; a zero
@@ -628,7 +619,6 @@ func NewHandler(command []string, opts ...Option) *Handler {
 		builder:     &flushFrameBuilder{},
 		scrollback:  newScrollbackRing(cfg.scrollbackCapacity),
 		bootEpoch:   time.Now().UnixNano(),
-		input:       newInputQueue(),
 		procExitCh:  make(chan struct{}),
 		exitLatched: make(chan struct{}),
 		dirty:       make(chan struct{}, 1),
@@ -700,7 +690,7 @@ func (h *Handler) Close() {
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
-	h.input.close()
+	h.registry.input.close()
 	if h.cancel != nil {
 		h.cancel()
 	}
@@ -720,7 +710,7 @@ func (h *Handler) closePTYLocked() {
 	}
 	_ = h.ptmx.Close() // best-effort during teardown
 	h.ptyClosed = true
-	h.input.close()
+	h.registry.input.close()
 }
 
 // Shutdown ends the session and waits for its teardown to finish, bounded by
@@ -1121,7 +1111,7 @@ func (h *Handler) latchEndBeforeStartLocked(cause error, reason string) bool {
 	h.exit.Store(&exitLatch{err: cause, beforeClose: true})
 	close(h.exitLatched)
 	h.resume.headExited(now)
-	h.input.close()
+	h.registry.input.close()
 	if h.startTimer != nil {
 		h.startTimer.Stop()
 	}
@@ -1146,20 +1136,20 @@ func (h *Handler) finishEndBeforeStart(cause error) {
 	}
 }
 
-// writeInput queues msg for the PTY and counts it on state's ledger. applied is false
-// when another socket has taken the ledger over. Past maxQueuedInput it waits for the
-// program to read. Before the spawn, input that takes the queue past maxPendingInput
-// ends the session and returns errHandlerClosed, as does input after the session ended.
+// writeInput queues msg for the PTY, for state's ledger. applied is false when another
+// socket has taken the ledger over. Past maxQueuedInput it waits for the program to
+// read. Before the spawn, input that takes the queue past maxPendingInput ends the
+// session and returns errHandlerClosed, as does input after the session ended.
 func (h *Handler) writeInput(ctx context.Context, state *clientState, msg []byte) (applied bool, err error) {
 	if !h.started.Load() {
 		if started, applied, err := h.queueBeforeStart(state, msg); !started {
 			return applied, err
 		}
 	}
-	if !h.input.awaitRoom(ctx, state.displaced) {
+	if !h.registry.input.awaitRoom(ctx, state.displaced) {
 		return false, nil
 	}
-	return h.registry.ApplyInput(state, h.input, msg)
+	return h.registry.ApplyInput(state, msg)
 }
 
 // queueBeforeStart is writeInput while no process runs. It reports started, with
@@ -1174,10 +1164,10 @@ func (h *Handler) queueBeforeStart(state *clientState, msg []byte) (started, app
 		h.mu.Unlock()
 		return false, false, errHandlerClosed
 	}
-	applied, err = h.registry.ApplyInput(state, h.input, msg)
+	applied, err = h.registry.ApplyInput(state, msg)
 	// Latched before the unlock: a start waiting on h.mu would otherwise spawn
 	// in the gap with the over-cap input queued.
-	if h.input.len() > maxPendingInput &&
+	if h.registry.input.len() > maxPendingInput &&
 		h.latchEndBeforeStartLocked(errInputOverflow, EndReasonInputOverflow) {
 		h.mu.Unlock()
 		inputOverflowHook()

@@ -126,14 +126,14 @@ func ledger(lastSeen time.Time, received uint64) *sessionState {
 }
 
 // applyN sends n bytes of input from state through the production input path, as
-// written to the PTY, and fails the test unless they were applied.
+// taken for the PTY, and fails the test unless they were applied.
 func applyN(t *testing.T, r *clientRegistry, state *clientState, n int) {
 	t.Helper()
-	applied, err := r.ApplyInput(state, newInputQueue(), make([]byte, n))
+	applied, err := r.ApplyInput(state, make([]byte, n))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(%d bytes) = (applied %v, err %v), want (true, nil)", n, applied, err)
 	}
-	state.session.Load().written.Add(uint64(n))
+	drainQueue(r.input)
 }
 
 // TestApplyInput_writesAndCountsForTheOwner verifies the owner's frame is
@@ -147,12 +147,11 @@ func TestApplyInput_writesAndCountsForTheOwner(t *testing.T) {
 	sess.lastSeen = time.Unix(1_000_000, 0)
 	r.mu.Unlock()
 
-	q := newInputQueue()
-	applied, err := r.ApplyInput(st, q, []byte("hello"))
+	applied, err := r.ApplyInput(st, []byte("hello"))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(owner, %q) = (applied %v, err %v), want (true, nil)", "hello", applied, err)
 	}
-	if got := drainQueue(q); got != "hello" {
+	if got := drainQueue(r.input); got != "hello" {
 		t.Errorf("queued %q, want %q", got, "hello")
 	}
 	if got := sess.received.Load(); got != 5 {
@@ -174,9 +173,8 @@ func TestApplyInput_refusedInputIsNotCounted(t *testing.T) {
 	st := newClientState(nil)
 	r.ResolveSession(st, "sid")
 
-	q := newInputQueue()
-	q.close()
-	applied, err := r.ApplyInput(st, q, []byte("hello"))
+	r.input.close()
+	applied, err := r.ApplyInput(st, []byte("hello"))
 	if err == nil || applied {
 		t.Errorf("ApplyInput(closed queue) = (applied %v, err %v), want (false, non-nil)", applied, err)
 	}
@@ -192,12 +190,11 @@ func TestApplyInput_beforeResumeWritesWithoutALedger(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	st := newClientState(nil)
 
-	q := newInputQueue()
-	applied, err := r.ApplyInput(st, q, []byte("ls\n"))
+	applied, err := r.ApplyInput(st, []byte("ls\n"))
 	if err != nil || !applied {
 		t.Fatalf("ApplyInput(no ledger) = (applied %v, err %v), want (true, nil)", applied, err)
 	}
-	if got := drainQueue(q); got != "ls\n" {
+	if got := drainQueue(r.input); got != "ls\n" {
 		t.Errorf("queued %q, want %q", got, "ls\n")
 	}
 	if len(r.sessions) != 0 {
@@ -232,12 +229,11 @@ func TestResolveSession_transfersTheLedgerAndFencesThePriorOwner(t *testing.T) {
 		t.Errorf("B.fenced = true, want false (B is the owner)")
 	}
 
-	q := newInputQueue()
-	applied, err := r.ApplyInput(a, q, []byte("x\n"))
+	applied, err := r.ApplyInput(a, []byte("x\n"))
 	if err != nil || applied {
 		t.Errorf("ApplyInput(fenced A) = (applied %v, err %v), want (false, nil)", applied, err)
 	}
-	if got := drainQueue(q); got != "" {
+	if got := drainQueue(r.input); got != "" {
 		t.Errorf("fenced A's frame was queued: %q", got)
 	}
 	if got := b.session.Load().received.Load(); got != 7 {
@@ -288,7 +284,7 @@ func TestResolveSession_aFencedSocketDoesNotTakeTheLedgerBack(t *testing.T) {
 	if b.fenced.Load() {
 		t.Errorf("fenced A's resume fenced B, the ledger's owner")
 	}
-	if applied, err := r.ApplyInput(a, newInputQueue(), []byte("x")); err != nil || applied {
+	if applied, err := r.ApplyInput(a, []byte("x")); err != nil || applied {
 		t.Errorf("ApplyInput(fenced A) after its resume = (applied %v, err %v), want (false, nil)", applied, err)
 	}
 	applyN(t, r, b, 2)
@@ -320,7 +316,7 @@ func TestResolveSession_aTakeoverDuringAMoveEndsTheMovingSocket(t *testing.T) {
 	if takeoverDisplaced != a {
 		t.Fatalf("B's takeover of k1 mid-move displaced %p, want A (%p)", takeoverDisplaced, a)
 	}
-	if applied, err := r.ApplyInput(a, newInputQueue(), []byte("x")); err != nil || applied {
+	if applied, err := r.ApplyInput(a, []byte("x")); err != nil || applied {
 		t.Errorf("ApplyInput(A) after the takeover = (applied %v, err %v), want (false, nil)", applied, err)
 	}
 	if _, _, displaced := r.ResolveSession(newClientState(nil), "k2"); displaced != nil {
@@ -364,7 +360,7 @@ func TestRegistry_ConcurrentResolveApplySnapshot(t *testing.T) {
 				state := newClientState(nil)
 				sessionID := SessionID("session-" + string(rune('A'+g)) + "-" + string(rune('0'+i%10)))
 				_, _, _ = r.ResolveSession(state, sessionID)
-				_, _ = r.ApplyInput(state, newInputQueue(), payload)
+				_, _ = r.ApplyInput(state, payload)
 				_, _, _ = r.Snapshot()
 			}
 		})
@@ -392,7 +388,7 @@ func TestRegistry_ConcurrentResolveSharedSession(t *testing.T) {
 					sid = "alt-session"
 				}
 				_, _, _ = r.ResolveSession(state, sid)
-				_, _ = r.ApplyInput(state, newInputQueue(), payload)
+				_, _ = r.ApplyInput(state, payload)
 			}
 		})
 	}
@@ -594,38 +590,45 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 	}
 }
 
-// TestAcks_countWhatThePTYTook pins that input still queued is acknowledged by a resume
-// alone: the sweep and the content frames wait until the PTY has taken it, and send
-// nothing below the resume's count.
-func TestAcks_countWhatThePTYTook(t *testing.T) {
+// TestResolveSession_takesWaitingInputBack pins the ledger's count: a frame counts once
+// the PTY's writer has it, and a resume takes the waiting ones out of the queue, so that
+// the client, which sends all beyond the ack again, sends nothing twice. Input of others
+// stays.
+func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
-	state := r.Add(ws)
+	state, other := r.Add(ws), newClientState(nil)
 	r.ResolveSession(state, "sid")
-	if applied, err := r.ApplyInput(state, newInputQueue(), []byte("12345")); !applied || err != nil {
-		t.Fatalf("ApplyInput = (%v, %v), want (true, nil)", applied, err)
+	r.ResolveSession(other, "other")
+	for _, in := range []struct {
+		from *clientState
+		data string
+	}{{state, "one"}, {state, "two"}, {other, "xyz"}, {state, "three"}} {
+		if applied, err := r.ApplyInput(in.from, []byte(in.data)); !applied || err != nil {
+			t.Fatalf("ApplyInput(%q) = (%v, %v), want (true, nil)", in.data, applied, err)
+		}
 	}
-	sess := state.session.Load()
-	sess.written.Add(2)
-	if acks, _, _ := r.Snapshot(); acks[ws] != 2 {
-		t.Errorf("a content frame acknowledges %d bytes, want the 2 written", acks[ws])
+	if acks, _, _ := r.Snapshot(); acks[ws] != 0 {
+		t.Errorf("%d waiting bytes are acknowledged", acks[ws])
 	}
-	if got := r.AckSweepTargets(); got[ws] != 2 {
-		t.Errorf("the sweep acknowledges %v, want the 2 written", got)
+	taken, _ := r.input.next()
+	if got := r.AckSweepTargets(); got[ws] != 3 {
+		t.Errorf("the sweep acknowledges %v, want the 3 bytes taken", got)
 	}
-	ack, _, _ := r.ResolveSession(state, "sid")
-	if ack != 5 {
-		t.Errorf("a resume acknowledges %d bytes, want all 5 received", ack)
+	ack, _, _ := r.ResolveSession(newClientState(nil), "sid")
+	if ack != 3 {
+		t.Errorf("a resume acknowledges %d bytes, want the 3 taken", ack)
 	}
-	state.lastAckSent.Store(ack)
-	sess.written.Add(1)
-	if got := r.AckSweepTargets(); len(got) != 0 {
-		t.Errorf("the sweep went back to %v after a resume told 5", got)
+	if got := r.input.len(); got != 3+len(taken.data) {
+		t.Errorf("%d bytes wait or are written, want the 3 taken and the other's 3", got)
+	}
+	if got := drainQueue(r.input); got != "xyz" {
+		t.Errorf("left in the queue: %q, want the other's input alone", got)
 	}
 }
 
 // TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent pins the ack
-// sweep's bookkeeping: a session whose written count advanced past lastAckSent
+// sweep's bookkeeping: a session whose received count advanced past lastAckSent
 // is a target exactly once (optimistic record), a session already covered by a
 // dispatched content frame (NoteAcksSent) is skipped, and a session-less
 // client is never a target.
@@ -646,7 +649,7 @@ func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T
 	}
 
 	// A content frame carried the next value: NoteAcksSent must suppress the sweep.
-	applyN(t, r, state, 4) // written now 9
+	applyN(t, r, state, 4) // received now 9
 	r.NoteAcksSent(map[*websocket.Conn]uint64{ws: 9})
 	if after := r.AckSweepTargets(); len(after) != 0 {
 		t.Errorf("AckSweepTargets after NoteAcksSent(9) = %v, want empty", after)
@@ -663,7 +666,7 @@ func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T
 		t.Errorf("lastAckSent after NoteAcksSent(4) = %d, want 9 (monotonic: an older delivered ack must not regress it)", got)
 	}
 	if after := r.AckSweepTargets(); len(after) != 0 {
-		t.Errorf("AckSweepTargets after the stale NoteAcksSent(4) = %v, want empty (written is still 9)", after)
+		t.Errorf("AckSweepTargets after the stale NoteAcksSent(4) = %v, want empty (received is still 9)", after)
 	}
 }
 

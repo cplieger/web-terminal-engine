@@ -4,26 +4,27 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 )
 
 // maxQueuedInput is how much input waits for a program that does not read before a
 // sender's read loop waits too, its pings with it. A web client stops far below: it
-// keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and only written input is
-// acknowledged. A reconnect or another client adds 1 MiB at most.
+// keeps 1 MiB unacknowledged (MAX_OUTBOX_BYTES), and queued input is not acknowledged.
 const maxQueuedInput = 4 << 20
 
 var errInputClosed = errors.New("terminal: the session takes no more input")
 
-// queuedInput is one frame, with the ledger that counted it, nil for an uncounted one.
+// queuedInput is one frame, with the ledger that counts it, nil for an uncounted one.
 type queuedInput struct {
 	from *sessionState
 	data []byte
 }
 
-// inputQueue holds accepted input until inputLoop writes it to the PTY, one frame per
-// write and in order. The ledger counts a frame as received once it is queued, so a
-// reconnect, whose ack covers every queued byte, does not wait for the program.
+// inputQueue holds input until inputLoop writes it to the PTY, one frame per write and in
+// order. A ledger counts a frame once the loop takes it. A resume takes the ledger's
+// waiting frames out again (withdraw), and the client sends them anew: so its ack never
+// waits for the program, and no reconnect adds to what waits.
 type inputQueue struct {
 	wake chan struct{} // 1-buffered: a frame to write
 	// room is closed and replaced whenever a write ends or the queue closes.
@@ -54,7 +55,8 @@ func (q *inputQueue) put(data []byte, from *sessionState) error {
 	return nil
 }
 
-// next takes the oldest frame, and reports false when there is none.
+// next takes the oldest frame and counts it on its ledger. It reports false when there
+// is none.
 func (q *inputQueue) next() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -64,7 +66,28 @@ func (q *inputQueue) next() (queuedInput, bool) {
 	frame := q.frames[0]
 	q.frames[0] = queuedInput{}
 	q.frames = q.frames[1:]
+	if frame.from != nil {
+		frame.from.received.Add(uint64(len(frame.data)))
+	}
 	return frame, true
+}
+
+// withdraw takes back every waiting frame of from and returns from's count, which no
+// frame can change in between.
+func (q *inputQueue) withdraw(from *sessionState) (received uint64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.frames = slices.DeleteFunc(q.frames, func(f queuedInput) bool {
+		if f.from != from {
+			return false
+		}
+		q.size -= len(f.data)
+		return true
+	})
+	if !q.closed {
+		q.signalLocked()
+	}
+	return from.received.Load()
 }
 
 // wrote gives back the room of the n bytes of a frame next returned.
@@ -128,23 +151,21 @@ func (q *inputQueue) close() {
 // the program does not read; closing the PTY ends it.
 func (h *Handler) inputLoop(ctx context.Context) {
 	for {
-		frame, ok := h.input.next()
+		frame, ok := h.registry.input.next()
 		if !ok {
 			select {
 			case <-ctx.Done():
 				return
-			case <-h.input.wake:
+			case <-h.registry.input.wake:
 			}
 			continue
 		}
+		// The program may print nothing (read -s): the pass's ack sweep then trims the
+		// client's outbox.
+		h.markDirty()
 		if _, err := h.ptmx.Write(frame.data); err != nil {
 			h.cfg.logger.Debug("terminal: pty write", "error", err)
-		} else if frame.from != nil {
-			frame.from.written.Add(uint64(len(frame.data)))
-			// The program may print nothing (read -s): the pass's ack sweep then trims
-			// the client's outbox.
-			h.markDirty()
 		}
-		h.input.wrote(len(frame.data))
+		h.registry.input.wrote(len(frame.data))
 	}
 }

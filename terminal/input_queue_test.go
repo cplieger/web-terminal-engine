@@ -3,7 +3,6 @@ package terminal
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,8 +107,7 @@ func resumeAs(t *testing.T, ws *websocket.Conn, key SessionID) {
 	sendControl(t, ws, map[string]any{"type": "resume", "sessionId": key, "haveThrough": -1})
 }
 
-// awaitPong reads up to the next pong and returns the highest inputAck on the way.
-func awaitPong(t *testing.T, ws *websocket.Conn) (acked uint64) {
+func awaitPong(t *testing.T, ws *websocket.Conn) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
 	defer cancel()
@@ -119,45 +117,40 @@ func awaitPong(t *testing.T, ws *websocket.Conn) (acked uint64) {
 			t.Fatalf("waiting for a pong: %v", err)
 		}
 		if len(msg) > 0 && msg[0] == wireMsgPong {
-			return acked
-		}
-		if len(msg) >= 9 {
-			acked = max(acked, binary.LittleEndian.Uint64(msg[1:9]))
+			return
 		}
 	}
 }
 
 // TestInput_aReconnectDoesNotWaitForTheProgram pins what a person sees after a large
 // paste into a program that reads nothing, such as one that computes: the page's ping
-// is answered, and a page that reconnects gets its screen at once, with an ack for
-// every byte the old socket delivered, so it sends none of them again. Until then only
-// what the program's terminal took is acknowledged, so the page, which keeps 1 MiB
-// unacknowledged at most, stops there. After the reconnect it can send as much again.
+// is answered, and a page that reconnects gets its screen at once. The page keeps 1 MiB
+// unacknowledged at most and sends that again after each reconnect, so what waits on the
+// server does not grow with them.
 func TestInput_aReconnectDoesNotWaitForTheProgram(t *testing.T) {
-	_, url := fenceHandler(t, []string{"/bin/sh", "-c", "stty raw -echo; printf ready; exec sleep 600"})
-	a := dialWS(t, url)
-	resumeAs(t, a, "paste")
-	awaitResumeAck(t, a)
-	readUntil(t, a, []byte("ready"), waitPatience) // raw mode: the kernel holds unread input back
-	const outbox = 1 << 20
-	paste := func(ws *websocket.Conn) (acked uint64) {
-		t.Helper()
-		for range outbox / (32 << 10) {
-			writeBinary(t, ws, bytes.Repeat([]byte("x"), 32<<10))
+	h, url := fenceHandler(t, []string{"/bin/sh", "-c", "stty raw -echo; printf ready; exec sleep 600"})
+	const outbox, frame = 1 << 20, 32 << 10
+	var acked uint64
+	for i := range 6 {
+		ws := dialWS(t, url)
+		resumeAs(t, ws, "paste")
+		ack := awaitResumeAck(t, ws)
+		if i == 0 {
+			readUntil(t, ws, []byte("ready"), waitPatience) // raw mode: the kernel holds unread input back
+		}
+		if ack < acked || ack > acked+2*frame {
+			t.Fatalf("reconnect %d: ack = %d after %d, want what the PTY took and no more", i, ack, acked)
+		}
+		acked = ack
+		for range outbox / frame {
+			writeBinary(t, ws, bytes.Repeat([]byte("x"), frame))
 		}
 		sendControl(t, ws, map[string]any{"type": "ping"})
-		return awaitPong(t, ws)
+		awaitPong(t, ws)
 	}
-	if got := paste(a); got > outbox/2 {
-		t.Errorf("%d bytes are acknowledged that the program did not read", got)
+	if got := h.registry.input.len(); got > outbox+frame {
+		t.Errorf("%d bytes wait after five reconnects, want one page's %d at most", got, outbox)
 	}
-
-	b := dialWS(t, url)
-	resumeAs(t, b, "paste")
-	if got := awaitResumeAck(t, b); got != outbox {
-		t.Errorf("the reconnect's ack = %d bytes, want all %d", got, outbox)
-	}
-	paste(b)
 }
 
 // TestInput_everythingArrivesOnceAndInOrder pins the queue end to end, past its limit
@@ -230,14 +223,13 @@ func TestApplyUncounted_onlyFromTheOwner(t *testing.T) {
 	a, b := newClientState(nil), newClientState(nil)
 	r.ResolveSession(a, "sid")
 	r.ResolveSession(b, "sid")
-	q := newInputQueue()
-	if applied, err := r.ApplyUncounted(a, q, []byte("old")); applied || err != nil {
+	if applied, err := r.ApplyUncounted(a, []byte("old")); applied || err != nil {
 		t.Errorf("the displaced socket's report = (%v, %v), want (false, nil)", applied, err)
 	}
-	if applied, err := r.ApplyUncounted(b, q, []byte("new")); !applied || err != nil {
+	if applied, err := r.ApplyUncounted(b, []byte("new")); !applied || err != nil {
 		t.Errorf("the owner's report = (%v, %v), want (true, nil)", applied, err)
 	}
-	if got := drainQueue(q); got != "new" {
+	if got := drainQueue(r.input); got != "new" {
 		t.Errorf("queued %q, want %q", got, "new")
 	}
 	if got := b.session.Load().received.Load(); got != 0 {

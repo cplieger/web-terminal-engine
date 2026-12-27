@@ -28,7 +28,7 @@ func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func(
 	h.started.Store(true)
 	state = newClientState(nil)
 	h.registry.ResolveSession(state, "ephemeral-session")
-	return h, state, func() string { return drainQueue(h.input) }
+	return h, state, func() string { return drainQueue(h.registry.input) }
 }
 
 // received is the session ledger the client's outbox reconciles against.
@@ -54,16 +54,16 @@ func TestEphemeralInput_writesWithoutCounting(t *testing.T) {
 	if got := received(t, state); got != 0 {
 		t.Errorf("received after an ephemeral write = %d, want 0 (the payload must not enter the resume ledger)", got)
 	}
-	// The counter is genuinely observable through this fixture, so the zero above
-	// is a fact about the write path and not about the assertion.
-	if _, err := h.registry.ApplyInput(state, newInputQueue(), []byte("abc")); err != nil {
+	if _, err := h.registry.ApplyInput(state, []byte("abc")); err != nil {
 		t.Fatalf("ApplyInput: %v", err)
 	}
-	if got := received(t, state); got != 3 {
-		t.Errorf("received after a 3-byte ApplyInput = %d, want 3", got)
+	if got := drain(); got != sgrPressReport+"abc" {
+		t.Errorf("queued for the PTY = %q, want %q", got, sgrPressReport+"abc")
 	}
-	if got := drain(); got != sgrPressReport {
-		t.Errorf("bytes written to the PTY = %q, want %q", got, sgrPressReport)
+	// The counter is genuinely observable through this fixture, so what it lacks is a
+	// fact about the write path and not about the assertion.
+	if got := received(t, state); got != 3 {
+		t.Errorf("received = %d, want the 3 bytes of ApplyInput and none of the payload, which must not enter the resume ledger", got)
 	}
 }
 
@@ -133,7 +133,7 @@ func TestEphemeralInput_refusals(t *testing.T) {
 
 	t.Run("a payload beside a full queue writes nothing", func(t *testing.T) {
 		h, state, drain := ephemeralFixture(t)
-		_ = h.input.put(make([]byte, maxQueuedInput), nil)
+		_ = h.registry.input.put(make([]byte, maxQueuedInput), nil)
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); len(got) != maxQueuedInput {
 			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedInput)

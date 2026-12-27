@@ -709,7 +709,7 @@ func TestHandler_aFailedStartEndsTheHandler(t *testing.T) {
 	again := dialWS(t, wsURL)
 	writeBinary(t, again, bytes.Repeat([]byte("a"), 60*1024))
 	assertEndedWith(t, again, EndReasonStartFailed)
-	queued := h.input.len()
+	queued := h.registry.input.len()
 	if queued != 0 {
 		t.Errorf("%d bytes queued after the session ended, want 0", queued)
 	}

@@ -24,6 +24,8 @@ type clientRegistry struct {
 	clients  map[*websocket.Conn]*clientState
 	sessions map[SessionID]*sessionState
 	logger   *slog.Logger
+	// input is the clients' input on its way to the PTY, from before the spawn on.
+	input *inputQueue
 	// held is the size owner's sender after its last socket left, kept a
 	// candidate for sizeHoldGrace so a reconnect does not move the size.
 	held *heldSender
@@ -48,6 +50,7 @@ func newClientRegistry(logger *slog.Logger) *clientRegistry {
 		clients:  make(map[*websocket.Conn]*clientState),
 		sessions: make(map[SessionID]*sessionState),
 		logger:   logger,
+		input:    newInputQueue(),
 	}
 }
 
@@ -260,7 +263,7 @@ func (r *clientRegistry) Snapshot() (
 	for ws, state := range r.clients {
 		var ack uint64
 		if sess := state.session.Load(); sess != nil {
-			ack = sess.written.Load()
+			ack = sess.received.Load()
 		}
 		acks[ws] = ack
 		writers[ws] = state
@@ -279,8 +282,9 @@ var testLedgerMoveHold atomic.Pointer[func()]
 // which the caller pairs with the client's sentBytes to signal ledger loss). A
 // key hit refreshes lastSeen, so a viewer that never types stays retained.
 // state becomes the owner; displaced is the previous owner, already fenced, for
-// the caller to close. The ack is read in the same critical section as the
-// transfer, so it counts every byte the previous owner applied and none after.
+// the caller to close. Input of the ledger that still waits in the queue is taken back
+// in the same critical section as the transfer, so the ack counts every byte that goes
+// to the PTY and none that the client has to send again.
 // A fenced state takes nothing: it was superseded and the caller ends it.
 func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID) (ack uint64, created bool, displaced *clientState) {
 	r.mu.Lock()
@@ -319,19 +323,19 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 		close(displaced.displaced)
 	}
 	sess.owner = state
-	ack = sess.received.Load()
+	ack = r.input.withdraw(sess)
 	sess.mu.Unlock()
 	return ack, created, displaced
 }
 
-// ApplyInput queues one input frame and counts it on state's ledger as one step, so a
-// resume's ack can never fall between the two. applied is false, with nothing queued,
-// when another socket has taken the ledger over; the caller then ends this socket. A
-// socket that has not resumed yet has no ledger: its input is queued but counted nowhere.
-func (r *clientRegistry) ApplyInput(state *clientState, q *inputQueue, msg []byte) (applied bool, err error) {
+// ApplyInput queues one input frame for state's ledger. applied is false, with nothing
+// queued, when another socket has taken the ledger over; the caller then ends this
+// socket. A socket that has not resumed yet has no ledger: its input is queued but
+// counted nowhere.
+func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
 	if sess == nil {
-		err = q.put(msg, nil)
+		err = r.input.put(msg, nil)
 		return err == nil, err
 	}
 	sess.mu.Lock()
@@ -339,10 +343,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, q *inputQueue, msg []byt
 		sess.mu.Unlock()
 		return false, nil
 	}
-	err = q.put(msg, sess)
-	if err == nil {
-		sess.received.Add(uint64(len(msg)))
-	}
+	err = r.input.put(msg, sess)
 	sess.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -355,7 +356,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, q *inputQueue, msg []byt
 
 // ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
 // owner, and no count.
-func (r *clientRegistry) ApplyUncounted(state *clientState, q *inputQueue, msg []byte) (applied bool, err error) {
+func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied bool, err error) {
 	if sess := state.session.Load(); sess != nil {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
@@ -363,7 +364,7 @@ func (r *clientRegistry) ApplyUncounted(state *clientState, q *inputQueue, msg [
 			return false, nil
 		}
 	}
-	err = q.put(msg, nil)
+	err = r.input.put(msg, nil)
 	return err == nil, err
 }
 
@@ -438,8 +439,8 @@ func (r *clientRegistry) evictOldestSession() {
 	}
 }
 
-// AckSweepTargets returns the clients whose session's written count has
-// advanced past the last ack actually sent to them, and optimistically
+// AckSweepTargets returns the clients whose session's received count has
+// advanced past the last ack actually written to them, and optimistically
 // records the new value as sent. flushLoop calls it on ticks that produced
 // no content frame, then writes a bare ackOnly frame to each target — so
 // input into a silent app (no echo, no output) still acks within one tick.
@@ -455,7 +456,7 @@ func (r *clientRegistry) AckSweepTargets() map[*websocket.Conn]uint64 {
 		if sess == nil {
 			continue
 		}
-		if ack := sess.written.Load(); ack > state.lastAckSent.Load() {
+		if ack := sess.received.Load(); ack != state.lastAckSent.Load() {
 			if m == nil {
 				m = make(map[*websocket.Conn]uint64)
 			}

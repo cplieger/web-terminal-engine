@@ -395,6 +395,10 @@ type clientState struct {
 	typed      atomic.Bool
 	visible    atomic.Bool
 	wasVisible atomic.Bool
+	used       chan struct{} // 1-buffered
+	// access closes when the context of the request that opened the socket ends; nil
+	// never does.
+	access <-chan struct{}
 	// readOnly is WithReadOnly's mark, set before the read loop starts.
 	readOnly bool
 	// claimed is the sentBytes of the last resume, the read loop's alone.
@@ -437,6 +441,7 @@ func newClientState(ws *websocket.Conn) *clientState {
 		history:   ratelimit.NewBucket(historyRefill, historyBurst),
 		ephemeral: ratelimit.NewBucket(ephemeralRefill, ephemeralBurst),
 		displaced: make(chan struct{}),
+		used:      make(chan struct{}, 1),
 	}
 }
 
@@ -2248,8 +2253,10 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.deferStart()
 
 	// Register this client.
-	state := h.registry.Add(ws)
+	state := newClientState(ws)
 	state.readOnly = isReadOnly(r.Context())
+	state.access = r.Context().Done()
+	h.registry.Add(state)
 	// The next flush sends this client the whole window, even if it never
 	// resumes; its modes and title follow from its own record (announceTo).
 	h.mu.Lock()
@@ -2264,13 +2271,16 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		hold := h.registry.Remove(ws)
+		if state.fenced.Load() {
+			h.resizeToOwner("size owner cut off")
+		}
 		// A departing client can drop the session's focus to nobody, and it
 		// emits no focus-out of its own on the way out.
 		h.reportFocus()
 		if hold != 0 {
 			h.armSizeHold(hold)
 		}
-		code, reason := h.exitAwareClose()
+		code, reason := h.closeFor(r.Context())
 		ws.Close(code, reason) // #nosec G104 -- best-effort
 	}()
 
@@ -2281,7 +2291,7 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
 	defer context.AfterFunc(r.Context(), func() {
-		h.endAccess(ws, state, context.Cause(r.Context()))
+		h.endAccess(r.Context(), ws, state)
 		cancel()
 	})()
 	go pingLoop(ctx, cancel, ws, h.cfg.logger)
@@ -2315,7 +2325,7 @@ func (h *Handler) clientReadLoop(ctx context.Context, ws *websocket.Conn, state 
 	var armed, latched bool
 	for {
 		typ, msg, err := ws.Read(ctx)
-		if err != nil || state.fenced.Load() {
+		if err != nil || state.over() {
 			return
 		}
 		if typ == websocket.MessageText {
@@ -2367,6 +2377,7 @@ func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, sta
 		return armed, false
 	}
 	state.typed.Store(true)
+	state.noteUse()
 	if h.registry.Claim(state) {
 		h.resizeToOwner("size owner typed")
 	}
@@ -2729,7 +2740,12 @@ func replayStart(committed, oldest uint64, haveThrough int64, replayMax *int64) 
 // superseded, sending nothing, when another socket already took the ledger.
 func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID SessionID, haveThrough int64, sentBytes uint64, replayMax *int64) (superseded bool) {
 	state.claimed = sentBytes
-	ack, created, displaced := h.registry.ResolveSession(state, sessionID)
+	var ack uint64
+	var created bool
+	var displaced *clientState
+	if !state.readOnly { // a reader sends nothing to count, and takes nobody's place
+		ack, created, displaced = h.registry.ResolveSession(state, sessionID)
+	}
 	if displaced != nil {
 		h.cfg.logger.Info("terminal: resume superseded the ledger's previous socket",
 			"session_id", LogID(sessionID))

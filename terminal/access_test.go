@@ -67,11 +67,10 @@ func TestAccessEnded_cutsTheClientOff(t *testing.T) {
 		"no cause":                             {[]Option{named}, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h, url, end := accessHandler(t, []string{"/bin/sh", "-c", "stty -echo; printf ready; while read -r line; do printf '<%s>' \"$line\"; done"}, nil, tc.opts...)
+			_, url, end := accessHandler(t, []string{"/bin/sh", "-c", "stty -echo; printf ready; while read -r line; do printf '<%s>' \"$line\"; done"}, nil, tc.opts...)
 			a := dialWS(t, url)
 			resumeAs(t, a, "a", 0)
 			readUntil(t, a, []byte("ready"), waitPatience)
-			_, writers, _ := h.registry.Snapshot()
 			b := dialWS(t, url)
 			resumeAs(t, b, "b", 0)
 			awaitResumeAck(t, b)
@@ -79,13 +78,6 @@ func TestAccessEnded_cutsTheClientOff(t *testing.T) {
 			readUntil(t, a, []byte("<before>"), waitPatience)
 
 			end(tc.cause)
-			for _, state := range writers { // a's alone
-				select {
-				case <-state.displaced:
-				case <-time.After(waitPatience):
-					t.Fatal("the client is not cut off")
-				}
-			}
 			_ = a.Write(t.Context(), websocket.MessageBinary, []byte("secret\n")) // fails once the socket is gone
 			writeBinary(t, b, []byte("later\n"))
 			if got := readUntil(t, b, []byte("<later>"), waitPatience); bytes.Contains(got, []byte("secret")) {
@@ -139,7 +131,7 @@ func TestSend_nothingToAFencedClient(t *testing.T) {
 	sws, cws, cleanup := wsPair(t)
 	defer cleanup()
 	r := newClientRegistry(nil)
-	state := r.Add(sws)
+	state := r.Add(newClientState(sws))
 	r.ResolveSession(state, "a")
 	frames := framePump(t, cws)
 	send(t.Context(), sws, state, encodePongMsg())
@@ -173,7 +165,8 @@ func TestReadOnly_changesNothing(t *testing.T) {
 	reader := dialWS(t, url)
 	frames := framePump(t, reader)
 	sendControl(t, reader, map[string]any{"type": "resize", "cols": 33, "rows": 11})
-	sendControl(t, reader, map[string]any{"type": "resume", "sessionId": "reader", "haveThrough": -1, "protocolVersion": WireProtocolVersion})
+	// Under the typist's own key: a reader takes nobody's place.
+	sendControl(t, reader, map[string]any{"type": "resume", "sessionId": "typist", "haveThrough": -1, "protocolVersion": WireProtocolVersion})
 	ack := awaitFrame(frames, typeIs(wireMsgResumeAck), waitPatience)
 	if len(ack) < 35 || ack[34]&resumeAckFlagReadOnly == 0 {
 		t.Fatalf("resumeAck %v does not say read only", ack)
@@ -197,13 +190,13 @@ func TestReadOnly_changesNothing(t *testing.T) {
 	}
 
 	writeBinary(t, typist, []byte("typed\n"))
-	seen := awaitFrame(frames, containsBytes([]byte("<typed>")), waitPatience)
-	if seen == nil {
+	if awaitFrame(frames, containsBytes([]byte("<typed>")), waitPatience) == nil {
 		t.Fatal("the reader does not see what others type")
 	}
+	output := readUntil(t, typist, []byte("<typed>"), waitPatience)
 	for _, s := range []string{"one", "two", "three"} {
-		if bytes.Contains(seen, []byte(s)) {
-			t.Errorf("the reader's %q reached the program: %q", s, seen)
+		if bytes.Contains(output, []byte(s)) {
+			t.Errorf("the reader's %q reached the program: %q", s, output)
 		}
 	}
 	if cols, rows, _ := h.registry.OwnerSize(); cols != 80 || rows != 24 {
@@ -264,4 +257,132 @@ func TestWithUse_saysWhatHappened(t *testing.T) {
 	await(Use{Working: true})
 	writeBinary(t, ws, []byte(`\033]9;4;0\007`+"\n"))
 	await(Use{})
+}
+
+// TestWithUse_tellsFirstUseAtOnce pins that use after a minute without any does not wait
+// for the next minute: the sign-in may end before it.
+func TestWithUse_tellsFirstUseAtOnce(t *testing.T) {
+	prev := useInterval
+	useInterval = time.Hour
+	t.Cleanup(func() { useInterval = prev })
+	reports := make(chan Use, 16)
+	_, url, _ := accessHandler(t, []string{"/bin/cat"}, nil, WithUse(func(_ *http.Request, use Use) {
+		reports <- use
+		panic("an app's fault") // must not end the server, nor the reports
+	}))
+	ws := dialWS(t, url)
+	resumeAs(t, ws, "a", 0)
+	sendControl(t, ws, map[string]any{"type": "visible", "visible": true})
+	select {
+	case use := <-reports:
+		if use != (Use{Visible: true}) {
+			t.Fatalf("report = %+v, want the page in front", use)
+		}
+	case <-time.After(waitPatience):
+		t.Fatal("the first use waits for the interval")
+	}
+	writeBinary(t, ws, []byte("x"))
+	select {
+	case use := <-reports:
+		t.Errorf("a second report within the interval: %+v", use)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestAccessEnded_handsOn pins that what a cut-off client held is another's at once: its
+// size, though the session waits a moment for a sender that only lost its connection, and
+// its ledger, for the same page signed in again.
+func TestAccessEnded_handsOn(t *testing.T) {
+	h, url, end := accessHandler(t, []string{"/bin/cat"}, nil)
+	a := attachSized(t, h, url, "a", 100, 40)
+	typeInto(t, h, a)
+	attachSized(t, h, url, "b", 70, 20)
+	wantScreen(t, h, 100, 40)
+	end(errSignedOut)
+	for deadline := time.Now().Add(waitPatience); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if cols, rows := screenSize(h); cols == 70 && rows == 20 {
+			break
+		}
+	}
+	wantScreen(t, h, 70, 20)
+
+	again := dialWS(t, url)
+	sendControl(t, again, map[string]any{"type": "resume", "sessionId": "a", "haveThrough": -1, "sentBytes": 0})
+	awaitResumeAck(t, again)
+	writeBinary(t, again, []byte("back"))
+	readUntil(t, again, []byte("back"), waitPatience)
+}
+
+// TestAccessEnded_statusStream pins that the list of sessions, its first full sync
+// included, goes to nobody whose sign-in is over.
+func TestAccessEnded_statusStream(t *testing.T) {
+	m := NewSessionManager(catFactory, WithManagerLogger(nil))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.Create(); err != nil {
+		t.Fatal(err)
+	}
+	over, cancel := context.WithCancelCause(t.Context())
+	cancel(errSignedOut)
+	rec := httptest.NewRecorder()
+	m.EventsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, SessionEventsPath, nil).WithContext(over))
+	if got := rec.Body.String(); strings.Contains(got, "data:") {
+		t.Errorf("the stream says %q after the end", got)
+	}
+}
+
+// TestAccessEnded_beforeAnything pins a sign-in that is over before the connection has
+// said its first word: its input goes nowhere and it gets no frame.
+func TestAccessEnded_beforeAnything(t *testing.T) {
+	h, url, _ := accessHandler(t, []string{"/bin/cat"}, func(ctx context.Context) context.Context {
+		over, cancel := context.WithCancelCause(ctx)
+		cancel(errSignedOut)
+		return over
+	}, WithAccessEnded(func(cause error) bool { return errors.Is(cause, errSignedOut) }))
+	ws := dialWS(t, url)
+	_ = ws.Write(t.Context(), websocket.MessageBinary, []byte("secret\n"))
+	ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
+	defer cancel()
+	_, msg, err := ws.Read(ctx)
+	if got := websocket.CloseStatus(err); got != statusAccessEnded {
+		t.Errorf("first word of the server = %q, %v (code %d), want the close 4401", msg, err, got)
+	}
+	if got := h.registry.input.len(); got != 0 {
+		t.Errorf("%d bytes wait for the program", got)
+	}
+}
+
+// TestFence_dropsWhatCameOverTheSocket pins that input is dropped by the socket it came
+// over, before a resume too, and that a ledger counts it, so that a page which signs in
+// again under the same key does not send it once more.
+func TestFence_dropsWhatCameOverTheSocket(t *testing.T) {
+	r := newClientRegistry(nil)
+	early, a, other := newClientState(nil), newClientState(nil), newClientState(nil)
+	r.ResolveSession(a, "a")
+	r.ResolveSession(other, "b")
+	for _, in := range []struct {
+		from *clientState
+		data string
+	}{{early, "early"}, {a, "typed"}, {other, "kept"}} {
+		if applied, err := r.ApplyInput(in.from, []byte(in.data)); !applied || err != nil {
+			t.Fatalf("ApplyInput(%q) = (%v, %v)", in.data, applied, err)
+		}
+	}
+	r.Fence(early)
+	r.Fence(a)
+	for _, state := range []*clientState{early, a} {
+		if applied, _ := r.ApplyInput(state, []byte("late")); applied {
+			t.Error("input after the end was taken")
+		}
+		if applied, _ := r.ApplyUncounted(state, []byte("late")); applied {
+			t.Error("a mouse report after the end was taken")
+		}
+	}
+	again := newClientState(nil)
+	again.claimed = uint64(len("typed"))
+	if ack, _, _ := r.ResolveSession(again, "a"); ack != uint64(len("typed")) {
+		t.Errorf("a resume acknowledges %d bytes, want all, so that none comes again", ack)
+	}
+	if got := drainQueue(r.input); got != "kept" {
+		t.Errorf("the program gets %q, want the other client's input alone", got)
+	}
 }

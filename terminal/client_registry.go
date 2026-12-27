@@ -54,13 +54,12 @@ func newClientRegistry(logger *slog.Logger) *clientRegistry {
 	}
 }
 
-// Add registers a new WebSocket connection and returns its state.
-func (r *clientRegistry) Add(ws *websocket.Conn) *clientState {
-	state := newClientState(ws)
+// Add registers a new connection. Set what the frame fan-out reads of state first.
+func (r *clientRegistry) Add(state *clientState) *clientState {
 	r.mu.Lock()
 	r.seq++
 	state.attachSeq = r.seq
-	r.clients[ws] = state
+	r.clients[state.ws] = state
 	r.refreshAnyFocusedLocked()
 	r.mu.Unlock()
 	return state
@@ -98,22 +97,17 @@ func (r *clientRegistry) Remove(ws *websocket.Conn) (hold uint64) {
 // Fence ends state's part in the session while its socket is still open: its input is
 // refused from here on, what waits of it is dropped, and nothing more is sent to it.
 func (r *clientRegistry) Fence(state *clientState) {
-	sess := state.session.Load()
-	if sess == nil {
-		if !state.fenced.Swap(true) {
-			close(state.displaced)
+	if sess := state.session.Load(); sess != nil {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if sess.owner == state {
+			sess.owner = nil
 		}
-		return
 	}
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	if !state.fenced.Swap(true) {
 		close(state.displaced)
 	}
-	if sess.owner == state {
-		sess.owner = nil
-		r.input.drop(sess)
-	}
+	r.input.drop(state)
 }
 
 // State returns the state of a connected client, or nil.
@@ -363,11 +357,11 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 // counted nowhere.
 func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
-	if state.fenced.Load() {
+	if state.over() {
 		return false, nil
 	}
 	if sess == nil {
-		err = r.input.put(msg, nil, false)
+		err = r.input.put(msg, state, nil, false)
 		return err == nil, err
 	}
 	sess.mu.Lock()
@@ -375,7 +369,7 @@ func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied boo
 		sess.mu.Unlock()
 		return false, nil
 	}
-	err = r.input.put(msg, sess, true)
+	err = r.input.put(msg, state, sess, true)
 	sess.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -389,6 +383,9 @@ func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied boo
 // ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
 // owner, and no count.
 func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied bool, err error) {
+	if state.over() {
+		return false, nil
+	}
 	sess := state.session.Load()
 	if sess != nil {
 		sess.mu.Lock()
@@ -397,7 +394,7 @@ func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied
 			return false, nil
 		}
 	}
-	err = r.input.put(msg, sess, false)
+	err = r.input.put(msg, state, sess, false)
 	return err == nil, err
 }
 

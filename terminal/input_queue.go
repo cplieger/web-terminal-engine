@@ -20,8 +20,10 @@ const maxQueuedBeforeReport = 64 << 10
 
 var errInputClosed = errors.New("terminal: the session takes no more input")
 
-// queuedInput is one frame and its sender's ledger, nil before the first resume.
+// queuedInput is one frame, the socket it came over and its sender's ledger, nil before
+// the first resume.
 type queuedInput struct {
+	by      *clientState
 	from    *sessionState
 	data    []byte
 	counted bool // from counts it
@@ -47,13 +49,13 @@ func newInputQueue() *inputQueue {
 }
 
 // put queues a copy of data. It never waits.
-func (q *inputQueue) put(data []byte, from *sessionState, counted bool) error {
+func (q *inputQueue) put(data []byte, by *clientState, from *sessionState, counted bool) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return errInputClosed
 	}
-	q.frames = append(q.frames, queuedInput{from: from, data: bytes.Clone(data), counted: counted && from != nil})
+	q.frames = append(q.frames, queuedInput{by: by, from: from, data: bytes.Clone(data), counted: counted && from != nil})
 	q.size += len(data)
 	if from == nil {
 		q.unowned += len(data)
@@ -78,12 +80,7 @@ func (q *inputQueue) next() (queuedInput, bool) {
 	frame := q.frames[0]
 	q.frames[0] = queuedInput{}
 	q.frames = q.frames[1:]
-	if frame.from == nil {
-		q.unowned -= len(frame.data)
-	} else if frame.counted {
-		frame.from.received.Add(uint64(len(frame.data)))
-		frame.from.waiting -= len(frame.data)
-	}
+	q.takenLocked(&frame)
 	q.signalLocked()
 	return frame, true
 }
@@ -98,18 +95,6 @@ func (q *inputQueue) withdraw(from *sessionState, sent uint64) (ack uint64) {
 	if held := from.received.Load() + uint64(from.waiting); sent < held { // #nosec G115 -- never negative
 		return held
 	}
-	q.dropLocked(from)
-	return from.received.Load()
-}
-
-// drop discards every waiting frame of from.
-func (q *inputQueue) drop(from *sessionState) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.dropLocked(from)
-}
-
-func (q *inputQueue) dropLocked(from *sessionState) {
 	q.frames = slices.DeleteFunc(q.frames, func(f queuedInput) bool {
 		if f.from != from {
 			return false
@@ -118,6 +103,32 @@ func (q *inputQueue) dropLocked(from *sessionState) {
 		return true
 	})
 	from.waiting = 0
+	return from.received.Load()
+}
+
+// drop discards every waiting frame that came over by's socket. A ledger counts its own
+// as taken, so that no client sends them again.
+func (q *inputQueue) drop(by *clientState) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.frames = slices.DeleteFunc(q.frames, func(f queuedInput) bool {
+		if f.by != by {
+			return false
+		}
+		q.size -= len(f.data)
+		q.takenLocked(&f)
+		return true
+	})
+}
+
+// takenLocked moves a frame that leaves the queue from what waits to what is counted.
+func (q *inputQueue) takenLocked(f *queuedInput) {
+	if f.from == nil {
+		q.unowned -= len(f.data)
+	} else if f.counted {
+		f.from.received.Add(uint64(len(f.data)))
+		f.from.waiting -= len(f.data)
+	}
 }
 
 // wrote ends the write of the n bytes of a frame next returned.

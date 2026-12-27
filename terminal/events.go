@@ -851,7 +851,7 @@ func (m *SessionManager) EventsHandler() http.Handler {
 		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) // bound the snapshot burst too
 		snap := m.snapshot()
 		for i := range snap {
-			if !writeSSE(w, &snap[i]) {
+			if r.Context().Err() != nil || !writeSSE(w, &snap[i]) {
 				return
 			}
 		}

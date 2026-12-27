@@ -399,17 +399,19 @@ export interface ConnectionCallbacks {
   onProcessExit?(close: { readonly code: number; readonly reason: string }): void;
   /**
    * Fired instead of onClose when the sign-in behind the connection is over
-   * (ACCESS_ENDED_CLOSE_CODE). What was typed and not yet acknowledged is gone, so
-   * nothing of one person runs in the shell of the next one at this device. The session
-   * goes on; no reconnect follows until connect(), which the page calls after a sign-in.
-   * Unwired, the close is a lost connection.
+   * (ACCESS_ENDED_CLOSE_CODE). What was typed in any session and not yet acknowledged
+   * is gone, so nothing of one person runs in the shell of the next one at this device.
+   * The sessions go on; nothing connects until connect(), which the page calls after a
+   * sign-in, and setSession() until then only selects. Unwired, the typed input goes
+   * too and the rest is a lost connection.
    */
   onAccessEnded?(): void;
   /**
    * Asked before a reconnect whenever the last try did not open: a browser does not say
    * why a server refused a WebSocket, and a sign-in that has run out is one reason.
-   * `true` tries again. `false` stops, as after onAccessEnded and without calling it,
-   * until connect(). A rejection counts as `true`.
+   * `true` tries again, so sign the person in before that answer if they have to.
+   * `false` stops, as after onAccessEnded and without calling it, until connect(). A
+   * rejection counts as `true`.
    */
   beforeReconnect?(): Promise<boolean>;
   /** Fired with each resumeAck: whether this connection may read and not type. Input is
@@ -700,7 +702,7 @@ export function createConnection(
 
   let caps: ServerCaps = { ephemeralInput: false, serverFocus: false };
   let readOnly = false;
-  // The sign-in is over: input is dropped until the page connects again.
+  // The sign-in is over: input is dropped, and nothing but connect() connects.
   let accessOver = false;
   // Whether the last connect() reached an open socket (beforeReconnect).
   let opened = true;
@@ -1198,7 +1200,14 @@ export function createConnection(
   function endAccess(): void {
     connState = { status: "ended" };
     accessOver = true;
-    dropTyped(activeState());
+    dropAllTyped();
+  }
+
+  // A tab in the background keeps its own.
+  function dropAllTyped(): void {
+    for (const st of sessions.values()) {
+      dropTyped(st);
+    }
   }
 
   // The counts start over, so the next resume is a new sender's.
@@ -1282,7 +1291,12 @@ export function createConnection(
 
   // iOS can leave a suspended socket reporting OPEN after wake, so replace it.
   function reconnectNow(): void {
-    if (isDisposed() || connState.status === "incompatible" || connState.status === "ended") {
+    if (
+      isDisposed() ||
+      accessOver ||
+      connState.status === "incompatible" ||
+      connState.status === "ended"
+    ) {
       return;
     }
     teardown();
@@ -1312,7 +1326,7 @@ export function createConnection(
     modes.setKnown(false);
     modes.applySnapshot(POWER_ON_MODES);
     reportPending();
-    if (isDisposed() || connState.status === "incompatible") {
+    if (isDisposed() || accessOver || connState.status === "incompatible") {
       return;
     }
     // A deliberate attach, so an ended session is shown again.
@@ -1963,10 +1977,13 @@ export function createConnection(
           });
           return;
         }
-        if (ev.code === ACCESS_ENDED_CLOSE_CODE && cb.onAccessEnded) {
-          endAccess();
-          cb.onAccessEnded();
-          return;
+        if (ev.code === ACCESS_ENDED_CLOSE_CODE) {
+          if (cb.onAccessEnded) {
+            endAccess();
+            cb.onAccessEnded();
+            return;
+          }
+          dropAllTyped();
         }
         connState = { status: "disconnected" };
         cb.onClose();

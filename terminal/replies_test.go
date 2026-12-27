@@ -47,7 +47,7 @@ func TestReplies_fullInputQueueNeverStallsTheReadLoop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, pr := focusPipeHandler(t)
 			h.screen.FocusReporting = true
-			a := h.registry.Add(&websocket.Conn{})
+			a := h.registry.Add(newClientState(&websocket.Conn{}))
 			fillPipe(t, h.ptmx)
 
 			owed := make(chan struct{})

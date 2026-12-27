@@ -1530,10 +1530,40 @@ describe("connection: a sign-in that ends", () => {
   it("treats 4401 as a lost connection for a page that knows no sign-in", async () => {
     conn.dispose();
     installConsumer();
-    openSession("unwired").sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
+    const { sock } = openSession("unwired");
+    conn.sendBinary(new Uint8Array([0x72, 0x6d]));
+    sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
     expect(onClose).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(sockets.length).toBeGreaterThan(1);
+    expect(sockets).toHaveLength(2);
+    latest().fireOpen();
+    latest().fireMessage(resumeAckFrame({ received: 0 }));
+    expect(inputSent(latest())).toEqual([]); // the next person may be another one
+  });
+
+  it("forgets what was typed into a tab in the background, and switches without connecting", async () => {
+    const { id: behind, sock: first } = openSession("behind");
+    conn.sendBinary(new Uint8Array([0x72, 0x6d])); // never acknowledged
+    const key = controlsOfType(first, "resume")[0]!["sessionId"];
+    const { sock } = openSession("front");
+    sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
+
+    const before = sockets.length;
+    conn.setSession(behind);
+    conn.disconnect();
+    conn.reconnectNow();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sockets).toHaveLength(before);
+
+    conn.connect();
+    const back = latest();
+    back.fireOpen();
+    back.fireMessage(resumeAckFrame({ received: 0 }));
+    const resume = controlsOfType(back, "resume")[0]!;
+    expect(String(resume["sessionId"]).startsWith(`${behind}#`)).toBe(true);
+    expect(resume["sessionId"]).not.toBe(key);
+    expect(resume["sentBytes"]).toBe(0);
+    expect(inputSent(back)).toEqual([]);
   });
 
   // The next try, whenever the backoff lets it come.

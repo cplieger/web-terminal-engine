@@ -52,7 +52,7 @@ func TestED3_nextFrameSignalsClientToDropHistory(t *testing.T) {
 	// Latch flushing on without spawning a PTY (buildFrame returns nil until a
 	// resize sets resized; we set it directly to keep the test process-free).
 	h.sizeEstablished = true
-	h.registry.Add(&websocket.Conn{}) // attached client: the render path, not zero-client suspension
+	h.registry.Add(newClientState(&websocket.Conn{})) // attached client: the render path, not zero-client suspension
 
 	// Visible content so the repaint frame is non-empty, then ED3 to erase
 	// scrollback. Neither sequence produces a PTY reply, so the nil ptmx is

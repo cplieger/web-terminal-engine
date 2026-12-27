@@ -51,7 +51,7 @@ func isReadOnly(ctx context.Context) bool {
 type Use struct {
 	Typed   bool // the server took input from it
 	Visible bool // its page was in front, by the page's own word
-	Working bool // the program reports that it works
+	Working bool // the program reports, at this moment, that it works
 }
 
 // useInterval is a variable so that a test can shorten it.
@@ -59,6 +59,7 @@ var useInterval = time.Minute
 
 // WithUse calls report once a minute for each open connection, with the request that
 // opened it, so that an app can count what it calls use against the person's sign-in.
+// Typing or a page that comes to the front after a minute without either is told at once.
 // Calls for one connection never overlap; keep report short.
 func WithUse(report func(r *http.Request, use Use)) Option {
 	return func(c *handlerConfig) {
@@ -68,22 +69,50 @@ func WithUse(report func(r *http.Request, use Use)) Option {
 	}
 }
 
-// reportUse is one connection's WithUse loop.
+// reportUse is one connection's WithUse loop. Use after a minute without any is told at
+// once, so that a sign-in about to end for want of it goes on.
 func (h *Handler) reportUse(ctx context.Context, r *http.Request, state *clientState) {
 	t := time.NewTicker(useInterval)
 	defer t.Stop()
+	quiet := true
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-state.used:
+			if !quiet {
+				continue // the tick tells it
+			}
+			t.Reset(useInterval)
 		case <-t.C:
-			visible := state.visible.Load()
-			h.cfg.use(r, Use{
-				Typed:   state.typed.Swap(false),
-				Visible: state.wasVisible.Swap(visible) || visible,
-				Working: h.working(),
-			})
 		}
+		visible := state.visible.Load()
+		use := Use{
+			Typed:   state.typed.Swap(false),
+			Visible: state.wasVisible.Swap(visible) || visible,
+			Working: h.working(),
+		}
+		quiet = !use.Typed && !use.Visible
+		h.callback("use", func() { h.cfg.use(r, use) })
+	}
+}
+
+// callback runs an app's function on a goroutine of the engine's, where a panic would
+// end the whole server.
+func (h *Handler) callback(name string, fn func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			h.cfg.logger.Error("terminal: a callback panicked", "callback", name, "panic", p)
+		}
+	}()
+	fn()
+}
+
+// noteUse wakes reportUse.
+func (s *clientState) noteUse() {
+	select {
+	case s.used <- struct{}{}:
+	default:
 	}
 }
 
@@ -107,23 +136,48 @@ func (*Handler) visibleControl(state *clientState, visible bool) {
 	state.visible.Store(visible)
 	if visible {
 		state.wasVisible.Store(true)
+		state.noteUse()
 	}
 }
 
-// endAccess cuts a client off whose request's context has ended with cause: nothing it
-// sends counts any more, no frame begins for it, and then its socket goes.
-func (h *Handler) endAccess(ws *websocket.Conn, state *clientState, cause error) {
+// over reports whether nothing may pass between the client and the session any more:
+// another socket has its ledger, or the context of its request has ended. The context is
+// asked here and not only watched, so nothing slips in before the watcher runs.
+func (s *clientState) over() bool {
+	select {
+	case <-s.access:
+		return true
+	default:
+		return s.fenced.Load()
+	}
+}
+
+// endAccess cuts a client off whose request's context has ended.
+func (h *Handler) endAccess(access context.Context, ws *websocket.Conn, state *clientState) {
 	h.registry.Fence(state)
-	if h.cfg.accessEnded(cause) {
+	if code, reason := h.closeFor(access); code == statusAccessEnded {
 		h.cfg.logger.Info("terminal: a connection's access ended")
-		ws.Close(statusAccessEnded, accessEndedReason) // #nosec G104 -- best-effort
+		ws.Close(code, reason) // #nosec G104 -- best-effort
 	}
 }
 
-// send writes one frame to a client, best effort, and nothing once the client is fenced.
-// A nil state (writeClientPayloads) is written ungated.
+// closeFor returns the code and reason a client's socket is closed with, whoever closes
+// it: its access ended, or what exitAwareClose says.
+func (h *Handler) closeFor(access context.Context) (code websocket.StatusCode, reason string) {
+	if access.Err() != nil {
+		ended := false
+		h.callback("access ended", func() { ended = h.cfg.accessEnded(context.Cause(access)) })
+		if ended {
+			return statusAccessEnded, accessEndedReason
+		}
+	}
+	return h.exitAwareClose()
+}
+
+// send writes one frame to a client, best effort, and nothing once it is over. A nil
+// state (writeClientPayloads) is written ungated.
 func send(ctx context.Context, ws *websocket.Conn, state *clientState, frame []byte) {
-	if state != nil && state.fenced.Load() {
+	if state != nil && state.over() {
 		return
 	}
 	ws.Write(ctx, websocket.MessageBinary, frame) //nolint:errcheck // best-effort

@@ -7,7 +7,7 @@ The two halves share a protocol over WebSocket, not code. The code is the author
 ## Frames
 
 - Server-to-client frames are binary messages with little-endian integers.
-- Client-to-server control messages are text frames that carry bare JSON. They cover resize, [resume](#the-resume-control), ping, the protocol upgrade and the `history` page request.
+- Client-to-server control messages are text frames that carry bare JSON. They cover resize, [resume](#the-resume-control), ping, the protocol upgrade, the `history` page request and `visible`, which says whether the page is in front.
 - Binary client frames carry raw terminal input with the full byte range.
 - A client message is at most 64 KiB, and the server closes the socket with 1009 above that, so the client splits input into messages of at most that size. `wire-golden/limits.json` holds this limit and the others both halves share: the resize floor, the replay ceiling and the history page size. A test on each side reads it.
 

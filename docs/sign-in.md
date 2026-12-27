@@ -14,9 +14,9 @@ A terminal can stay open for days, so checking the login once is not enough. A c
 2. It begins no more frames for the client.
 3. It closes the socket.
 
-The session and its program run on for everybody else. The status stream at `/api/sessions/events` ends the same way.
+A key that the program was already being given at that moment still reaches it. The session and its program run on for everybody else. The status stream at `/api/sessions/events` ends the same way.
 
-Name the cause that means "signed out", so that the page can tell it from a lost connection:
+Mount the middleware around the engine's routes, so that every one of them is held. Name the cause that means "signed out", so that the page can tell it from a lost connection:
 
 ```go
 var errSignedOut = errors.New("signed out")
@@ -34,14 +34,17 @@ func gate(next http.Handler) http.Handler {
 h := terminal.NewHandler(cmd, terminal.WithAccessEnded(func(cause error) bool {
     return errors.Is(cause, errSignedOut)
 }))
+routes := http.NewServeMux()
+h.RegisterRoutes(routes)
+http.Handle("/", gate(routes))
 ```
 
 The client then gets the close code `4401`. Without the option, or with another cause, it sees a lost connection and tries to connect again. It is cut off either way.
 
 In the page, two callbacks belong to it:
 
-- `onAccessEnded()` is called after a `4401`. The client stays away until you call `connect()`, so sign the person in first. What they typed and the server had not taken yet is gone, because the next person at the device can be another one.
-- `beforeReconnect()` is asked before a new try whenever the last one did not open. A browser does not say why a server refused a WebSocket, so check there whether the person is still signed in. Answer `false` to stop until you call `connect()`.
+- `onAccessEnded()` is called after a `4401`. The client stays away until you call `connect()`, so sign the person in first. What they typed in any session and the server had not taken yet is gone, because the next person at the device can be another one. What the terminal shows stays on the page, so cover it with your login.
+- `beforeReconnect()` is asked before a new try whenever the last one did not open. A browser does not say why a server refused a WebSocket, so check there whether the person is still signed in, and sign them in if not. Then answer `true` to connect. Answer `false` to stop until you call `connect()`.
 
 ```ts
 const engine = createTerminalEngine({
@@ -51,7 +54,12 @@ const engine = createTerminalEngine({
     onAccessEnded: () => {
       void signIn().then(() => engine.connection.connect());
     },
-    beforeReconnect: async () => (await fetch("/api/me")).status !== 401,
+    beforeReconnect: async () => {
+      if ((await fetch("/api/me")).status === 401) {
+        await signIn();
+      }
+      return true;
+    },
   },
 });
 ```
@@ -71,7 +79,7 @@ Its input, mouse reports, focus and size are dropped. The page hears it through 
 
 ## What counts as use
 
-A login that ends after a time without use needs to know what use is. `WithUse` calls you once a minute for each open connection:
+A login that ends after a time without use needs to know what use is. `WithUse` calls you once a minute for each open connection, and at once when use begins after a minute without any:
 
 ```go
 terminal.WithUse(func(r *http.Request, use terminal.Use) {

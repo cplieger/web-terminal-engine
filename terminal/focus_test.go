@@ -43,7 +43,7 @@ func TestFocusReport_derivation(t *testing.T) {
 
 	t.Run("an attached but unfocused client answers focus-out", func(t *testing.T) {
 		h := reportingHandler(t)
-		state := h.registry.Add(&websocket.Conn{})
+		state := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(state, false)
 		if got := h.focusReportLocked(h.registry.AnyClientFocused()); !bytes.Equal(got, focusOutSeq) {
 			t.Errorf("focusReportLocked with one unfocused client = %q, want ESC[O", got)
@@ -52,7 +52,7 @@ func TestFocusReport_derivation(t *testing.T) {
 
 	t.Run("an attached focused client answers focus-in", func(t *testing.T) {
 		h := reportingHandler(t)
-		state := h.registry.Add(&websocket.Conn{})
+		state := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(state, true)
 		if got := h.focusReportLocked(h.registry.AnyClientFocused()); !bytes.Equal(got, focusInSeq) {
 			t.Errorf("focusReportLocked with one focused client = %q, want ESC[I", got)
@@ -63,8 +63,8 @@ func TestFocusReport_derivation(t *testing.T) {
 		// Driven through the registry rather than by passing the bool, so the
 		// aggregate itself is pinned: this is the value the derivation reads.
 		h := reportingHandler(t)
-		unfocused := h.registry.Add(&websocket.Conn{})
-		focused := h.registry.Add(&websocket.Conn{})
+		unfocused := h.registry.Add(newClientState(&websocket.Conn{}))
+		focused := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(unfocused, false)
 		h.registry.SetClientFocus(focused, true)
 		if !h.registry.AnyClientFocused() {
@@ -79,7 +79,7 @@ func TestFocusReport_derivation(t *testing.T) {
 		// The consumer's declaration is one clause of the derivation, and it wins:
 		// a notifier that gates its OSC 9 on focus keeps emitting.
 		h := reportingHandler(t, WithKeepUnfocused(true))
-		state := h.registry.Add(&websocket.Conn{})
+		state := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(state, true)
 		if got := h.focusReportLocked(h.registry.AnyClientFocused()); !bytes.Equal(got, focusOutSeq) {
 			t.Errorf("focusReportLocked under keepUnfocused with a focused client = %q, want ESC[O", got)
@@ -99,7 +99,7 @@ func TestFocusReport_transitions(t *testing.T) {
 		// Not nothing (which leaves an application that enabled 1004 while
 		// already focused to guess) and not ESC[O (which is a lie).
 		h := NewHandler([]string{"true"})
-		state := h.registry.Add(&websocket.Conn{})
+		state := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(state, true)
 		if got := h.focusReportLocked(true); got != nil {
 			t.Fatalf("focusReportLocked before the enable = %q, want nil", got)
@@ -179,8 +179,8 @@ func TestFocusReport_reEnableInsideOneRead(t *testing.T) {
 func TestFocusReport_writeOrderFollowsAssignment_Concurrent(t *testing.T) {
 	h, pr := focusPipeHandler(t)
 	h.screen.FocusReporting = true
-	a := h.registry.Add(&websocket.Conn{})
-	b := h.registry.Add(&websocket.Conn{})
+	a := h.registry.Add(newClientState(&websocket.Conn{}))
+	b := h.registry.Add(newClientState(&websocket.Conn{}))
 	h.registry.SetClientFocus(a, true)
 	h.reportFocus()
 	if got := readPipe(t, pr, len(focusInSeq)); got != string(focusInSeq) {
@@ -312,7 +312,7 @@ func TestWithKeepUnfocused_optionSemantics(t *testing.T) {
 	focusedHandler := func(t *testing.T, opts ...Option) *Handler {
 		t.Helper()
 		h := reportingHandler(t, opts...)
-		state := h.registry.Add(&websocket.Conn{})
+		state := h.registry.Add(newClientState(&websocket.Conn{}))
 		h.registry.SetClientFocus(state, true)
 		return h
 	}

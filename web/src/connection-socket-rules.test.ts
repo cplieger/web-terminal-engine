@@ -15,6 +15,7 @@ import {
   WIRE_PROTOCOL_VERSION,
   type WireIncompatibility,
 } from "./wire-compatibility.js";
+import { LineStore } from "./store.js";
 import type { ServerMessage } from "./types.js";
 import { connectionDeps, type FakeRenderer } from "./test-helpers/connection-fakes.js";
 import { createEngineFixture, registerForDispose } from "./test-helpers/engine-fixture.js";
@@ -818,6 +819,44 @@ describe("connection: what a resume ack tells the store", () => {
   afterEach(() => {
     conn.disconnect();
     vi.useRealTimers();
+  });
+
+  it("a resume names the process its lines came from, so a replaced one starts over", () => {
+    conn.dispose();
+    const store = new LineStore();
+    conn = registerForDispose(
+      createConnection({
+        ...connectionDeps({
+          ...spyRenderer(),
+          boundStore: () => store,
+          getReplayBoundary: () => store.replayBoundary(),
+          applyResumeTransition: (ack) =>
+            store.applyResumeAck({ ...ack, viewportAbs: 0, following: true }),
+        }),
+        callbacks: baseCallbacks(),
+      }),
+    );
+    const asked = (sock: MockWS): unknown => {
+      const { haveThrough, serverEpoch } = controlsOfType(sock, "resume")[0]!;
+      return { haveThrough, serverEpoch };
+    };
+    const { sock: first } = openSession("replaced", { serverEpoch: 777, committed: 2 });
+    expect(asked(first)).toEqual({ haveThrough: -1, serverEpoch: undefined });
+    store.applyScroll({ type: "scroll", firstIndex: 0, lines: [[], []] });
+
+    conn.reconnectNow();
+    const second = latest();
+    expect(second).not.toBe(first);
+    second.fireOpen();
+    expect(asked(second)).toEqual({ haveThrough: 1, serverEpoch: 777 });
+
+    // The replaced process: the store drops the old lines and holds none of the new.
+    second.fireMessage(resumeAckFrame({ serverEpoch: 888, committed: 1 }));
+    expect(store.highestIndex()).toBe(-1);
+    conn.reconnectNow();
+    const third = latest();
+    third.fireOpen();
+    expect(asked(third)).toEqual({ haveThrough: -1, serverEpoch: 888 });
   });
 
   it("an ack hands the store the server's epoch", () => {

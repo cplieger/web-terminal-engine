@@ -456,7 +456,9 @@ export interface ConnectionOptions {
     | "clearGrid"
     | "maybeFetchHistory"
     | "handleSupersede"
-  >;
+  > &
+    // Absent, a resume names no process, and a replaced one sends only what follows.
+    Partial<Pick<Renderer, "boundStore">>;
   /**
    * Known only from the current socket's modes frame (or its first screen frame,
    * from a server that sends none): unknown from creation, from every connect,
@@ -1516,6 +1518,9 @@ export function createConnection(
             : MAX_REPLAY_LINES;
         history.sentHaveThrough = sentHaveThrough;
         history.sentReplayMax = sentReplayMax;
+        // A replaced process counts its lines from 0 again: told whose lines these
+        // are, it sends its own from the start.
+        const heldEpoch = renderer.boundStore?.().serverEpoch() ?? 0;
         // Binary-sentinel encoded, understood by every server revision; the
         // server replays everything after haveThrough, idempotent by index.
         sock.send(
@@ -1525,6 +1530,7 @@ export function createConnection(
             sentBytes: st.bytesSent,
             haveThrough: sentHaveThrough,
             replayMax: sentReplayMax,
+            ...(heldEpoch > 0 ? { serverEpoch: heldEpoch } : {}),
             protocolVersion: WIRE_PROTOCOL_VERSION,
             gridFrames: true,
             supersedeFrames: true,

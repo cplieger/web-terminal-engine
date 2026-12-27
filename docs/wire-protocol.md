@@ -26,6 +26,7 @@ A socket's first control is the resume, which binds the socket to a session's in
 | `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server received, and the client retransmits the rest. |
 | `haveThrough` | integer | The client's replay boundary: the highest line index it holds as committed history, or -1 for none. The TypeScript client sends `renderer.getReplayBoundary()`, never `getHighestIndex()`, which also counts rows the application drew that the server has not committed. Claiming those rows leaves a stale copy of the last screen in scrollback. |
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
+| `serverEpoch` | integer | The `serverEpoch` of the resumeAck the lines up to `haveThrough` came with. When it names another process than the one that answers, the server replays as if `haveThrough` were -1, because the client discards those lines at the resumeAck. Absent, `null`, `0` or malformed, `haveThrough` counts as sent. A server older than this field ignores it. |
 | `protocolVersion` | integer, optional | The client's wire revision; absent is version-silent ([Revisions and floors](#revisions-and-floors)). |
 | `gridFrames` | boolean, optional | The client decodes grid frames ([grid (8)](#grid-8)). |
 | `supersedeFrames` | boolean, optional | The client decodes supersede frames ([supersede (11)](#supersede-11)). |

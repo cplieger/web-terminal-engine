@@ -2230,7 +2230,10 @@ type controlMsg struct {
 	// value on an ADVISORY field must read as absent, never cost the client
 	// its whole resume.
 	ReplayMax json.RawMessage `json:"replayMax,omitempty"`
-	SentBytes uint64          `json:"sentBytes,omitempty"`
+	// ServerEpoch names the server process HaveThrough's lines came from (resume
+	// only). Advisory, so parsed field-locally like ReplayMax (fromOtherProcess).
+	ServerEpoch json.RawMessage `json:"serverEpoch,omitempty"`
+	SentBytes   uint64          `json:"sentBytes,omitempty"`
 	// FromAbs/MaxLines carry a `history` request: serve at most MaxLines
 	// retained lines starting at absolute index FromAbs. Signed on the wire and
 	// validated BEFORE any conversion to uint64 — the subtraction-form
@@ -2484,7 +2487,7 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	// A nil (omitted) haveThrough means the client holds nothing and wants
 	// full history (-1), not "have line 0" (which would drop index 0).
 	ht := int64(-1)
-	if c.HaveThrough != nil {
+	if c.HaveThrough != nil && !fromOtherProcess(c.ServerEpoch, h.bootEpoch) {
 		ht = *c.HaveThrough
 	}
 	replayMax := parseReplayMax(c.ReplayMax)
@@ -2683,6 +2686,21 @@ func parseReplayMax(raw json.RawMessage) *int64 {
 	}
 	bounded := min(n, maxReplayLines)
 	return &bounded
+}
+
+// fromOtherProcess reports whether a resume's serverEpoch names another process than
+// boot. The client drops that process's lines at the resumeAck, so its haveThrough
+// counts for nothing. Absent, null, 0 and malformed values claim nothing. The client
+// holds the epoch as a double, so the comparison is between doubles.
+func fromOtherProcess(raw json.RawMessage, boot int64) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var epoch float64
+	if err := json.Unmarshal(raw, &epoch); err != nil || epoch == 0 {
+		return false
+	}
+	return epoch != float64(boot)
 }
 
 // replayStart returns the index of the first line the resume replay carries:

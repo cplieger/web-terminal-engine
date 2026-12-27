@@ -306,6 +306,11 @@ export type ControlMessage =
        * equals the value honored.
        */
       replayMax?: number;
+      /**
+       * The process the lines up to `haveThrough` came from (a resumeAck's
+       * `serverEpoch`). Another one replays from the start; an older server ignores it.
+       */
+      serverEpoch?: number;
     }
   /**
    * Request a page of retained scrollback: at most `maxLines` lines starting at

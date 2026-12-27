@@ -709,9 +709,7 @@ func TestHandler_aFailedStartEndsTheHandler(t *testing.T) {
 	again := dialWS(t, wsURL)
 	writeBinary(t, again, bytes.Repeat([]byte("a"), 60*1024))
 	assertEndedWith(t, again, EndReasonStartFailed)
-	h.mu.Lock()
-	queued := h.pendingInput.Len()
-	h.mu.Unlock()
+	queued := h.input.len()
 	if queued != 0 {
 		t.Errorf("%d bytes queued after the session ended, want 0", queued)
 	}
@@ -732,7 +730,7 @@ func TestCreateREST_aStartDuringTheOverflowIsRefused(t *testing.T) {
 	startErr := make(chan error, 1)
 	inputOverflowHook = func() {
 		done := make(chan error, 1)
-		go func() { done <- h.start(50, 20) }()
+		go func() { done <- h.ensureStarted(50, 20) }()
 		for !h.started.Load() {
 			select {
 			case err := <-done:

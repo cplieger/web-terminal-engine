@@ -256,7 +256,7 @@ func TestStartAfterShutdown_spawnsNothing(t *testing.T) {
 			return nil
 		},
 		"binary input": func(h *Handler) error {
-			h.handleBinaryFrame(nil, newClientState(nil), []byte("x"), false, true, nil)
+			h.handleBinaryFrame(t.Context(), nil, newClientState(nil), []byte("x"), false, true, nil)
 			return nil
 		},
 	}

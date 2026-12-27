@@ -23,7 +23,7 @@ A socket's first control is the resume, which binds the socket to a session's in
 | --- | --- | --- |
 | `type` | string | `"resume"`. |
 | `sessionId` | string | The input ledger's key. The TypeScript client sends the session id and an id per connection instance, so two connections to one session keep separate ledgers. |
-| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server received, and the client retransmits the rest. |
+| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server received, and the client retransmits the rest. A byte counts as received once it is queued for the program, read or not, so a program that reads nothing holds up no ack until 1 MiB waits. |
 | `haveThrough` | integer | The client's replay boundary: the highest line index it holds as committed history, or -1 for none. The TypeScript client sends `renderer.getReplayBoundary()`, never `getHighestIndex()`, which also counts rows the application drew that the server has not committed. Claiming those rows leaves a stale copy of the last screen in scrollback. |
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
 | `protocolVersion` | integer, optional | The client's wire revision; absent is version-silent ([Revisions and floors](#revisions-and-floors)). |

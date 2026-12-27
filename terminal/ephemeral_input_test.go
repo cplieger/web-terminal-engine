@@ -10,7 +10,6 @@ package terminal
 
 import (
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,32 +21,23 @@ import (
 // A press of button 0 at column 10, row 5, in the SGR-1006 encoding.
 const sgrPressReport = "\x1b[<0;10;5M"
 
-// ephemeralFixture returns a started handler whose PTY is a temporary file, a
-// client state with a resolved input ledger, and a drain that returns every byte
-// the handler wrote to it. A file, not a pipe: a burst larger than the pipe's
-// buffer (as little as two pages on Linux) would block the writer before drain
-// runs.
+// ephemeralFixture returns a handler that counts as started, a client state with a
+// resolved input ledger, and a drain that returns every byte queued for the PTY.
 func ephemeralFixture(t *testing.T) (h *Handler, state *clientState, drain func() string) {
 	t.Helper()
 	h = NewHandler([]string{"/bin/cat"}, WithLogger(nil))
-	sink, err := os.CreateTemp(t.TempDir(), "pty")
-	if err != nil {
-		t.Fatalf("os.CreateTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = sink.Close() })
-	h.ptmx = sink
 	h.started.Store(true)
 	state = newClientState(nil)
 	h.registry.ResolveSession(state, "ephemeral-session")
 	return h, state, func() string {
-		if _, seekErr := sink.Seek(0, io.SeekStart); seekErr != nil {
-			t.Fatalf("rewinding the PTY sink: %v", seekErr)
+		var out strings.Builder
+		for {
+			frame, ok := h.input.next()
+			if !ok {
+				return out.String()
+			}
+			out.Write(frame)
 		}
-		out, readErr := io.ReadAll(sink)
-		if readErr != nil {
-			t.Fatalf("reading what the handler wrote to the PTY: %v", readErr)
-		}
-		return string(out)
 	}
 }
 
@@ -148,6 +138,15 @@ func TestEphemeralInput_refusals(t *testing.T) {
 		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
 		if got := drain(); got != "" {
 			t.Errorf("bytes written by a fenced socket = %q, want none", got)
+		}
+	})
+
+	t.Run("a payload beside a full queue writes nothing", func(t *testing.T) {
+		h, state, drain := ephemeralFixture(t)
+		_, _ = h.input.Write(make([]byte, maxQueuedInput))
+		h.ephemeralInputControl(state, &controlMsg{Type: ctlTypeEphemeralInput, Data: sgrPressReport})
+		if got := drain(); len(got) != maxQueuedInput {
+			t.Errorf("queued %d bytes, want the %d before: a program that reads nothing gets no mouse", len(got), maxQueuedInput)
 		}
 	})
 

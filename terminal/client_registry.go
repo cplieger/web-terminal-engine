@@ -317,6 +317,7 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	if sess.owner != nil && sess.owner != state {
 		displaced = sess.owner
 		displaced.fenced.Store(true)
+		close(displaced.displaced)
 	}
 	sess.owner = state
 	ack = sess.received.Load()
@@ -324,8 +325,8 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	return ack, created, displaced
 }
 
-// ApplyInput writes one input frame to pty and counts it on state's ledger as
-// one step, so a resume's ack can never fall between the write and the count.
+// ApplyInput writes one input frame to pty, which must not block, and counts it on
+// state's ledger as one step, so a resume's ack can never fall between the two.
 // applied is false, with nothing written, when another socket has taken the
 // ledger over; the caller then ends this socket. A socket that has not
 // resumed yet has no ledger: its input is written but counted nowhere.
@@ -352,6 +353,20 @@ func (r *clientRegistry) ApplyInput(state *clientState, pty io.Writer, msg []byt
 	sess.lastSeen = time.Now()
 	r.mu.Unlock()
 	return true, nil
+}
+
+// WriteUncounted is ApplyInput for best-effort input: the same check for the ledger's
+// owner, and no count.
+func (r *clientRegistry) WriteUncounted(state *clientState, pty io.Writer, msg []byte) (applied bool, err error) {
+	if sess := state.session.Load(); sess != nil {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if sess.owner != state {
+			return false, nil
+		}
+	}
+	_, err = pty.Write(msg)
+	return err == nil, err
 }
 
 // attachedSessions returns the set of sessions currently attached to a live

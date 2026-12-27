@@ -29,9 +29,10 @@ func TestClampScrollbackCapacity(t *testing.T) {
 		// less server history buys more phone memory. Clamped up and explained.
 		{"a shallow depth is raised to the paging floor", 7, MinPagingCapacity, true},
 		{"just below the floor is raised", MinPagingCapacity - 1, MinPagingCapacity, true},
-		// No upper bound: the ring allocates only what it fills, so an absurd
-		// number is the supported way to say "never truncate".
-		{"an absurd depth is honoured, because that is how you say never truncate", 1 << 30, 1 << 30, false},
+		// The ring allocates what it fills, so a depth nobody reaches ends with the
+		// host's memory, and every session with it.
+		{"the deepest allowed passes through", MaxScrollbackCapacity, MaxScrollbackCapacity, false},
+		{"an absurd depth is lowered to a million lines", 1 << 30, 1_000_000, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

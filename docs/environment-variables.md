@@ -9,6 +9,7 @@ The engine reads no environment itself. Your server parses its own configuration
 | `LISTEN_ADDR` | The listen address, `host:port`. |
 | `WORK_DIR` | The working directory of the process the PTY runs. |
 | `SCROLLBACK` | The retained history depth, the engine's own `ScrollbackEnvVar`. Pass it through `ClampScrollbackCapacity`. |
+| `MAX_SESSIONS` | How many sessions the server keeps open at once, the engine's own `MaxSessionsEnvVar`. 0 means no limit. Refuse a negative or malformed value as you do for your other settings, then pass the number to `WithMaxSessions`. The default is `DefaultMaxSessions`, 50. |
 | `ALLOWED_HOSTS` | The exact `Host` values to serve, which protects against DNS rebinding. Unset allows any host. |
 | `TRUSTED_PROXIES` | The CIDRs or IPs whose forwarded-for header may name the real client. |
 | `LOG_LEVEL` | The log level at startup. |

@@ -8,6 +8,7 @@
     { "code": "session_layout_invalid", "status": 400 },
     { "code": "session_restoring", "status": 503 },
     { "code": "session_shutting_down", "status": 503 },
+    { "code": "session_limit", "status": 409 },
     { "code": "session_close_unsaved", "status": 503 },
     { "code": "session_events_full", "status": 503 },
     { "code": "session_events_unsupported", "status": 500 },

@@ -14,6 +14,7 @@ import (
 const (
 	codeSessionUnknown           errcode.Code = "session_unknown"
 	codeSessionShuttingDown      errcode.Code = "session_shutting_down"
+	codeSessionLimit             errcode.Code = "session_limit"
 	codeSessionCloseUnsaved      errcode.Code = "session_close_unsaved"
 	codeSessionBodyInvalid       errcode.Code = "session_body_invalid"
 	codeSessionTitleEmpty        errcode.Code = "session_title_empty"
@@ -39,6 +40,7 @@ const ErrorCodeRestoring errcode.Code = "session_restoring"
 var codeSpecs = map[errcode.Code]errcode.Spec{
 	codeSessionUnknown:           {Status: http.StatusNotFound, Remediation: "List the sessions again: this one was closed or never existed.", NoEffect: true},
 	codeSessionShuttingDown:      {Status: http.StatusServiceUnavailable, Remediation: "Retry once the server has restarted.", NoEffect: true},
+	codeSessionLimit:             {Status: http.StatusConflict, Remediation: "Close a session, then create this one again.", NoEffect: true},
 	codeSessionCloseUnsaved:      {Status: http.StatusServiceUnavailable, Remediation: "The session is closed, but no save of the set without it could be confirmed; the server retries it until it shuts down. Check the server's storage, or the session may return at the next start."},
 	ErrorCodeRestoring:           {Status: http.StatusServiceUnavailable, Remediation: "Retry after Retry-After: the server is restoring its saved sessions.", NoEffect: true},
 	codeSessionBodyInvalid:       {Status: http.StatusBadRequest, Remediation: "Send one JSON object with the fields this route documents, and nothing after it.", NoEffect: true},

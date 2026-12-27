@@ -409,9 +409,8 @@ export interface ConnectionCallbacks {
   /**
    * Asked before a reconnect whenever the last try did not open: a browser does not say
    * why a server refused a WebSocket, and a sign-in that has run out is one reason.
-   * `true` tries again, so sign the person in before that answer if they have to.
-   * `false` stops, as after onAccessEnded and without calling it, until connect(). A
-   * rejection counts as `true`.
+   * `true` tries again and keeps what was typed. `false` stops as after onAccessEnded,
+   * without calling it: sign the person in, then connect(). A rejection counts as `true`.
    */
   beforeReconnect?(): Promise<boolean>;
   /** Fired with each resumeAck: whether this connection may read and not type. Input is

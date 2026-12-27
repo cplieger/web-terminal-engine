@@ -44,21 +44,24 @@ The client then gets the close code `4401`. Without the option, or with another 
 In the page, two callbacks belong to it:
 
 - `onAccessEnded()` is called after a `4401`. The client stays away until you call `connect()`, so sign the person in first. What they typed in any session and the server had not taken yet is gone, because the next person at the device can be another one. What the terminal shows stays on the page, so cover it with your login.
-- `beforeReconnect()` is asked before a new try whenever the last one did not open. A browser does not say why a server refused a WebSocket, so check there whether the person is still signed in, and sign them in if not. Then answer `true` to connect. Answer `false` to stop until you call `connect()`.
+- `beforeReconnect()` is asked before a new try whenever the last one did not open. A browser does not say why a server refused a WebSocket, so check there whether the person is still signed in. Answer `true` to try again. Answer `false` to stop as after a `4401`, then sign the person in and call `connect()`.
 
 ```ts
+const signInAgain = () => {
+  void signIn().then(() => engine.connection.connect());
+};
+
 const engine = createTerminalEngine({
   // ...
   callbacks: {
     // ...
-    onAccessEnded: () => {
-      void signIn().then(() => engine.connection.connect());
-    },
+    onAccessEnded: signInAgain,
     beforeReconnect: async () => {
-      if ((await fetch("/api/me")).status === 401) {
-        await signIn();
+      if ((await fetch("/api/me")).status !== 401) {
+        return true;
       }
-      return true;
+      signInAgain();
+      return false;
     },
   },
 });

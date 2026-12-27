@@ -232,6 +232,10 @@ export class LineStore {
   // Change tracking, drained by the renderer each frame.
   private dirty = new Set<number>();
   private evicted = new Set<number>();
+  // Lines that came since the last drain at an index no row stands for. One that
+  // leaves again before the next needs no notice, or a page nobody draws for hours
+  // would collect one for every line that ever passed.
+  private undrawn = new Set<number>();
   private windowDirty = false;
   private altDirty = false;
   private resetPending = false;
@@ -922,7 +926,9 @@ export class LineStore {
     const held = this.lines.delete(abs);
     if (held) {
       this.rangesMemo = null;
-      this.evicted.add(abs);
+      if (!this.undrawn.delete(abs)) {
+        this.evicted.add(abs);
+      }
       this.dirty.delete(abs);
     }
     this.browse.delete(abs);
@@ -962,6 +968,7 @@ export class LineStore {
     this.altRows = [];
     this.dirty.clear();
     this.evicted.clear();
+    this.undrawn.clear();
     this.windowDirty = true;
     this.altDirty = true;
     this.resetPending = true;
@@ -1125,6 +1132,7 @@ export class LineStore {
     };
     this.dirty.clear();
     this.evicted.clear();
+    this.undrawn.clear();
     this.windowDirty = false;
     this.altDirty = false;
     this.resetPending = false;
@@ -1162,9 +1170,11 @@ export class LineStore {
     if (existing !== undefined && rowEqual(existing, runs)) {
       return;
     }
+    if (!this.lines.has(abs) && !this.evicted.delete(abs)) {
+      this.undrawn.add(abs);
+    }
     this.lines.set(abs, runs);
     this.rangesMemo = null;
-    this.evicted.delete(abs);
     this.dirty.add(abs);
     if (this.oldest < 0 || abs < this.oldest) {
       this.oldest = abs;

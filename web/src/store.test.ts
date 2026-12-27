@@ -106,7 +106,9 @@ describe("LineStore", () => {
 
   it("evicts from the oldest end at the cap and drops stale re-sends", () => {
     const s = new LineStore(3); // tiny cap
-    s.applyScroll(scrollMsg(0, ["0", "1", "2", "3", "4"])); // 5 lines, cap 3
+    s.applyScroll(scrollMsg(0, ["0", "1"]));
+    s.drainChanges(); // drawn
+    s.applyScroll(scrollMsg(2, ["2", "3", "4"])); // 5 lines, cap 3
     // Oldest two (abs 0,1) evicted; 2,3,4 retained.
     expect(lineTexts(s)).toEqual([
       { abs: 2, text: "2" },

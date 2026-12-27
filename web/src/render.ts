@@ -128,6 +128,17 @@ export interface Renderer {
   /** Wipe the DOM and rebuild it from the current store, viewport-first and budgeted. */
   rebuild(): void;
   /**
+   * Tell the renderer whether the terminal is on the screen; it starts as shown.
+   * While it is not, the store keeps taking lines and nothing is drawn or measured,
+   * so output costs a closed panel no layout, and `computeSize()` answers the last
+   * size it measured, `{0,0}` before the first. Shown again it draws what changed, the live screen first, at
+   * the line the reader was on. Call it before the element goes and once it is back,
+   * then the connection's `sendResize()`: its size may be new, and a socket opened
+   * before the first measurement holds its input until one is sent. A hidden document
+   * needs no call.
+   */
+  setShown?(shown: boolean): void;
+  /**
    * Highest absolute line index the client holds, or -1 if empty. NOT the resume
    * `haveThrough`; that is `getReplayBoundary`.
    */
@@ -240,7 +251,9 @@ export interface Renderer {
  * Creates a renderer over `opts.output` inside `opts.termWrap`. Throws, holding
  * nothing, when a listener or timer cannot be acquired.
  */
-export function createRenderer(opts: RendererOptions): Renderer & { layoutRevision(): number } {
+export function createRenderer(
+  opts: RendererOptions,
+): Renderer & { layoutRevision(): number; setShown(shown: boolean): void } {
   // Invariant: `scroll` and `modes` are read by member call at each call site, never as captured methods.
   const { scroll, modes } = opts;
   const validCap =
@@ -444,15 +457,15 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       return;
     }
     store.reset();
+    // Indices restart: a held line would name other text.
+    clearPendingRestore();
+    discardsPending = [];
+    discardedBelowPending = -1;
     storeChanged();
   }
 
   function resetScrollback(): void {
-    if (!store) {
-      return;
-    }
-    store.reset();
-    storeChanged();
+    resetScreen();
   }
 
   // The FOLLOW half of the view is adopted SYNCHRONOUSLY, before the wipe, so
@@ -475,6 +488,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // A NULL view under `bindOpts` is "no memory", whose follow state is the
     // tail; otherwise such a tab inherits the OUTGOING tab's follow flag.
     if (bindOpts !== undefined) {
+      restFollowing = view === null || view.following;
       scroll.restoreView({
         top: scroll.currentScrollTop(),
         following: view === null ? true : view.following,
@@ -489,6 +503,11 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // open with no socket or timer to close it, and any later frame in that
     // range can resurrect an evicted row and be classified as browse cache.
     store.clearSolicited();
+    if (next !== store) {
+      // What the outgoing store dropped says nothing of the incoming one's lines.
+      discardsPending = [];
+      discardedBelowPending = -1;
+    }
     store = next;
     rebuild();
     if (gen !== bindGen) {
@@ -499,7 +518,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         view,
         gen,
         lastWrote: scroll.currentScrollTop(),
-        deadline: Date.now() + RESTORE_MAX_MS,
+        deadline: restoreDeadline(),
       };
     }
   }
@@ -547,6 +566,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     noteLayout();
     const gen = bindGen;
     const scrollTopBeforeWipe = scroll.currentScrollTop();
+    if (pendingRestore !== null && movedFrom(pendingRestore, scrollTopBeforeWipe)) {
+      clearPendingRestore(); // asked before the wipe, whose clamp is no gesture
+    }
+    suspendRestoreOnAlt();
     output.replaceChildren();
     rowEls.clear();
     renderQueue.clear();
@@ -556,7 +579,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     }
     gapMarkerEls.clear();
     cursorAbs = -1;
-    altRendered = false;
+    // The history of a store on its alternate screen is not queued below. Marked as
+    // drawn, that screen's end queues it, also when it comes before the next pass.
+    altRendered = store.isAlt();
     altPrevRows = [];
     // A stale give-up streak must not deny the rebuilt surface its retry budget.
     renderNoProgressStreak = 0;
@@ -572,6 +597,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       queueRowsViewportFirst();
     }
     scroll.noteContentShrink(scrollTopBeforeWipe);
+    noteOwnOffset();
     scheduleFlush();
   }
 
@@ -645,6 +671,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       viewportAbs: viewportAbs(),
       following: !pendingRestoreArmed && !scroll.isUserScrolledUp(),
     });
+    if (foreign) {
+      clearPendingRestore(); // the line it names is another process's
+    }
     storeChanged();
     return foreign;
   }
@@ -892,6 +921,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       noteDiscard({ below: msg.base, points: [] });
     }
     store.applyScreen(msg);
+    suspendRestoreOnAlt();
     storeChanged();
   }
 
@@ -931,8 +961,12 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
 
   /** Where this pass's discards moved line `abs`, or null when one dropped it. */
   function translateThisPass(abs: number): number | null {
+    return translateThrough(discardsThisPass, abs);
+  }
+
+  function translateThrough(discards: readonly Discard[], abs: number): number | null {
     let at = abs;
-    for (const { below, points } of discardsThisPass) {
+    for (const { below, points } of discards) {
       if (points.length > 0) {
         at = translateSuperseded(below, points, at);
       } else if (at < below) {
@@ -961,8 +995,59 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     scheduleFlush();
   }
 
+  let shown = true;
+  // Fonts that changed while nothing could be measured.
+  let metricsOwed = false;
+  // Whether the reader followed the bottom when the terminal left the screen, or
+  // does in the view bound since. An element without a layout loses its offset,
+  // which reads as a scroll up.
+  let restFollowing = true;
+  function setShown(next: boolean): void {
+    if (disposed || next === shown) {
+      return;
+    }
+    if (!next) {
+      restFollowing = !scroll.isUserScrolledUp();
+      if (pendingRestore !== null && restoreIsOver(pendingRestore)) {
+        clearPendingRestore();
+      }
+      const view = pendingRestore === null ? captureViewMemory() : null;
+      shown = false;
+      if (view !== null && !view.following) {
+        pendingRestore = { view, gen: bindGen, lastWrote: null, deadline: restoreDeadline() };
+      } else if (pendingRestore !== null) {
+        pendingRestore.deadline = restoreDeadline();
+      }
+      syncCursorBlink();
+      if (pendingFrame !== undefined) {
+        cancelAnimationFrame(pendingFrame);
+        pendingFrame = undefined;
+      }
+      return;
+    }
+    shown = true;
+    if (!scroll.isUserScrolledUp()) {
+      // Asked for meanwhile (scrollToBottom): a lost offset only ever ends following.
+      restFollowing = true;
+      clearPendingRestore();
+    }
+    if (pendingRestore !== null) {
+      pendingRestore.lastWrote = null;
+    }
+    syncCursorBlink();
+    if (metricsOwed) {
+      metricsOwed = false;
+      updateFontMetrics();
+    }
+    const gen = bindGen;
+    scroll.restoreView({ top: scroll.currentScrollTop(), following: restFollowing });
+    if (gen === bindGen) {
+      scheduleFlush();
+    }
+  }
+
   function scheduleFlush(): void {
-    if (pendingFrame !== undefined) {
+    if (pendingFrame !== undefined || !shown) {
       return;
     }
     pendingFrame = requestAnimationFrame(flushRender);
@@ -973,6 +1058,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // type error. The resume is reachable on an idle session: the bounded error
   // path stops rescheduling, and no inbound frame arrives to restart it.
   function handleScrollPosition(): void {
+    if (!shown) {
+      return; // no reader: an element that leaves the layout scrolls to its top
+    }
     maybeFetchHistory();
     resumeDrain();
   }
@@ -1158,7 +1246,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       view: { abs, screenTop, following: false },
       gen: bindGen,
       lastWrote: scroll.currentScrollTop(),
-      deadline: Date.now() + RESTORE_MAX_MS,
+      deadline: restoreDeadline(),
     };
   }
 
@@ -1222,9 +1310,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // Absorb every write this frame made — ours and the browser's native scroll
     // anchoring — into the restore's baseline, so only a move that happens BETWEEN
     // frames (a real gesture) reads as one.
-    if (pendingRestore !== null) {
-      pendingRestore.lastWrote = scroll.currentScrollTop();
-    }
+    noteOwnOffset();
     // The post-flush trigger. The reader's position relative to the store's gaps
     // can change without any scroll event — a tail trim moves the frontier up
     // under a stationary reader, and a byte-short page leaves a fresh sub-gap
@@ -1411,12 +1497,13 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // `gen` is the bind generation, so a second switch mid-drain cannot land the
   // first tab's anchor into the second tab's store. `lastWrote` is the offset
   // this module last left behind: a position that does NOT match it was moved by
-  // the user, which cancels. Knowing its own writes is how the library never
+  // the user, which cancels; null is no offset to compare with, after a time off the
+  // screen or on the alternate one. Knowing its own writes is how the library never
   // fights a gesture; `onScrollPosition` also fires for the browser's clamps.
   interface PendingRestore {
     view: ViewMemory;
     gen: number;
-    lastWrote: number;
+    lastWrote: number | null;
     deadline: number;
   }
   let pendingRestore: PendingRestore | null = null;
@@ -1432,6 +1519,9 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!store || store.isAlt()) {
       return null;
     }
+    if (!shown) {
+      return restingView(store);
+    }
     const el = rowAtViewportTop();
     if (el === null) {
       return null;
@@ -1446,9 +1536,60 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     };
   }
 
+  // Off the screen nothing can be measured: the reader is at the bottom, or on the
+  // line held for them, moved as the output since would have moved it.
+  function restingView(of: LineStore): ViewMemory | null {
+    if (restFollowing || !scroll.isUserScrolledUp()) {
+      return { abs: Math.max(0, of.highestIndex()), screenTop: 0, following: true };
+    }
+    if (pendingRestore === null) {
+      return null;
+    }
+    const { view } = pendingRestore;
+    const abs = translateThrough(discardsPending, view.abs);
+    return abs === null ? null : { ...view, abs };
+  }
+
   /** Drop any armed restore. Called on every bind. */
   function clearPendingRestore(): void {
     pendingRestore = null;
+  }
+
+  // A restore waits a bounded time for its row, counted from the first pass that
+  // could draw it: not while the terminal is off the screen or shows the alternate
+  // screen (applyPendingRestore).
+  function restoreDeadline(): number {
+    return shown && store?.isAlt() !== true
+      ? Date.now() + RESTORE_MAX_MS
+      : Number.POSITIVE_INFINITY;
+  }
+
+  function movedFrom(p: PendingRestore, offset: number): boolean {
+    return p.lastWrote !== null && Math.abs(offset - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX;
+  }
+
+  // Whether the reader went elsewhere since, or the line did not come in time.
+  function restoreIsOver(p: PendingRestore): boolean {
+    if (movedFrom(p, scroll.currentScrollTop())) {
+      return true;
+    }
+    const abs = translateThrough(discardsPending, p.view.abs);
+    return Date.now() > p.deadline && (abs === null || store?.getLine(abs) === undefined);
+  }
+
+  // As soon as the store shows the alternate screen, not at its draw: a resume
+  // between the two reads the deadline.
+  function suspendRestoreOnAlt(): void {
+    if (pendingRestore !== null && store?.isAlt() === true) {
+      pendingRestore.deadline = restoreDeadline();
+    }
+  }
+
+  /** This module's own writes moved the offset; that is no gesture. */
+  function noteOwnOffset(): void {
+    if (pendingRestore !== null && pendingRestore.lastWrote !== null) {
+      pendingRestore.lastWrote = scroll.currentScrollTop();
+    }
   }
 
   // Re-asserts an armed view restore, because the anchored row may not be BUILT
@@ -1475,10 +1616,19 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
       }
       p.view = { ...p.view, abs };
     }
-    if (Math.abs(before - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX) {
+    if (movedFrom(p, before)) {
       clearPendingRestore(); // the user moved: never fight a gesture
       return false;
     }
+    if (store?.isAlt() === true) {
+      p.deadline = restoreDeadline();
+      p.lastWrote = null;
+      return false;
+    }
+    if (p.deadline === Number.POSITIVE_INFINITY) {
+      p.deadline = restoreDeadline();
+    }
+    p.lastWrote ??= before;
     const el = rowEls.get(p.view.abs);
     if (el === undefined) {
       // Not built yet, or gone for good. Give up only once the surface has
@@ -1541,7 +1691,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // The pending-demand timer fires from a CLOCK, so this alt guard is the
     // load-bearing one: without it a vim session would fetch pages nobody can
     // see, and each denial would re-arm the timer.
-    if (!store || store.isAlt()) {
+    if (!store || store.isAlt() || !shown) {
       return;
     }
     if (requestHistoryFn === null) {
@@ -1826,7 +1976,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // event-driven restarts), the fast toggle when the cursor is visible, the slow
   // re-check while the application hides it.
   function desiredBlinkMode(): BlinkMode {
-    if (!blinkEnabled || hiddenDoc()) {
+    if (!blinkEnabled || !shown || hiddenDoc()) {
       return "off";
     }
     return cursorHidden ? "idle" : "fast";
@@ -1867,6 +2017,10 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     if (!output || !termWrap) {
       return;
     }
+    if (!shown) {
+      metricsOwed = true;
+      return;
+    }
     const before = captureViewMemory();
     const cs = window.getComputedStyle(termWrap);
     padLeft = parseFloat(cs.paddingLeft);
@@ -1888,9 +2042,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     // An armed restore SURVIVES this call and its baseline must be refreshed:
     // the reflow that provoked the call has already moved scrollTop, and a stale
     // lastWrote makes the next flush read that as a gesture and cancel it.
-    if (pendingRestore !== null) {
-      pendingRestore.lastWrote = scroll.currentScrollTop();
-    }
+    noteOwnOffset();
     // A holding reader's line is restored through the tab-switch machinery, but
     // NEVER over an armed restore: a resize settle and a tab switch routinely
     // overlap, and an anchor measured mid-rebuild is a transient.
@@ -1899,7 +2051,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
         view: before,
         gen: bindGen,
         lastWrote: scroll.currentScrollTop(),
-        deadline: Date.now() + RESTORE_MAX_MS,
+        deadline: restoreDeadline(),
       };
       scheduleFlush();
     }
@@ -1914,9 +2066,13 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
   // socket that sized it, and a session switch rebinds no store of its own.
   let serverGrid: { cols: number; rows: number } | null = null;
 
+  let measuredRows = 0;
   function computeSize(): { cols: number; rows: number } {
     if (!termWrap) {
       return { cols: 0, rows: 0 };
+    }
+    if (!shown) {
+      return { cols: measuredCols, rows: measuredRows };
     }
     const cs = window.getComputedStyle(termWrap);
     const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
@@ -1926,6 +2082,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     const cols = Math.max(MIN_COLS, Math.floor(contentW / cellWidth));
     const rows = Math.max(MIN_ROWS, Math.floor(contentH / cellHeight));
     measuredCols = cols;
+    measuredRows = rows;
     noteLayout();
     return { cols, rows };
   }
@@ -2193,6 +2350,7 @@ export function createRenderer(opts: RendererOptions): Renderer & { layoutRevisi
     resetScrollback,
     bind,
     boundStore,
+    setShown,
     rebuild,
     getHighestIndex,
     getReplayBoundary,

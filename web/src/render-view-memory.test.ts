@@ -306,6 +306,41 @@ describe("per-view scroll memory across a multi-frame rebuild", () => {
     expect(lineAtViewportTop()).toBeGreaterThanOrEqual(20000);
   });
 
+  it("a switch its follow callback takes back keeps the line a re-wrap moved", () => {
+    const tabA = populated(700);
+    render.bind(tabA);
+    pumpUntilIdle();
+    userScrollTo(300 * ROW_H);
+    const savedA = render.captureViewMemory();
+
+    // Every line of A moves up by 704, and no pass has seen it yet.
+    render.handleSupersede({
+      type: "supersede",
+      below: 704,
+      complete: true,
+      points: [
+        [0, 704],
+        [704, 1408],
+      ],
+    });
+    onFollow = (): void => {
+      onFollow = null;
+      render.bind(tabA, { view: savedA });
+    };
+    render.bind(populated(50, 5000), { view: null });
+    expect(render.boundStore()).toBe(tabA);
+
+    render.handleScreen(screenMsg(1404, ["w0", "w1", "w2", "w3"].map(row), [0, 1, 2, 3]));
+    render.handleScroll(
+      scrollMsg(
+        704,
+        Array.from({ length: 700 }, (_, i) => `line ${String(i)}`),
+      ),
+    );
+    pumpUntilIdle();
+    expect(lineAtViewportTop()).toBe(1004);
+  });
+
   it("a follow callback that disposes the renderer mid-bind ends the bind", () => {
     const tabA = populated(700);
     render.bind(tabA);

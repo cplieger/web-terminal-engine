@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -102,7 +103,7 @@ func (h *Handler) reportUse(ctx context.Context, r *http.Request, state *clientS
 func (h *Handler) callback(name string, fn func()) {
 	defer func() {
 		if p := recover(); p != nil {
-			h.cfg.logger.Error("terminal: a callback panicked", "callback", name, "panic", p)
+			h.cfg.logger.Error("terminal: a callback panicked", "callback", name, "panic_type", fmt.Sprintf("%T", p))
 		}
 	}()
 	fn()
@@ -143,18 +144,28 @@ func (*Handler) visibleControl(state *clientState, visible bool) {
 // over reports whether nothing may pass between the client and the session any more:
 // another socket has its ledger, or the context of its request has ended. The context is
 // asked here and not only watched, so nothing slips in before the watcher runs.
-func (s *clientState) over() bool {
+func (s *clientState) over() bool { return s.fenced.Load() || s.accessEnded() }
+
+func (s *clientState) accessEnded() bool {
 	select {
 	case <-s.access:
 		return true
 	default:
-		return s.fenced.Load()
+		return false
 	}
+}
+
+// cutOff ends a client's part in the session: its input, its focus and its say in the
+// size. Again is harmless.
+func (h *Handler) cutOff(state *clientState) {
+	h.registry.Fence(state)
+	h.focusControl(state, false)
+	h.resizeToOwner("size owner cut off")
 }
 
 // endAccess cuts a client off whose request's context has ended.
 func (h *Handler) endAccess(access context.Context, ws *websocket.Conn, state *clientState) {
-	h.registry.Fence(state)
+	h.cutOff(state)
 	if code, reason := h.closeFor(access); code == statusAccessEnded {
 		h.cfg.logger.Info("terminal: a connection's access ended")
 		ws.Close(code, reason) // #nosec G104 -- best-effort

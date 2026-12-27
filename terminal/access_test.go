@@ -386,3 +386,61 @@ func TestFence_dropsWhatCameOverTheSocket(t *testing.T) {
 		t.Errorf("the program gets %q, want the other client's input alone", got)
 	}
 }
+
+// TestAccessEnded_nothingWaitingIsWritten pins the moment before the clean-up: the
+// context has ended, nobody has fenced the client yet, and the writer comes for the next
+// frame. A client whose ledger another socket took keeps its frames: they were counted.
+func TestAccessEnded_nothingWaitingIsWritten(t *testing.T) {
+	r := newClientRegistry(nil)
+	access := make(chan struct{})
+	gone, moved, other := newClientState(nil), newClientState(nil), newClientState(nil)
+	gone.access = access
+	r.ResolveSession(gone, "a")
+	r.ResolveSession(moved, "b")
+	for _, in := range []struct {
+		from *clientState
+		data string
+	}{{gone, "secret"}, {moved, "kept"}} {
+		if applied, err := r.ApplyInput(in.from, []byte(in.data)); !applied || err != nil {
+			t.Fatalf("ApplyInput(%q) = (%v, %v)", in.data, applied, err)
+		}
+	}
+	if _, _, displaced := r.ResolveSession(other, "b"); displaced != moved {
+		t.Fatal("the fixture wants the ledger taken over")
+	}
+	close(access)
+	if applied, _ := r.ApplyInput(gone, []byte("late")); applied {
+		t.Error("input after the end was taken")
+	}
+	if got := drainQueue(r.input); got != "kept" {
+		t.Errorf("the program gets %q, want what the moved client typed", got)
+	}
+	if got := r.input.len(); got != len("kept") { // taken, and not yet reported as written
+		t.Errorf("%d bytes count as waiting, want the kept ones", got)
+	}
+}
+
+// TestFence_wakesWhoWaitsForRoom pins that a dropped queue makes room for the others.
+func TestFence_wakesWhoWaitsForRoom(t *testing.T) {
+	r := newClientRegistry(nil)
+	full := newClientState(nil)
+	if applied, _ := r.ApplyInput(full, make([]byte, maxQueuedInput)); !applied {
+		t.Fatal("the fixture wants a full queue")
+	}
+	woken := make(chan bool, 1)
+	go func() { woken <- r.input.awaitRoom(t.Context(), nil, nil) }()
+	select {
+	case <-woken:
+		t.Fatal("there is no room yet")
+	case <-time.After(50 * time.Millisecond):
+	}
+	r.Fence(full)
+	select {
+	case ok := <-woken:
+		if !ok {
+			t.Error("the waiting client is told that it is gone")
+		}
+	case <-time.After(waitPatience):
+		t.Error("the other client waits on")
+	}
+}

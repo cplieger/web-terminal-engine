@@ -33,7 +33,7 @@ func TestInputQueue_order(t *testing.T) {
 	buf := []byte("one")
 	for _, s := range []string{"one", "two"} {
 		copy(buf, s)
-		if err := q.put(buf, nil, nil, false); err != nil {
+		if _, err := q.put(buf, nil, nil, false); err != nil {
 			t.Fatalf("put(%q) = %v, want nil", s, err)
 		}
 	}
@@ -46,12 +46,12 @@ func TestInputQueue_order(t *testing.T) {
 	if _, ok := q.next(); ok {
 		t.Error("next() on an empty queue reports a frame")
 	}
-	_ = q.put([]byte("three"), nil, nil, false)
+	_, _ = q.put([]byte("three"), nil, nil, false)
 	q.close()
 	if _, ok := q.next(); ok {
 		t.Error("next() after close reports a frame")
 	}
-	if err := q.put([]byte("four"), nil, nil, false); err == nil {
+	if _, err := q.put([]byte("four"), nil, nil, false); err == nil {
 		t.Error("put after close = nil error, want a refusal")
 	}
 }
@@ -71,7 +71,7 @@ func TestInputQueue_awaitRoom(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				q := newInputQueue()
-				_ = q.put(make([]byte, maxQueuedInput), nil, nil, false)
+				_, _ = q.put(make([]byte, maxQueuedInput), nil, nil, false)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				displaced := make(chan struct{})

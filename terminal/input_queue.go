@@ -35,7 +35,7 @@ type queuedInput struct {
 // waits for the program, and no reconnect adds to what waits.
 type inputQueue struct {
 	wake chan struct{} // 1-buffered: a frame to write
-	// room is closed and replaced whenever a frame is taken or the queue closes.
+	// room is closed and replaced whenever a frame leaves the queue or the queue closes.
 	room    chan struct{}
 	frames  []queuedInput
 	size    int // bytes queued or being written
@@ -48,12 +48,16 @@ func newInputQueue() *inputQueue {
 	return &inputQueue{wake: make(chan struct{}, 1), room: make(chan struct{})}
 }
 
-// put queues a copy of data. It never waits.
-func (q *inputQueue) put(data []byte, by *clientState, from *sessionState, counted bool) error {
+// put queues a copy of data, or reports false once by is cut off: it is asked under the
+// lock that drop takes, so nothing comes in behind a drop. It never waits.
+func (q *inputQueue) put(data []byte, by *clientState, from *sessionState, counted bool) (queued bool, err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
-		return errInputClosed
+		return false, errInputClosed
+	}
+	if by != nil && by.over() {
+		return false, nil
 	}
 	q.frames = append(q.frames, queuedInput{by: by, from: from, data: bytes.Clone(data), counted: counted && from != nil})
 	q.size += len(data)
@@ -66,23 +70,26 @@ func (q *inputQueue) put(data []byte, by *clientState, from *sessionState, count
 	case q.wake <- struct{}{}:
 	default:
 	}
-	return nil
+	return true, nil
 }
 
-// next takes the oldest frame and counts it on its ledger. It reports false when there
-// is none.
+// next takes the oldest frame and counts it on its ledger, passing over those whose
+// client's access has ended. It reports false when there is none.
 func (q *inputQueue) next() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.frames) == 0 {
-		return queuedInput{}, false
+	for len(q.frames) > 0 {
+		frame := q.frames[0]
+		q.frames[0] = queuedInput{}
+		q.frames = q.frames[1:]
+		q.takenLocked(&frame)
+		q.signalLocked()
+		if frame.by == nil || !frame.by.accessEnded() {
+			return frame, true
+		}
+		q.size -= len(frame.data)
 	}
-	frame := q.frames[0]
-	q.frames[0] = queuedInput{}
-	q.frames = q.frames[1:]
-	q.takenLocked(&frame)
-	q.signalLocked()
-	return frame, true
+	return queuedInput{}, false
 }
 
 // withdraw takes back every waiting frame of from, a mouse report too, which would
@@ -119,6 +126,7 @@ func (q *inputQueue) drop(by *clientState) {
 		q.takenLocked(&f)
 		return true
 	})
+	q.signalLocked()
 }
 
 // takenLocked moves a frame that leaves the queue from what waits to what is counted.

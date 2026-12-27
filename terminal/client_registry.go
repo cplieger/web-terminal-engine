@@ -352,26 +352,22 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 }
 
 // ApplyInput queues one input frame for state's ledger. applied is false, with nothing
-// queued, when another socket has taken the ledger over; the caller then ends this
+// queued, when state is cut off or another socket has its ledger; the caller then ends this
 // socket. A socket that has not resumed yet has no ledger: its input is queued but
 // counted nowhere.
 func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
-	if state.over() {
-		return false, nil
-	}
 	if sess == nil {
-		err = r.input.put(msg, state, nil, false)
-		return err == nil, err
+		return r.input.put(msg, state, nil, false)
 	}
 	sess.mu.Lock()
 	if sess.owner != state {
 		sess.mu.Unlock()
 		return false, nil
 	}
-	err = r.input.put(msg, state, sess, true)
+	applied, err = r.input.put(msg, state, sess, true)
 	sess.mu.Unlock()
-	if err != nil {
+	if !applied {
 		return false, err
 	}
 	r.mu.Lock()
@@ -383,9 +379,6 @@ func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied boo
 // ApplyUncounted is ApplyInput for best-effort input: the same check for the ledger's
 // owner, and no count.
 func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied bool, err error) {
-	if state.over() {
-		return false, nil
-	}
 	sess := state.session.Load()
 	if sess != nil {
 		sess.mu.Lock()
@@ -394,8 +387,7 @@ func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied
 			return false, nil
 		}
 	}
-	err = r.input.put(msg, state, sess, false)
-	return err == nil, err
+	return r.input.put(msg, state, sess, false)
 }
 
 // attachedSessions returns the set of sessions currently attached to a live

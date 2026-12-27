@@ -1229,7 +1229,7 @@ func (h *Handler) exitReason() string {
 // 4001. A client attaching to an already-exited session gets up to
 // exitedAttachReplayGrace for resumeServed (closed once handleResume wrote the
 // final state) before the close; a client attached at exit is closed at once.
-func (h *Handler) closeOnProcExit(ctx context.Context, ws *websocket.Conn, resumeServed <-chan struct{}) {
+func (h *Handler) closeOnProcExit(ctx, access context.Context, ws *websocket.Conn, resumeServed <-chan struct{}) {
 	alreadyExited := h.Exited()
 	select {
 	case <-ctx.Done():
@@ -1246,7 +1246,8 @@ func (h *Handler) closeOnProcExit(ctx context.Context, ws *websocket.Conn, resum
 		case <-t.C:
 		}
 	}
-	ws.Close(statusProcessExited, h.exitReason()) // #nosec G104 -- best-effort
+	code, reason := h.closeFor(access)
+	ws.Close(code, reason) // #nosec G104 -- best-effort
 }
 
 // errHandlerClosed is ensureStarted's refusal to start a child once Close has
@@ -2270,10 +2271,10 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.reportFocus()
 
 	defer func() {
-		hold := h.registry.Remove(ws)
-		if state.fenced.Load() {
-			h.resizeToOwner("size owner cut off")
+		if state.accessEnded() {
+			h.cutOff(state) // the read loop can see the end before endAccess runs
 		}
+		hold := h.registry.Remove(ws)
 		// A departing client can drop the session's focus to nobody, and it
 		// emits no focus-out of its own on the way out.
 		h.reportFocus()
@@ -2307,7 +2308,7 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	resumeServed := make(chan struct{})
 	var resumeOnce sync.Once
 	markResumeServed := func() { resumeOnce.Do(func() { close(resumeServed) }) }
-	go h.closeOnProcExit(ctx, ws, resumeServed)
+	go h.closeOnProcExit(ctx, r.Context(), ws, resumeServed)
 
 	// Read input from this client and write to the shared PTY.
 	h.clientReadLoop(ctx, ws, state, markResumeServed)

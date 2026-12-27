@@ -8,12 +8,16 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // newTestReap builds a reap domain with a captured logger, matching what
@@ -60,7 +64,7 @@ func startMarked(t *testing.T, s *sessionReap, script string) *exec.Cmd {
 	t.Cleanup(func() {
 		// Debian's dash 0.5.12 forks even a lone `sleep 60`, so a one-pass
 		// kill races the shell's fork and orphans the sleep.
-		s.killUntilGone(reapKill)
+		s.killUntilGone(s.kill)
 		if left := reapFindByMarker(s.marker); len(left) != 0 {
 			t.Errorf("marked tree still alive after cleanup: %v", left)
 		}
@@ -332,8 +336,7 @@ func TestReapTeardownSIGTERMsAChildBornInTheSettleWindow(t *testing.T) {
 	}
 }
 
-// A failed SIGKILL send must leave the pid owed: recording it as signalled
-// would make the next scan look settled and return with the process alive.
+// A failed SIGKILL send must leave the pid owed, or the process stays alive.
 func TestReapKillRetriesAFailedSend(t *testing.T) {
 	t.Parallel()
 	s, rec := newTestReap(t)
@@ -346,7 +349,7 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 		if attempts == 1 {
 			return false
 		}
-		return reapKill(p)
+		return s.kill(p)
 	})
 
 	if left := reapFindByMarker(s.marker); len(left) != 0 {
@@ -403,8 +406,8 @@ func TestReapKillReportsAMemberThatOutlivesAnAcceptedKill(t *testing.T) {
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
 		t.Errorf("forced = %v, want only %d", forced, pid)
 	}
-	if sends != 1 {
-		t.Errorf("sends = %d, want 1: an accepted kill is not resent", sends)
+	if sends != reapKillRounds {
+		t.Errorf("sends = %d, want one in each of %d rounds: a new member can have a killed one's pid", sends, reapKillRounds)
 	}
 	attrs, ok := rec.find("terminal: session reap could not end escaped processes")
 	if !ok {
@@ -576,6 +579,122 @@ func TestReapAliveRejectsAPidOutsideTheDomain(t *testing.T) {
 	}
 	if reapAlive(os.Getpid(), "") {
 		t.Fatal("an empty marker matched a process; that would make every domain universal")
+	}
+}
+
+// startStranger runs a process no session owns: it carries no marker, as a
+// process that took over a member's pid does.
+func startStranger(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start stranger: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	return cmd
+}
+
+// requireUntouched fails when a signal reached cmd's process. It ends the
+// process with SIGUSR1 and reads what ended it: the first fatal signal counts.
+func requireUntouched(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	if err := cmd.Process.Signal(unix.SIGUSR1); err != nil {
+		t.Fatalf("signal the stranger: %v", err)
+	}
+	if got := endedBy(t, cmd); got != unix.SIGUSR1 {
+		t.Errorf("a process of another owner was ended by %v", got)
+	}
+}
+
+// endedBy waits for cmd's process and returns the signal that ended it.
+func endedBy(t *testing.T, cmd *exec.Cmd) unix.Signal {
+	t.Helper()
+	_ = cmd.Wait()
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		t.Fatalf("the process ended with %v, want a signal", cmd.ProcessState)
+	}
+	return status.Signal()
+}
+
+// pidfdsOf counts the descriptors of this process that pin pid.
+func pidfdsOf(pid int) int {
+	files, _ := filepath.Glob("/proc/self/fdinfo/*")
+	n := 0
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), "\nPid:\t"+strconv.Itoa(pid)+"\n") {
+			n++
+		}
+	}
+	return n
+}
+
+// Between the scan and the signal a member can exit and its pid can go to
+// another process. The signal must look again, or it ends that one.
+func TestReapSignalSparesAPidThatChangedHands(t *testing.T) {
+	s, _ := newTestReap(t)
+	for name, signal := range map[string]func(int) bool{
+		"SIGTERM": s.term,
+		"SIGKILL": s.kill,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stranger := startStranger(t)
+			if signal(stranger.Process.Pid) {
+				t.Error("the signal was reported as sent")
+			}
+			requireUntouched(t, stranger)
+		})
+	}
+}
+
+// Asked before the pidfd is open, membership could be about a process that is
+// gone when the pidfd opens on its pid's next owner.
+func TestSignalMemberPinsBeforeItAsks(t *testing.T) {
+	p := startStranger(t)
+	pid := p.Process.Pid
+	before := pidfdsOf(pid) // os/exec holds one of its own
+	during := 0
+	sent := signalMember(pid, unix.SIGTERM, func(int) bool {
+		during = pidfdsOf(pid)
+		return false
+	})
+	if during != before+1 {
+		t.Errorf("pidfds while membership is asked = %d, want %d", during, before+1)
+	}
+	if after := pidfdsOf(pid); after != before {
+		t.Errorf("pidfds afterwards = %d, want %d: one is left open", after, before)
+	}
+	if sent {
+		t.Error("the signal was reported as sent")
+	}
+	requireUntouched(t, p)
+}
+
+// A read that failed because this process had no descriptor left says nothing
+// about the pid: taken for "outside", a member would be left running.
+func TestReadFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want reapState
+	}{
+		{unix.ENOENT, reapOutside},
+		{unix.ESRCH, reapOutside},
+		{unix.EACCES, reapOutside},
+		{unix.EPERM, reapOutside},
+		{unix.EMFILE, reapUnsettled},
+		{unix.ENFILE, reapUnsettled},
+		{unix.ENOMEM, reapUnsettled},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			if got := readFailed(&os.PathError{Op: "open", Path: "/proc/1/environ", Err: tc.err}); got != tc.want {
+				t.Errorf("readFailed = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -808,9 +927,9 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 	script := map[int][]reapState{
 		1: {reapMember},
 		2: {reapOutside},
-		3: {reapExecing, reapExecing, reapMember},
-		4: {reapExecing, reapOutside},
-		5: {reapExecing},
+		3: {reapUnsettled, reapUnsettled, reapMember},
+		4: {reapUnsettled, reapOutside},
+		5: {reapUnsettled},
 	}
 	calls := map[int]int{}
 	classify := func(pid int) reapState {

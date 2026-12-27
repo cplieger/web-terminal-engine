@@ -96,7 +96,7 @@ func (s *sessionReap) teardownOnce() {
 	survivors := len(members)
 	var termed []int
 	for _, pid := range members {
-		if reapTerm(pid) {
+		if s.term(pid) {
 			termed = append(termed, pid)
 		}
 	}
@@ -104,7 +104,7 @@ func (s *sessionReap) teardownOnce() {
 	// Unconditional: a SIGTERM handler can fork and then exit, so the snapshot
 	// draining proves nothing about the domain.
 	s.waitGone(members, containGrace)
-	forced := s.killUntilGone(reapKill)
+	forced := s.killUntilGone(s.kill)
 
 	// Logged only when something was reclaimed.
 	s.log.Warn("terminal: session reap reclaimed escaped processes",
@@ -118,11 +118,11 @@ func (s *sessionReap) teardownOnce() {
 // killUntilGone SIGKILLs every member through kill and rescans until a scan
 // finds the domain empty, for at most reapKillRounds rounds, and returns every
 // pid it found alive. A member can fork between scan and kill, and an accepted
-// signal is not an exit, so only an empty scan returns early. Logs what it
-// could not end.
+// signal is not an exit, so only an empty scan returns early. Each round
+// signals all it finds: a new member can have the pid of one killed before.
+// Logs what it could not end.
 func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]struct{}) {
 	forced = map[int]struct{}{}
-	sent := map[int]struct{}{}
 	for range reapKillRounds {
 		left := reapFindByMarker(s.marker)
 		if len(left) == 0 {
@@ -130,9 +130,7 @@ func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]str
 		}
 		for _, pid := range left {
 			forced[pid] = struct{}{}
-			if _, done := sent[pid]; !done && kill(pid) {
-				sent[pid] = struct{}{}
-			}
+			kill(pid)
 		}
 		s.waitGone(left, containGrace)
 	}

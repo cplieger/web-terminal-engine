@@ -98,6 +98,18 @@ func (q *inputQueue) withdraw(from *sessionState, sent uint64) (ack uint64) {
 	if held := from.received.Load() + uint64(from.waiting); sent < held { // #nosec G115 -- never negative
 		return held
 	}
+	q.dropLocked(from)
+	return from.received.Load()
+}
+
+// drop discards every waiting frame of from.
+func (q *inputQueue) drop(from *sessionState) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.dropLocked(from)
+}
+
+func (q *inputQueue) dropLocked(from *sessionState) {
 	q.frames = slices.DeleteFunc(q.frames, func(f queuedInput) bool {
 		if f.from != from {
 			return false
@@ -106,7 +118,6 @@ func (q *inputQueue) withdraw(from *sessionState, sent uint64) (ack uint64) {
 		return true
 	})
 	from.waiting = 0
-	return from.received.Load()
 }
 
 // wrote ends the write of the n bytes of a frame next returned.

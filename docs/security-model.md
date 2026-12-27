@@ -4,7 +4,7 @@ This page covers what the engine protects on its own and what your server must a
 
 ## What your server must add
 
-The engine authenticates no one. It checks that a WebSocket comes from an allowed page origin, and nothing else. Put your own login in front of every route it serves, or keep the server on a private network.
+The engine authenticates no one. It checks that a WebSocket comes from an allowed page origin, and nothing else. Put your own login in front of every route it serves, or keep the server on a private network. [Signing in](sign-in.md) shows how that login ends an open connection.
 
 `WithCreateGate(mw)` wraps the whole session REST handler in your own middleware, so the middleware must pick out the create request itself. Each `POST /api/sessions` starts a process, so a rate limit on that request is worth having.
 

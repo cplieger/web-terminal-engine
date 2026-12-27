@@ -156,6 +156,8 @@ const (
 	// ctlTypeEphemeralInput carries best-effort input outside the resume ledger
 	// (ephemeralInputControl).
 	ctlTypeEphemeralInput = "ephemeralInput"
+	// visible says whether the client's page is in front, for WithUse.
+	ctlTypeVisible = "visible"
 	// maxLoggedControlTypeBytes bounds the client-chosen type an unrecognized
 	// control logs; every real control type is under 16 bytes.
 	maxLoggedControlTypeBytes = 32
@@ -222,6 +224,9 @@ type handlerConfig struct {
 	logger        *slog.Logger
 	originPolicy  *OriginPolicy
 	onProcessExit func(error)
+	// accessEnded is WithAccessEnded's, use WithUse's or nil.
+	accessEnded func(cause error) bool
+	use         func(r *http.Request, use Use)
 	// errs writes the origin refusal; a manager that builds the handler
 	// replaces the default with its own.
 	errs  ErrorResponder
@@ -386,6 +391,12 @@ type clientState struct {
 	attachSeq uint64
 	// focused is guarded by clientRegistry.mu and feeds AnyClientFocused.
 	focused bool
+	// typed, visible and wasVisible feed WithUse's reports.
+	typed      atomic.Bool
+	visible    atomic.Bool
+	wasVisible atomic.Bool
+	// readOnly is WithReadOnly's mark, set before the read loop starts.
+	readOnly bool
 	// claimed is the sentBytes of the last resume, the read loop's alone.
 	claimed uint64
 	// displaced closes when fenced is set.
@@ -598,6 +609,7 @@ func NewHandler(command []string, opts ...Option) *Handler {
 		startBound:         defaultStartBound,
 		logger:             slog.Default(),
 		errs:               writeError,
+		accessEnded:        func(error) bool { return false },
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -1934,7 +1946,9 @@ func (h *Handler) sweepAcks() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for ws, ack := range targets {
-		ws.Write(ctx, websocket.MessageBinary, encodeAckOnly(ack)) //nolint:errcheck // best-effort
+		if state := h.registry.State(ws); state != nil {
+			send(ctx, ws, state, encodeAckOnly(ack))
+		}
 	}
 }
 
@@ -2133,7 +2147,7 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, gen, f
 	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, p := range payloads {
-		ws.Write(writeCtx, websocket.MessageBinary, withClientAck(p, ack)) //nolint:errcheck // best-effort
+		send(writeCtx, ws, st, withClientAck(p, ack))
 	}
 	return ack, true
 }
@@ -2208,6 +2222,8 @@ type controlMsg struct {
 	// focused. A plain bool, because the client always writes the field and a
 	// missing one reading as unfocused needs no separate arm.
 	Focused bool `json:"focused,omitempty"`
+	// Visible carries a `visible` control, as Focused does a `focus` one.
+	Visible bool `json:"visible,omitempty"`
 	// GridFrames (resume only) declares the client decodes grid frames (type 8);
 	// a client that never declares it is never sent one.
 	GridFrames bool `json:"gridFrames,omitempty"`
@@ -2233,6 +2249,7 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	// Register this client.
 	state := h.registry.Add(ws)
+	state.readOnly = isReadOnly(r.Context())
 	// The next flush sends this client the whole window, even if it never
 	// resumes; its modes and title follow from its own record (announceTo).
 	h.mu.Lock()
@@ -2257,13 +2274,20 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 		ws.Close(code, reason) // #nosec G104 -- best-effort
 	}()
 
-	// Cancellable context tied to the client's request — pingLoop
-	// will cancel it if the WS becomes unresponsive (Jacobson/Karels
-	// RTO timeout). The read loop below exits when ctx is canceled
-	// because ws.Read() honors ctx cancellation.
-	ctx, cancel := context.WithCancel(r.Context())
+	// pingLoop cancels ctx if the WS becomes unresponsive (Jacobson/Karels RTO
+	// timeout), and the read loop below exits then, because ws.Read honors it. It
+	// does not end with the request's own context, which would drop the socket
+	// before endAccess has told the client why.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
+	defer context.AfterFunc(r.Context(), func() {
+		h.endAccess(ws, state, context.Cause(r.Context()))
+		cancel()
+	})()
 	go pingLoop(ctx, cancel, ws, h.cfg.logger)
+	if h.cfg.use != nil {
+		go h.reportUse(ctx, r, state)
+	}
 
 	// Close promptly with 4001 when the child process exits, so the client can
 	// distinguish "process ended" from a transient drop (see closeOnProcExit
@@ -2327,6 +2351,9 @@ func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, sta
 		}
 		// Parse-fallback: fall through and deliver the WHOLE frame as input.
 	}
+	if state.readOnly {
+		return armed, true // uncounted, so the client's window closes by itself
+	}
 	applied, err := h.writeInput(ctx, state, msg)
 	if err != nil {
 		if errors.Is(err, errHandlerClosed) {
@@ -2339,6 +2366,7 @@ func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, sta
 	if !applied {
 		return armed, false
 	}
+	state.typed.Store(true)
 	if h.registry.Claim(state) {
 		h.resizeToOwner("size owner typed")
 	}
@@ -2544,7 +2572,7 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 	ack := state.lastAckSent.Load()
 	state.writeMu.Lock()
 	defer state.writeMu.Unlock()
-	ws.Write(ctx, websocket.MessageBinary, encodeScrollMsg(ack, firstIndex, lines)) //nolint:errcheck // best-effort
+	send(ctx, ws, state, encodeScrollMsg(ack, firstIndex, lines))
 }
 
 // handleControl dispatches one client control message (binary sentinel payload
@@ -2565,19 +2593,28 @@ func (h *Handler) handleControl(ws *websocket.Conn, state *clientState, payload 
 		return h.resumeControl(ws, state, &c, d, onResumeServed)
 	case ctlTypeResize:
 		d.known = true
-		d.closed = h.handleResize(state, c.Cols, c.Rows)
+		if !state.readOnly {
+			d.closed = h.handleResize(state, c.Cols, c.Rows)
+		}
 	case ctlTypePing:
 		d.known = true
-		h.handlePing(ws)
+		h.handlePing(ws, state)
 	case ctlTypeHistory:
 		d.known = true
 		h.historyControl(ws, state, &c)
 	case ctlTypeFocus:
 		d.known = true
-		h.focusControl(state, c.Focused)
+		if !state.readOnly {
+			h.focusControl(state, c.Focused)
+		}
 	case ctlTypeEphemeralInput:
 		d.known = true
-		h.ephemeralInputControl(state, &c)
+		if !state.readOnly {
+			h.ephemeralInputControl(state, &c)
+		}
+	case ctlTypeVisible:
+		d.known = true
+		h.visibleControl(state, c.Visible)
 	case ctlTypeUpgrade:
 		// The v4 transition control: recognizing it is what latches typed
 		// framing in the read loop; nothing else to do.
@@ -2594,10 +2631,10 @@ func (h *Handler) handleControl(ws *websocket.Conn, state *clientState, payload 
 // idle-but-healthy socket from one iOS froze during sleep; the pong (or
 // any other frame) clears its probe. Best-effort: a write failure means
 // the socket is already gone, which the client's probe timeout will catch.
-func (*Handler) handlePing(ws *websocket.Conn) {
+func (*Handler) handlePing(ws *websocket.Conn, state *clientState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws.Write(ctx, websocket.MessageBinary, encodePongMsg()) //nolint:errcheck // best-effort liveness reply
+	send(ctx, ws, state, encodePongMsg())
 }
 
 // testResumeBatchHold, when non-nil, is invoked by handleResume after its
@@ -2768,8 +2805,8 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// resumeAck first, so the client trims its outbox and learns the history
 	// bounds before the replay lands. This handler always serves focus and
 	// ephemeral input, WithKeepUnfocused included.
-	flags := resumeAckFlags{LedgerLost: ledgerLost, HistoryPaging: paging, ServerFocus: true, EphemeralInput: true}
-	ws.Write(ctx, websocket.MessageBinary, encodeResumeAck(ack, h.bootEpoch, committed, oldest, flags)) //nolint:errcheck // best-effort
+	flags := resumeAckFlags{LedgerLost: ledgerLost, HistoryPaging: paging, ServerFocus: true, EphemeralInput: true, ReadOnly: state.readOnly}
+	send(ctx, ws, state, encodeResumeAck(ack, h.bootEpoch, committed, oldest, flags))
 	state.lastAckSent.Store(ack)
 
 	// A resume announces every lead frame again, ahead of the window and replay.
@@ -2777,14 +2814,14 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	state.modesTold.Store(0)
 	state.titleTold.Store(0)
 	for _, f := range announceTo(state, &ann, nil) {
-		ws.Write(ctx, websocket.MessageBinary, withClientAck(f, ack)) //nolint:errcheck // best-effort
+		send(ctx, ws, state, withClientAck(f, ack))
 	}
 	// A client that missed a width change or an ED3 still holds lines below
 	// the floor; the supersede drops them before the replay lands. Every resume
 	// carries it: haveThrough says nothing of the lines below it, and an ED3
 	// flagged to this socket before its resume ends here, at 0 too.
 	if state.supersedeFrames.Load() {
-		ws.Write(ctx, websocket.MessageBinary, encodeSupersedeMsg(ack, supersedeMap{below: floor, complete: floorComplete})) //nolint:errcheck // best-effort
+		send(ctx, ws, state, encodeSupersedeMsg(ack, supersedeMap{below: floor, complete: floorComplete}))
 	}
 	state.historyFloor = floor
 
@@ -2795,7 +2832,7 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 		for i := 0; i < len(replay); i += replayChunk {
 			end := min(i+replayChunk, len(replay))
 			payload := encodeScrollMsg(ack, firstAbs+uint64(i), replay[i:end])
-			ws.Write(ctx, websocket.MessageBinary, payload) //nolint:errcheck // best-effort
+			send(ctx, ws, state, payload)
 		}
 	}
 
@@ -2805,9 +2842,9 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// of alt the window goes first to clear a stale alt flag.
 	if winAlt {
 		replayHistory()
-		ws.Write(ctx, websocket.MessageBinary, windowPayload) //nolint:errcheck // best-effort
+		send(ctx, ws, state, windowPayload)
 	} else {
-		ws.Write(ctx, websocket.MessageBinary, windowPayload) //nolint:errcheck // best-effort
+		send(ctx, ws, state, windowPayload)
 		replayHistory()
 	}
 

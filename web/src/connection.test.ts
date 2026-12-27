@@ -1722,8 +1722,9 @@ describe("connection: v4 typed-framing negotiation (see WIRE_PROTOCOL_VERSION in
     const after = sendLog(sock).slice(sendsBefore);
     expect(after[0]?.kind).toBe("text"); // the upgrade transition, FIRST
     expect(JSON.parse(after[0]!.text!)).toEqual({ type: "upgrade" });
-    expect(after[1]?.kind).toBe("input"); // retransmit follows the latch
-    expect(after[1]?.bytes).toEqual([1, 2, 3]);
+    expect(JSON.parse(after[1]!.text!)).toMatchObject({ type: "visible" });
+    expect(after[2]?.kind).toBe("input"); // retransmit follows the latch
+    expect(after[2]?.bytes).toEqual([1, 2, 3]);
 
     cols = 100;
     conn.sendResize();
@@ -2074,11 +2075,11 @@ describe("connection: a socket's input waits for its first size", () => {
     sock.fireOpen();
     sock.fireMessage(resumeAckFrame());
     conn.sendBinary(new TextEncoder().encode("ls\r"));
-    expect(wireLog(sock)).toEqual(["resume"]);
+    expect(wireLog(sock)).toEqual(["resume", "visible"]);
 
     conn.sendResize();
 
-    expect(wireLog(sock)).toEqual(["resume", "resize", "ls\r"]);
+    expect(wireLog(sock)).toEqual(["resume", "visible", "resize", "ls\r"]);
     expect(onInputReady).toHaveBeenCalledExactlyOnceWith({ cols: 120, rows: 40 });
   });
 
@@ -2130,7 +2131,7 @@ describe("connection: a socket's input waits for its first size", () => {
     second.fireMessage(resumeAckFrame(999));
 
     expect(onServerRestart).toHaveBeenCalledTimes(1);
-    expect(wireLog(second)).toEqual(["resize", "resume", "make\r"]);
+    expect(wireLog(second)).toEqual(["resize", "resume", "visible", "make\r"]);
   });
 
   it("puts input queued before the open after the open's size and the resume", () => {
@@ -2141,7 +2142,7 @@ describe("connection: a socket's input waits for its first size", () => {
     sock.fireOpen();
     sock.fireMessage(resumeAckFrame());
 
-    expect(wireLog(sock)).toEqual(["resize", "resume", "a"]);
+    expect(wireLog(sock)).toEqual(["resize", "resume", "visible", "a"]);
   });
 });
 

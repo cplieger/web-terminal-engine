@@ -95,6 +95,34 @@ func (r *clientRegistry) Remove(ws *websocket.Conn) (hold uint64) {
 	return hold
 }
 
+// Fence ends state's part in the session while its socket is still open: its input is
+// refused from here on, what waits of it is dropped, and nothing more is sent to it.
+func (r *clientRegistry) Fence(state *clientState) {
+	sess := state.session.Load()
+	if sess == nil {
+		if !state.fenced.Swap(true) {
+			close(state.displaced)
+		}
+		return
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if !state.fenced.Swap(true) {
+		close(state.displaced)
+	}
+	if sess.owner == state {
+		sess.owner = nil
+		r.input.drop(sess)
+	}
+}
+
+// State returns the state of a connected client, or nil.
+func (r *clientRegistry) State(ws *websocket.Conn) *clientState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.clients[ws]
+}
+
 // EndHold drops the held sender Remove reported as hold, if it is still held.
 func (r *clientRegistry) EndHold(hold uint64) {
 	r.mu.Lock()
@@ -319,8 +347,9 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	}
 	if sess.owner != nil && sess.owner != state {
 		displaced = sess.owner
-		displaced.fenced.Store(true)
-		close(displaced.displaced)
+		if !displaced.fenced.Swap(true) {
+			close(displaced.displaced)
+		}
 	}
 	sess.owner = state
 	ack = r.input.withdraw(sess, state.claimed)
@@ -334,6 +363,9 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 // counted nowhere.
 func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
+	if state.fenced.Load() {
+		return false, nil
+	}
 	if sess == nil {
 		err = r.input.put(msg, nil, false)
 		return err == nil, err

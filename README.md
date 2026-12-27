@@ -137,6 +137,7 @@ The engine reads these sequences and does nothing with them:
 - [Sessions and processes](docs/sessions.md) covers the session manager, its routes, statuses and process cleanup.
 - [Restoring sessions](docs/session-restore.md) covers saving the session set and bringing it back after a restart.
 - [Program resume](docs/program-resume.md) covers the commands programs report over OSC 7577, their records and how to resume them.
+- [Signing in](docs/sign-in.md) covers how your login ends a connection, lets one only read, and hears of use.
 - [Security for embedders](docs/security-model.md) covers origins, session ids, caching, logs and program resume tokens.
 - [Scrollback and reconnect](docs/scrollback.md) covers history depth, paging, re-wrapping on a width change and restoring after a reload.
 - [Colors, links and input](docs/rendering.md) covers the palette, contrast, character width, links, keyboard and mouse.

@@ -1,0 +1,130 @@
+package terminal
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/cplieger/web-terminal-engine/v6/vt"
+)
+
+// statusAccessEnded closes a connection whose sign-in is over (WithAccessEnded). The
+// program runs on, and the client stays away until its page connects it again.
+const statusAccessEnded websocket.StatusCode = 4401
+
+// accessEndedReason is that close's reason: never the cause's own text.
+const accessEndedReason = "access ended"
+
+// WithAccessEnded names the cause that means "this sign-in is over". A connection lives
+// as long as the context of the request that opened it: when that context ends, for any
+// cause, the engine takes no more input from the client and sends it no more frames. If
+// ended reports true for the context's cause (context.Cause), the client gets the close
+// code 4401 and knows to ask for a sign-in; otherwise it sees a lost connection. A
+// middleware that holds the request open for a sign-in, such as one that cancels the
+// request's context when the session is revoked, needs nothing else.
+func WithAccessEnded(ended func(cause error) bool) Option {
+	return func(c *handlerConfig) {
+		if ended != nil {
+			c.accessEnded = ended
+		}
+	}
+}
+
+type readOnlyKey struct{}
+
+// WithReadOnly marks the context of a request whose connection may read the terminal and
+// not type into it. Such a client gets every frame; its input, mouse reports, focus and
+// size are dropped, and its resumeAck says so. Set it in the middleware that decides who
+// may do what, before the terminal's handler runs.
+func WithReadOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlyKey{}, true)
+}
+
+func isReadOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(readOnlyKey{}).(bool)
+	return v
+}
+
+// Use is what happened on one connection since the last report (WithUse). All false is a
+// connection that is only open.
+type Use struct {
+	Typed   bool // the server took input from it
+	Visible bool // its page was in front, by the page's own word
+	Working bool // the program reports that it works
+}
+
+// useInterval is a variable so that a test can shorten it.
+var useInterval = time.Minute
+
+// WithUse calls report once a minute for each open connection, with the request that
+// opened it, so that an app can count what it calls use against the person's sign-in.
+// Calls for one connection never overlap; keep report short.
+func WithUse(report func(r *http.Request, use Use)) Option {
+	return func(c *handlerConfig) {
+		if report != nil {
+			c.use = report
+		}
+	}
+}
+
+// reportUse is one connection's WithUse loop.
+func (h *Handler) reportUse(ctx context.Context, r *http.Request, state *clientState) {
+	t := time.NewTicker(useInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			visible := state.visible.Load()
+			h.cfg.use(r, Use{
+				Typed:   state.typed.Swap(false),
+				Visible: state.wasVisible.Swap(visible) || visible,
+				Working: h.working(),
+			})
+		}
+	}
+}
+
+// working reports whether the program says that it works: by OSC 7501 once it speaks
+// that, else by OSC 9;4 progress.
+func (h *Handler) working() bool {
+	if h.Exited() {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.screen.ProgramReported() {
+		return h.screen.ProgramStatus().State == vt.ProgramStateWorking
+	}
+	status, _ := progressStatus(h.screen.Progress)
+	return status == StatusWorking
+}
+
+// visibleControl records whether the client's page is in front.
+func (*Handler) visibleControl(state *clientState, visible bool) {
+	state.visible.Store(visible)
+	if visible {
+		state.wasVisible.Store(true)
+	}
+}
+
+// endAccess cuts a client off whose request's context has ended with cause: nothing it
+// sends counts any more, no frame begins for it, and then its socket goes.
+func (h *Handler) endAccess(ws *websocket.Conn, state *clientState, cause error) {
+	h.registry.Fence(state)
+	if h.cfg.accessEnded(cause) {
+		h.cfg.logger.Info("terminal: a connection's access ended")
+		ws.Close(statusAccessEnded, accessEndedReason) // #nosec G104 -- best-effort
+	}
+}
+
+// send writes one frame to a client, best effort, and nothing once the client is fenced.
+// A nil state (writeClientPayloads) is written ungated.
+func send(ctx context.Context, ws *websocket.Conn, state *clientState, frame []byte) {
+	if state != nil && state.fenced.Load() {
+		return
+	}
+	ws.Write(ctx, websocket.MessageBinary, frame) //nolint:errcheck // best-effort
+}

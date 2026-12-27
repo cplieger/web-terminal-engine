@@ -73,6 +73,10 @@ export const PROCESS_EXITED_CLOSE_CODE = 4001;
  *  like 4001 it is definitive and takes the no-reconnect path. */
 export const SESSION_UNKNOWN_CLOSE_CODE = 4004;
 
+/** The server's close code for "the sign-in behind this connection is over"
+ *  (terminal/access.go statusAccessEnded). The session and its program go on. */
+export const ACCESS_ENDED_CLOSE_CODE = 4401;
+
 /**
  * An input whose bytes depend on the mode state (a key press, a bracketed
  * paste), encoded by the connection when it is sent.
@@ -394,6 +398,24 @@ export interface ConnectionCallbacks {
    */
   onProcessExit?(close: { readonly code: number; readonly reason: string }): void;
   /**
+   * Fired instead of onClose when the sign-in behind the connection is over
+   * (ACCESS_ENDED_CLOSE_CODE). What was typed and not yet acknowledged is gone, so
+   * nothing of one person runs in the shell of the next one at this device. The session
+   * goes on; no reconnect follows until connect(), which the page calls after a sign-in.
+   * Unwired, the close is a lost connection.
+   */
+  onAccessEnded?(): void;
+  /**
+   * Asked before a reconnect whenever the last try did not open: a browser does not say
+   * why a server refused a WebSocket, and a sign-in that has run out is one reason.
+   * `true` tries again. `false` stops, as after onAccessEnded and without calling it,
+   * until connect(). A rejection counts as `true`.
+   */
+  beforeReconnect?(): Promise<boolean>;
+  /** Fired with each resumeAck: whether this connection may read and not type. Input is
+   *  dropped while it is true. */
+  onReadOnly?(readOnly: boolean): void;
+  /**
    * Fired at most once per resumeAck when the server restarted under something
    * this client held: the bound store discarded its content (another process's,
    * or restored and not confirmed, see `LineStore.applyResumeAck`), input queued
@@ -677,6 +699,11 @@ export function createConnection(
   let history: HistoryState = newHistoryState();
 
   let caps: ServerCaps = { ephemeralInput: false, serverFocus: false };
+  let readOnly = false;
+  // The sign-in is over: input is dropped until the page connects again.
+  let accessOver = false;
+  // Whether the last connect() reached an open socket (beforeReconnect).
+  let opened = true;
 
   // onPendingInput's throttle: a zero edge or another session's count reports at
   // once, one session's count between two non-zero values at most every
@@ -749,7 +776,7 @@ export function createConnection(
   }
 
   function sendBinary(input: Uint8Array | DeferredInput): boolean {
-    if (isDisposed()) {
+    if (isDisposed() || readOnly || accessOver) {
       return false;
     }
     const st = activeState();
@@ -998,6 +1025,12 @@ export function createConnection(
     sendControl({ type: "focus", focused });
   }
 
+  // Whether the page is in front: the server may count it as use.
+  function reportVisible(): void {
+    sendControl({ type: "visible", visible: document.visibilityState !== "hidden" });
+  }
+  document.addEventListener("visibilitychange", reportVisible);
+
   function sendControl(msg: ControlMessage): void {
     if (connState.status !== "connected") {
       return;
@@ -1136,10 +1169,42 @@ export function createConnection(
     const step = nextBackoffDelay(reconnectDelay);
     reconnectDelay = step.nextBaseMs;
     const timer = setTimeout(() => {
-      connState = { status: "disconnected" };
-      connect();
+      if (opened || cb.beforeReconnect === undefined) {
+        connState = { status: "disconnected" };
+        connect();
+        return;
+      }
+      void cb
+        .beforeReconnect()
+        .catch(() => true)
+        .then((again) => {
+          if (connState !== waiting) {
+            return; // cancelled, or connected by other means meanwhile
+          }
+          if (again) {
+            connState = { status: "disconnected" };
+            connect();
+          } else {
+            endAccess();
+          }
+        });
     }, step.scheduledMs);
-    connState = { status: "reconnecting", timer };
+    const waiting: ConnState = { status: "reconnecting", timer };
+    connState = waiting;
+  }
+
+  // The next person at this device can be another one: what this one typed and the
+  // server has not taken is dropped.
+  function endAccess(): void {
+    connState = { status: "ended" };
+    accessOver = true;
+    dropTyped(activeState());
+  }
+
+  // The counts start over, so the next resume is a new sender's.
+  function dropTyped(st: ResumeState): void {
+    dropInputForDeadProcess(st);
+    st.sender = null;
   }
 
   function cancelScheduledReconnect(): void {
@@ -1422,6 +1487,8 @@ export function createConnection(
       }
     }
     const mine = ++attempt;
+    opened = false;
+    accessOver = false;
     // A pending backoff timer would otherwise fire later and spawn a SECOND
     // socket beside the one created below, with the first one's listeners bound.
     cancelScheduledReconnect();
@@ -1486,6 +1553,7 @@ export function createConnection(
       "open",
       () => {
         clearTimeout(timeoutId);
+        opened = true;
         // The size goes BEFORE the resume: the server applies a resize the
         // moment it decodes it, so the snapshot and replay come back at THIS
         // client's geometry. The resume still precedes every TEXT frame (the
@@ -1734,6 +1802,15 @@ export function createConnection(
         };
         focusReported = null;
         setClientFocus(clientFocused);
+        reportVisible();
+        readOnly = msg.readOnly === true;
+        if (readOnly) {
+          dropTyped(st);
+        }
+        cb.onReadOnly?.(readOnly);
+        if (!current()) {
+          return;
+        }
         if (typeof msg.committed === "number" && typeof msg.oldestIndex === "number") {
           renderer.noteResumeBounds(msg.oldestIndex);
           cb.onResumeBounds?.(msg.committed, msg.oldestIndex);
@@ -1886,6 +1963,11 @@ export function createConnection(
           });
           return;
         }
+        if (ev.code === ACCESS_ENDED_CLOSE_CODE && cb.onAccessEnded) {
+          endAccess();
+          cb.onAccessEnded();
+          return;
+        }
         connState = { status: "disconnected" };
         cb.onClose();
         if (isDisposed()) {
@@ -1913,6 +1995,7 @@ export function createConnection(
       return;
     }
     disposed = true;
+    document.removeEventListener("visibilitychange", reportVisible);
     if (connState.status === "connecting" || connState.status === "connected") {
       const { sock, abort } = connState;
       try {

@@ -133,6 +133,8 @@ export interface ResumeAckMessage {
    * input rather than dropping the report.
    */
   ephemeralInput?: boolean;
+  /** This connection may read the terminal and not type into it. */
+  readOnly?: boolean;
   /**
    * The server's wire-protocol revision (absent on older servers). A value
    * outside the client's supported range fires `onWireVersionMismatch`, so the
@@ -336,6 +338,11 @@ export type ControlMessage =
    * Sent only to a server that declared `ephemeralInput`.
    */
   | { type: "ephemeralInput"; data: string }
+  /**
+   * Whether this page is in front, for a server that counts it as use. Sent after each
+   * resume and at each change; a server that does not serve it ignores it.
+   */
+  | { type: "visible"; visible: boolean }
   /**
    * v4 typed-framing transition (see WIRE_PROTOCOL_VERSION in
    * wire-compatibility.ts): the first

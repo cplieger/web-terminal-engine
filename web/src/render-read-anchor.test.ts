@@ -528,6 +528,20 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(screenPosOf(rowAt(BELOW + 30)!)).toBe(0);
     });
 
+    it("holds the line when the host puts an alternate screen up and takes it down", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics(); // arms the line the reader is on
+      expect(render.pendingRestoreAbs()).toBe(60);
+      for (const altActive of [true, false]) {
+        render
+          .boundStore()
+          .applyScreen({ ...screenMsg(OLD_ROWS, windowRows("w"), [0, 1, 2, 3]), altActive });
+        render.rebuild();
+        pump();
+      }
+      expect(screenPosOf(rowAt(60)!)).toBe(0);
+    });
+
     it("holds the line, or the bottom, over a time off the screen", () => {
       userScrollTo(rowAt(60)!.offsetTop);
       render.setShown!(false);

@@ -1218,6 +1218,7 @@ func TestXTSAVERESTORE_NotCursorOrRegion(t *testing.T) {
 // XTVERSION (CSI > q) is answered with a generic name.
 func TestXTVERSION_Answered(t *testing.T) {
 	s := New(5, 20)
+	s.AllowScreenReport = true
 	s.Write([]byte("\x1b[>q"))
 	if got, want := string(s.response), "\x1bP>|web-terminal-engine\x1b\\"; got != want {
 		t.Errorf("CSI >q = %q, want %q", got, want)

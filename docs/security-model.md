@@ -78,9 +78,11 @@ The engine keeps the answers to these queries off for that reason:
 
 - The window title report (XTWINOPS 21) and the icon label report (XTWINOPS 20) repeat a text that the shown text can set just before.
 - The color answers (OSC 4, 5 and 10 to 19) hold digits that the shown text can set just before. They also hold slashes, so a shell takes the answer for the path of a program in the current directory.
+- The terminal name (XTVERSION) starts with `>|`. At a zsh prompt the answer recalls the last command and appends to it, so pressing Enter sends the output of that command into a file.
+- The capability answers (XTGETTCAP) repeat the names from the query. Hexadecimal digits spell file names, and bash in vi mode completes them to a path.
 - The OSC 52 read-back returns the session's clipboard selection in base64.
 - The DECRQCRA report returns a checksum of a part of the screen, from which its content can be worked out.
 
-They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup. A program that asks for the background color to choose a light or a dark theme gets no answer either. It can read `COLORFGBG` instead, which every session has in its environment.
+They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup. A program that asks for the background color to choose a light or a dark theme gets no answer either. It can read `COLORFGBG` instead, which every session has in its environment. A program that asks for the terminal's name or for a capability also gets no answer, and finds `TERM`, `TERM_PROGRAM` and `COLORTERM` there.
 
-Every other answer consists of fixed text, numbers and hexadecimal digits, and shown text can choose some of those digits. No other answer holds a slash, a line feed or a carriage return. What an answer leaves at a prompt therefore contains no path, and it waits there until someone presses Enter.
+Every other answer consists of fixed text and numbers, and shown text can choose some of those numbers. No other answer holds a slash, a line feed or a carriage return, but some hold characters that a shell acts on. In a test at the prompts of bash and zsh, in emacs and vi mode, none of them ran a program from the current folder or changed a file there, alone or several in a row.

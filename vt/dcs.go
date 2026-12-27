@@ -57,7 +57,13 @@ func (s *Screen) dcsUnhook() {
 // else, so a probing app falls back to its terminfo database. This narrow
 // answer is what lets a color-count query resolve to 256; broader terminfo
 // modeling is intentionally out of scope.
+//
+// Only with AllowScreenReport: the answer repeats the names, and hexadecimal
+// digits spell file names that a shell in vi mode completes to a path.
 func (s *Screen) handleXTGetTcap(query []byte) {
+	if !s.AllowScreenReport {
+		return
+	}
 	for _, part := range splitSemis(string(query)) {
 		name := decodeHexString(part)
 		if name == "" {

@@ -75,6 +75,7 @@ func TestStringTermination(t *testing.T) {
 				for _, tm := range col.terms {
 					t.Run(row.name+"_"+k.name+"_"+tm.name, func(t *testing.T) {
 						s := New(2, 10, WithProgramResume(true))
+						s.AllowScreenReport = true // for the XTGETTCAP cases
 						in := k.open
 						if col.overCap {
 							in = k.over

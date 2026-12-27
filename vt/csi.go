@@ -155,12 +155,13 @@ var csiMain = [256]csiHandler{
 			s.setKeyboardFlags(s.paramVal(0, 0), s.paramVal(1, 1))
 		}
 	},
-	// XTVERSION (CSI > q) — report a generic terminal name so probing apps get
-	// an answer instead of stalling. Kept intentionally generic (no
-	// known-terminal name/version) so apps don't enable terminal-specific
-	// quirks. Plain CSI q is DECLL (load LEDs), which we don't support.
+	// XTVERSION (CSI > q) reports a generic terminal name, so apps enable no
+	// terminal-specific quirks. Only with AllowScreenReport: the answer starts
+	// with ">|", and at a prompt that recalls the last command on ESC P, as zsh
+	// does, it sends that command's output into a file. Plain CSI q is DECLL
+	// (load LEDs), which we don't support.
 	'q': func(s *Screen) {
-		if s.privateMarker == '>' {
+		if s.privateMarker == '>' && s.AllowScreenReport {
 			s.response = append(s.response, "\x1bP>|web-terminal-engine\x1b\\"...)
 		}
 	},

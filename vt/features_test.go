@@ -539,9 +539,11 @@ func TestTitleReportsGatedOff(t *testing.T) {
 	}
 }
 
-// The color answers are gated too: shown text picks the digits, and the slashes
-// make the answer a path, which names a file in the directory a shell stands in.
-func TestColorAnswersGatedOff(t *testing.T) {
+// These answers are gated too. Shown text picks the digits of a color, and the
+// slashes make the answer a path, which names a file in the directory a shell
+// stands in. The terminal name redirects output, and capability names in
+// hexadecimal digits spell file names (docs/security-model.md).
+func TestAnswersThatActAtAPromptAreGatedOff(t *testing.T) {
 	cases := []struct{ name, set, query, wantOn string }{
 		{"palette", "\x1b]4;1;rgb:61/62/63\x07", "\x1b]4;1;?\x07", "\x1b]4;1;rgb:6161/6262/6363\x1b\\"},
 		{"palette, default", "", "\x1b]4;1;?\x07", "\x1b]4;1;rgb:cccc/0404/0303\x1b\\"},
@@ -549,6 +551,10 @@ func TestColorAnswersGatedOff(t *testing.T) {
 		{"special color", "\x1b]5;0;rgb:61/62/63\x07", "\x1b]5;0;?\x07", "\x1b]5;0;rgb:6161/6262/6363\x1b\\"},
 		{"foreground", "\x1b]10;rgb:61/62/63\x07", "\x1b]10;?\x07", "\x1b]10;rgb:6161/6262/6363\x1b\\"},
 		{"background, default", "", "\x1b]11;?\x07", "\x1b]11;rgb:0000/0000/0000\x1b\\"},
+		{"terminal name", "", "\x1b[>q", "\x1bP>|web-terminal-engine\x1b\\"},
+		{"terminal name with a parameter", "", "\x1b[>0q", "\x1bP>|web-terminal-engine\x1b\\"},
+		{"unknown capability", "", "\x1bP+qfade\x1b\\", "\x1bP0+rfade\x1b\\"},
+		{"color count", "", "\x1bP+q436f\x1b\\", "\x1bP1+r436f=323536\x1b\\"},
 		{"last dynamic color", "\x1b]19;rgb:61/62/63\x07", "\x1b]19;?\x07", "\x1b]19;rgb:6161/6262/6363\x1b\\"},
 	}
 	for _, c := range cases {

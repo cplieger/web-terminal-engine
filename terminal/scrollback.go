@@ -149,13 +149,14 @@ func (r *scrollbackRing) Lines() [][]vt.WireRun {
 	return out
 }
 
-// Clear discards all retained lines. committed is preserved so absolute
-// indices never repeat within a session.
+// Clear discards all retained lines. The next one committed gets index next, at
+// or above Committed, so absolute indices never repeat within a session.
 //
 // The array is dropped, not resliced or kept: a kept one makes Append's growth
 // branch write past index 0 while readers start at 0, and dropping it frees
 // the retained rows.
-func (r *scrollbackRing) Clear() {
+func (r *scrollbackRing) Clear(next uint64) {
+	r.committed = next
 	r.buf = nil
 	r.start = 0
 	r.count = 0

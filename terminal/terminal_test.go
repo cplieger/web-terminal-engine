@@ -1153,34 +1153,6 @@ func TestDispatchFrame_largeScrollBurstSplitsIntoChunks(t *testing.T) {
 	}
 }
 
-// TestHandleResume_commitsScrolledLinesToHistory verifies handleResume commits
-// the lines that scrolled off the screen while the client was away into the
-// scrollback ring, so they can be replayed. With the commit skipped, the ring
-// stays empty and that history is lost.
-func TestHandleResume_commitsScrolledLinesToHistory(t *testing.T) {
-	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
-	server, cleanup := serverSideConn(t)
-	defer cleanup()
-
-	// Tiny screen + many newlines pushes lines off the top into the pending
-	// drain (not yet committed to the ring).
-	h.screen = vt.New(3, 20)
-	for range 20 {
-		if _, err := h.screen.Write([]byte("scrolled\r\n")); err != nil {
-			t.Fatalf("screen write: %v", err)
-		}
-	}
-
-	if before := h.scrollback.Committed(); before != 0 {
-		t.Fatalf("precondition: committed=%d, want 0 before resume", before)
-	}
-	h.handleResume(server, newClientState(nil), "sid", -1, 0, nil)
-
-	if got := h.scrollback.Committed(); got == 0 {
-		t.Errorf("handleResume committed %d lines to history; want > 0 (scrolled lines must be retained)", got)
-	}
-}
-
 // A client that claims index 0 must receive replay starting at index 1.
 // Replaying index 0 again would resend history the client already holds.
 func TestHandleResume_replayStartsAfterHaveThrough(t *testing.T) {

@@ -990,9 +990,10 @@ func (h *Handler) ProgressValue() int {
 }
 
 // ScrollbackBounds returns the absolute-index bounds of the retained
-// scrollback, the values the resume handshake reports: every index in
-// [oldest, committed) is still retained, and committed is the absolute index
-// of the top screen row. Both are 0 before the first commit. Indices are
+// scrollback: every index in [oldest, committed) is still retained, and
+// committed is the absolute index of the top screen row in the last frame. The
+// resume handshake reports the same oldest, and a committed that also counts the
+// lines scrolled off since. Both are 0 before the first commit. Indices are
 // monotonic and never reused. The pair is read under one lock, so it is always
 // consistent. Safe for concurrent use.
 func (h *Handler) ScrollbackBounds() (committed, oldest uint64) {
@@ -1595,14 +1596,15 @@ func (h *Handler) handlePTYRead(data []byte, open bool) {
 		// output, so it extends the quiet window (redrawHoldUntil).
 		h.redrawLastData = time.Now()
 	}
+	end := h.historyEnd()
 	h.screen.Write(data) //nolint:errcheck // screen.Write always returns nil
 	if h.screen.TakeScrollbackCleared() {
 		// ED3 (erase scrollback): the app discarded its saved lines (an inline
 		// TUI does this on every resize redraw). Clear the retained ring to
-		// match a real terminal — Clear preserves committed so absolute indices
-		// stay monotonic — and flag the next frame to tell clients to drop
-		// history.
-		h.scrollback.Clear()
+		// match a real terminal and flag the next frame to tell clients to drop
+		// history. The lines no frame had carried yet are gone too, but a resume
+		// or a page may have, so their indices are spent.
+		h.scrollback.Clear(end)
 		h.scrollbackClearedPending = true
 		h.historyFloor = h.scrollback.Committed()
 		h.floorTrimmed = false
@@ -1696,6 +1698,33 @@ func (h *Handler) commitDrained() {
 	if drained := h.screen.DrainScrollback(); len(drained) > 0 {
 		h.scrollback.Append(drained)
 	}
+}
+
+// historyEnd is one past the last main-screen history line: the retained ones, then
+// those that scrolled off since the last frame. Only a frame commits these, so that
+// it brings them to every client, whatever one of them has read of them before. The
+// caller holds h.mu.
+func (h *Handler) historyEnd() uint64 {
+	return h.scrollback.Committed() + uint64(len(h.screen.Drained))
+}
+
+// historyFrom returns up to maxLines history lines from index abs on for one client,
+// the ones no frame has carried yet included, and the index of the first. The caller
+// holds h.mu.
+func (h *Handler) historyFrom(abs uint64, maxLines int) (first uint64, lines [][]vt.WireRun) {
+	first, lines = h.scrollback.LinesRange(abs, maxLines)
+	committed := h.scrollback.Committed()
+	skip := min(max(abs, committed)-committed, uint64(len(h.screen.Drained)))
+	if len(lines) == 0 {
+		first = committed + skip
+	}
+	for _, row := range h.screen.Drained[skip:] {
+		if len(lines) >= maxLines {
+			break
+		}
+		lines = append(lines, copyLine(row.Runs))
+	}
+	return first, lines
 }
 
 // buildFrame computes the next outbound frame under h.mu. Returns a nil frame
@@ -2525,12 +2554,12 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 
 	h.mu.Lock()
 	oldest := h.scrollback.OldestIndex()
-	committed := h.scrollback.Committed()
+	committed := h.historyEnd()
 	start := max(fromAbs, oldest)
 	lim := min(end, committed)
 	var lines [][]vt.WireRun
 	if start < lim {
-		_, lines = h.scrollback.LinesRange(start, int(lim-start)) // #nosec G115 -- bounded by maxLines
+		_, lines = h.historyFrom(start, int(lim-start)) // #nosec G115 -- bounded by maxLines
 	}
 	h.mu.Unlock()
 
@@ -2713,13 +2742,10 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// Repaint inside the snapshot's h.mu section, so the first frame built after
 	// it is a full repaint, never a diff against a cache this client lacks.
 	h.builder.RepaintWindow()
-	// Commit the pending drain before computing the replay, so lines that
-	// scrolled while the client was away are in it.
-	h.commitDrained()
-	committed := h.scrollback.Committed()
+	committed := h.historyEnd()
 	oldest := h.scrollback.OldestIndex()
 	from := replayStart(committed, oldest, haveThrough, replayMax)
-	firstAbs, replay := h.scrollback.LinesFrom(from)
+	firstAbs, replay := h.historyFrom(from, maxReplayLines)
 	// Snapshot the current window under h.mu so it can be encoded into a
 	// full-repaint screen frame and sent relative to the replay (below; the
 	// order depends on winAlt). The base equals committed in all cases: on the

@@ -7,8 +7,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
-	"slices"
 	"strconv"
 	"time"
 
@@ -22,19 +22,15 @@ const (
 
 	// reapStatusMaxBytes bounds the /proc/<pid>/status read for VmRSS and state.
 	reapStatusMaxBytes = 4 << 10
-
-	// signalBatch bounds the pidfds open at once: a session's tree can outgrow
-	// this process's descriptor limit, which every session shares.
-	signalBatch = 64
 )
 
 // reapFindByMarker returns every live pid whose environment carries marker.
 //
-// Skips this process (it would signal itself), anything unreadable (vanished
-// mid-scan, or another user's), and zombies, which are already dead. A pid
-// caught mid-execve is re-read until its new image settles, for at most
-// containGrace; one still unsettled then is left out, because only a proven
-// member may be signalled.
+// Skips this process (it would signal itself), what is gone or another user's,
+// and zombies, which are already dead. A pid caught mid-execve, or one this
+// process had no descriptor to read, is read again for at most containGrace;
+// one still unsettled then is left out, because only a proven member may be
+// signalled.
 func reapFindByMarker(marker string) []int {
 	if marker == "" {
 		return nil
@@ -67,7 +63,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 		switch classify(pid) {
 		case reapMember:
 			out = append(out, pid)
-		case reapExecing:
+		case reapUnsettled:
 			unsettled = append(unsettled, pid)
 		case reapOutside:
 		}
@@ -80,7 +76,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 			switch classify(pid) {
 			case reapMember:
 				out = append(out, pid)
-			case reapExecing:
+			case reapUnsettled:
 				next = append(next, pid)
 			case reapOutside:
 			}
@@ -96,8 +92,18 @@ type reapState int
 const (
 	reapOutside reapState = iota // no marker, gone, unreadable, or exiting
 	reapMember
-	reapExecing // mid-execve: membership cannot be read yet
+	reapUnsettled // mid-execve, or the read failed: membership is not known yet
 )
+
+// readFailed is the standing of a pid whose procfs file could not be read:
+// outside when it is gone or another user's, else not known, as when this
+// process is out of descriptors.
+func readFailed(err error) reapState {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, unix.ESRCH) {
+		return reapOutside
+	}
+	return reapUnsettled
+}
 
 // execPhase is what /proc/<pid>/stat says about a task whose environ read empty.
 type execPhase int
@@ -125,22 +131,22 @@ const (
 // read buffer, reapEnvMaxBytes long.
 func reapMembership(pid int, want, scratch []byte) reapState {
 	dir := "/proc/" + strconv.Itoa(pid)
-	buf, ok := readEnvironOnce(dir+"/environ", scratch)
-	if !ok {
-		return reapOutside
+	buf, err := readEnvironOnce(dir+"/environ", scratch)
+	if err != nil {
+		return readFailed(err)
 	}
 	if len(buf) == 0 {
-		stat, ok := readProcBounded(dir+"/stat", reapStatusMaxBytes)
-		if !ok {
-			return reapOutside
+		stat, err := readProcBounded(dir+"/stat", reapStatusMaxBytes)
+		if err != nil {
+			return readFailed(err)
 		}
 		switch statExecPhase(stat) {
 		case phaseExecing:
-			return reapExecing
+			return reapUnsettled
 		case phaseSettled:
 			// A task whose environment really is empty reads empty again.
-			if buf, ok = readEnvironOnce(dir+"/environ", scratch); !ok {
-				return reapOutside
+			if buf, err = readEnvironOnce(dir+"/environ", scratch); err != nil {
+				return readFailed(err)
 			}
 		case phaseGone:
 			return reapOutside
@@ -187,30 +193,30 @@ func statExecPhase(stat []byte) execPhase {
 // the next finds it released, returning a truncated block that may have cut
 // off the marker (a shell re-exports its environment in its own order, so a
 // grandchild does not carry the marker first).
-func readEnvironOnce(path string, buf []byte) ([]byte, bool) {
+func readEnvironOnce(path string, buf []byte) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- procfs path built from a numeric pid
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	n, err := f.Read(buf)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, false
+		return nil, err
 	}
-	return buf[:n], true
+	return buf[:n], nil
 }
 
-func readProcBounded(path string, limit int64) ([]byte, bool) {
+func readProcBounded(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- procfs path built from a numeric pid
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	buf, err := io.ReadAll(io.LimitReader(f, limit))
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return buf, true
+	return buf, nil
 }
 
 // reapAlive reports whether pid is still a live member of this domain.
@@ -225,45 +231,25 @@ func reapAlive(pid int, marker string) bool {
 	return reapMembership(pid, []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)) != reapOutside
 }
 
-// term sends SIGTERM and kill SIGKILL to those of pids that are members of this
-// domain; each returns the pids the kernel accepted the signal for.
-func (s *sessionReap) term(pids []int) []int { return s.signal(pids, unix.SIGTERM) }
+// term sends SIGTERM and kill SIGKILL to pid if it is a member of this domain;
+// each reports whether the kernel accepted the signal.
+func (s *sessionReap) term(pid int) bool { return signalMember(pid, unix.SIGTERM, s.holds) }
 
-func (s *sessionReap) kill(pids []int) []int { return s.signal(pids, unix.SIGKILL) }
+func (s *sessionReap) kill(pid int) bool { return signalMember(pid, unix.SIGKILL, s.holds) }
 
-func (s *sessionReap) signal(pids []int, sig unix.Signal) []int {
-	return signalMembers(pids, sig, func(batch []int) []int {
-		return reapMembersAmong(batch, s.marker)
-	})
-}
+func (s *sessionReap) holds(pid int) bool { return len(reapMembersAmong([]int{pid}, s.marker)) == 1 }
 
-// signalMembers signals those of pids that members still names once a pidfd
-// pins each process, and returns the pids the kernel accepted. A process can
-// exit after the scan that listed it and its pid can go to a stranger. Asked
-// before the pidfds are open, members could speak of another process than the
-// one signalled.
-func signalMembers(pids []int, sig unix.Signal, members func(batch []int) []int) []int {
-	var sent []int
-	for batch := range slices.Chunk(pids, signalBatch) {
-		var fds []int
-		pinned := make(map[int]int, len(batch))
-		for _, pid := range batch {
-			if fd, err := unix.PidfdOpen(pid, 0); err == nil {
-				fds = append(fds, fd)
-				pinned[pid] = fd
-			}
-		}
-		for _, pid := range members(batch) {
-			if fd, ok := pinned[pid]; ok && unix.PidfdSendSignal(fd, sig, nil, 0) == nil {
-				sent = append(sent, pid)
-			}
-			delete(pinned, pid) // a pid named twice is signalled once
-		}
-		for _, fd := range fds {
-			_ = unix.Close(fd)
-		}
+// signalMember signals pid if holds(pid) is true once a pidfd pins the process.
+// A process can exit after the scan that listed it and its pid can go to a
+// stranger. Asked before the pidfd is open, holds could speak of another
+// process than the one signalled.
+func signalMember(pid int, sig unix.Signal, holds func(pid int) bool) bool {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return false
 	}
-	return sent
+	defer func() { _ = unix.Close(fd) }()
+	return holds(pid) && unix.PidfdSendSignal(fd, sig, nil, 0) == nil
 }
 
 // reapResident sums the resident memory of the given pids, in bytes.

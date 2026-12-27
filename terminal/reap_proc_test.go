@@ -344,12 +344,12 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 	pid := waitForMembers(t, s, 1)[0]
 
 	attempts := 0
-	forced := s.killUntilGone(func(pids []int) []int {
+	forced := s.killUntilGone(func(p int) bool {
 		attempts++
 		if attempts == 1 {
-			return nil
+			return false
 		}
-		return s.kill(pids)
+		return s.kill(p)
 	})
 
 	if left := reapFindByMarker(s.marker); len(left) != 0 {
@@ -371,7 +371,7 @@ func TestReapKillLogsWhatItCouldNotEnd(t *testing.T) {
 	startMarked(t, s, `exec sleep 60`)
 	pid := waitForMembers(t, s, 1)[0]
 
-	forced := s.killUntilGone(func([]int) []int { return nil })
+	forced := s.killUntilGone(func(int) bool { return false })
 
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
 		t.Errorf("forced = %v, want only %d, which SIGTERM did not end", forced, pid)
@@ -398,9 +398,9 @@ func TestReapKillReportsAMemberThatOutlivesAnAcceptedKill(t *testing.T) {
 	pid := waitForMembers(t, s, 1)[0]
 
 	sends := 0
-	forced := s.killUntilGone(func(pids []int) []int {
+	forced := s.killUntilGone(func(int) bool {
 		sends++
-		return pids
+		return true
 	})
 
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
@@ -637,14 +637,14 @@ func pidfdsOf(pid int) int {
 // another process. The signal must look again, or it ends that one.
 func TestReapSignalSparesAPidThatChangedHands(t *testing.T) {
 	s, _ := newTestReap(t)
-	for name, signal := range map[string]func([]int) []int{
+	for name, signal := range map[string]func(int) bool{
 		"SIGTERM": s.term,
 		"SIGKILL": s.kill,
 	} {
 		t.Run(name, func(t *testing.T) {
 			stranger := startStranger(t)
-			if got := signal([]int{stranger.Process.Pid}); len(got) != 0 {
-				t.Errorf("signalled %v, want nothing", got)
+			if signal(stranger.Process.Pid) {
+				t.Error("the signal was reported as sent")
 			}
 			requireUntouched(t, stranger)
 		})
@@ -653,14 +653,14 @@ func TestReapSignalSparesAPidThatChangedHands(t *testing.T) {
 
 // Asked before the pidfd is open, membership could be about a process that is
 // gone when the pidfd opens on its pid's next owner.
-func TestSignalMembersPinsBeforeItAsks(t *testing.T) {
+func TestSignalMemberPinsBeforeItAsks(t *testing.T) {
 	p := startStranger(t)
 	pid := p.Process.Pid
 	before := pidfdsOf(pid) // os/exec holds one of its own
 	during := 0
-	sent := signalMembers([]int{pid}, unix.SIGTERM, func([]int) []int {
+	sent := signalMember(pid, unix.SIGTERM, func(int) bool {
 		during = pidfdsOf(pid)
-		return nil
+		return false
 	})
 	if during != before+1 {
 		t.Errorf("pidfds while membership is asked = %d, want %d", during, before+1)
@@ -668,27 +668,33 @@ func TestSignalMembersPinsBeforeItAsks(t *testing.T) {
 	if after := pidfdsOf(pid); after != before {
 		t.Errorf("pidfds afterwards = %d, want %d: one is left open", after, before)
 	}
-	if len(sent) != 0 {
-		t.Errorf("signalled %v, want nothing", sent)
+	if sent {
+		t.Error("the signal was reported as sent")
 	}
 	requireUntouched(t, p)
 }
 
-// A tree larger than one batch is signalled whole, and a pid listed twice once.
-func TestSignalMembersReachesEveryBatch(t *testing.T) {
-	first, last := startStranger(t), startStranger(t)
-	pids := slices.Repeat([]int{first.Process.Pid}, signalBatch)
-	pids = append(pids, last.Process.Pid)
-
-	sent := signalMembers(pids, unix.SIGTERM, func(batch []int) []int { return batch })
-
-	if want := []int{first.Process.Pid, last.Process.Pid}; !slices.Equal(sent, want) {
-		t.Fatalf("signalled %v, want %v", sent, want)
-	}
-	for _, cmd := range []*exec.Cmd{first, last} {
-		if got := endedBy(t, cmd); got != unix.SIGTERM {
-			t.Errorf("process %d was ended by %v, want SIGTERM", cmd.Process.Pid, got)
-		}
+// A read that failed because this process had no descriptor left says nothing
+// about the pid: taken for "outside", a member would be left running.
+func TestReadFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want reapState
+	}{
+		{unix.ENOENT, reapOutside},
+		{unix.ESRCH, reapOutside},
+		{unix.EACCES, reapOutside},
+		{unix.EPERM, reapOutside},
+		{unix.EMFILE, reapUnsettled},
+		{unix.ENFILE, reapUnsettled},
+		{unix.ENOMEM, reapUnsettled},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			if got := readFailed(&os.PathError{Op: "open", Path: "/proc/1/environ", Err: tc.err}); got != tc.want {
+				t.Errorf("readFailed = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -921,9 +927,9 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 	script := map[int][]reapState{
 		1: {reapMember},
 		2: {reapOutside},
-		3: {reapExecing, reapExecing, reapMember},
-		4: {reapExecing, reapOutside},
-		5: {reapExecing},
+		3: {reapUnsettled, reapUnsettled, reapMember},
+		4: {reapUnsettled, reapOutside},
+		5: {reapUnsettled},
 	}
 	calls := map[int]int{}
 	classify := func(pid int) reapState {

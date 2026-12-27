@@ -83,4 +83,4 @@ The engine keeps the answers to these queries off for that reason:
 
 They are answered only when `Screen.AllowScreenReport` is on, and it is off by default. Sessions of the `terminal` package never turn it on and have no option for it. A program that asks for its window title gets no answer, as in xterm's default setup. A program that asks for the background color to choose a light or a dark theme gets no answer either. It can read `COLORFGBG` instead, which every session has in its environment.
 
-Every other answer consists of fixed text, numbers and hexadecimal digits, and shown text can choose some of those digits. No answer holds a slash, so what is left at a prompt cannot name a program in the current directory. No answer holds a line break, so nothing left at a prompt runs until someone presses Enter.
+Every other answer consists of fixed text, numbers and hexadecimal digits, and shown text can choose some of those digits. No other answer holds a slash, a line feed or a carriage return. What an answer leaves at a prompt therefore contains no path, and it waits there until someone presses Enter.

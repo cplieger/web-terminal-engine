@@ -288,10 +288,10 @@ type altScreenState struct {
 // Option configures a Screen at construction time. Pass options to New.
 type Option func(*Screen)
 
-// WithTheme sets the default foreground, background, and cursor colors the
-// screen reports on OSC 10/11/12 queries and restores on OSC 110/111/112 reset.
-// Consumers should pass their real rendering colors so color-probing apps see
-// the terminal's actual appearance. Defaults to DefaultTheme.
+// WithTheme sets the default foreground, background, and cursor colors, which
+// OSC 110/111/112 restore and which OSC 10/11/12 queries report while
+// [Screen.AllowScreenReport] is on. Consumers should pass their real rendering
+// colors. Defaults to DefaultTheme.
 func WithTheme(t Theme) Option {
 	return func(s *Screen) { s.theme = t }
 }

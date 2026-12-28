@@ -90,7 +90,7 @@ export function createModeState(initial: Readonly<ModeSnapshot> = POWER_ON_MODES
       try {
         cb();
       } catch (err) {
-        console.error("vterm: mode subscriber threw", err);
+        console.error("web-terminal-engine: mode subscriber threw", err);
       }
     }
   }

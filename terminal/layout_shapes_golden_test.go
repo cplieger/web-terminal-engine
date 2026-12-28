@@ -30,7 +30,7 @@ func TestLayoutShapesGolden(t *testing.T) {
 		t.Run(r.Name, func(t *testing.T) {
 			reason := r.Layout.invalidShape()
 			if (reason == "") != r.Valid {
-				t.Errorf("invalidShape() = %q, want valid=%v (the table web-terminal-ui's layout parser also reads)",
+				t.Errorf("invalidShape() = %q, want valid=%v (the table a client's layout check also reads)",
 					reason, r.Valid)
 			}
 		})

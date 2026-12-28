@@ -130,7 +130,7 @@ type Screen struct {
 	minContrast float64
 	// theme holds the default fg/bg/cursor colors reported by OSC 10/11/12 and
 	// restored by OSC 110/111/112. Configurable via WithTheme; DefaultTheme()
-	// otherwise (a dark scheme matching web-terminal-ui).
+	// otherwise.
 	theme            Theme
 	lastPrintedRune  rune
 	lastPrintedX     int
@@ -298,8 +298,7 @@ func WithTheme(t Theme) Option {
 }
 
 // DefaultTheme is the built-in dark color scheme (light-grey text on a black
-// background) matching web-terminal-ui's default CSS, used when no WithTheme
-// option is given.
+// background), used when no WithTheme option is given.
 func DefaultTheme() Theme {
 	return Theme{
 		Foreground: RGB(0xdd, 0xde, 0xe1),

@@ -75,7 +75,7 @@ describe("wire-binary: which drop the decoder reports", () => {
     expect(decodeWireBinary(short)).toBeNull();
 
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith("vterm: dropped undersized wire frame", 8);
+    expect(warn).toHaveBeenCalledWith("web-terminal-engine: dropped undersized wire frame", 8);
   });
 
   it("reports an empty frame as UNDERSIZED rather than letting the decode fail", () => {
@@ -86,7 +86,7 @@ describe("wire-binary: which drop the decoder reports", () => {
 
     expect(decodeWireBinary(new ArrayBuffer(0))).toBeNull();
 
-    expect(warn).toHaveBeenCalledWith("vterm: dropped undersized wire frame", 0);
+    expect(warn).toHaveBeenCalledWith("web-terminal-engine: dropped undersized wire frame", 0);
   });
 
   it("reports a header that outlives its body as MALFORMED/TRUNCATED", () => {
@@ -99,7 +99,10 @@ describe("wire-binary: which drop the decoder reports", () => {
     expect(decodeWireBinary(truncated)).toBeNull();
 
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith("vterm: dropped malformed/truncated wire frame", 27);
+    expect(warn).toHaveBeenCalledWith(
+      "web-terminal-engine: dropped malformed/truncated wire frame",
+      27,
+    );
   });
 });
 

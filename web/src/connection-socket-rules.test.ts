@@ -1081,7 +1081,10 @@ describe("connection: binary frame delivery and its failure modes", () => {
     // Field observability has to be the same on both decode paths: without the
     // log this surfaces as a bare uncaught exception with no engine context,
     // and on the Blob path it is invisible.
-    expect(errSpy).toHaveBeenCalledWith("vterm: dropped binary frame", expect.any(Error));
+    expect(errSpy).toHaveBeenCalledWith(
+      "web-terminal-engine: dropped binary frame",
+      expect.any(Error),
+    );
   });
 
   it("a consumer that throws on a Blob frame is logged and the chain keeps draining", async () => {
@@ -1103,7 +1106,10 @@ describe("connection: binary frame delivery and its failure modes", () => {
 
     sock.fireMessage(new Blob([new Uint8Array(titleFrame("first"))]));
     await vi.waitFor(() => {
-      expect(errSpy).toHaveBeenCalledWith("vterm: dropped binary (blob) frame", expect.any(Error));
+      expect(errSpy).toHaveBeenCalledWith(
+        "web-terminal-engine: dropped binary (blob) frame",
+        expect.any(Error),
+      );
     });
 
     boom = false;
@@ -1169,7 +1175,7 @@ describe("connection: an incompatible server stops the socket", () => {
     });
 
     expect(warnSpy).toHaveBeenCalledWith(
-      "vterm: refusing incompatible server wire protocol",
+      "web-terminal-engine: refusing incompatible server wire protocol",
       expect.stringContaining("below client minimum"),
     );
 
@@ -1235,7 +1241,7 @@ describe("connection: an initialSize provider that misbehaves", () => {
     expect(controlsOfType(sock, "resize")).toEqual([]);
     expect(controlsOfType(sock, "resume")).toHaveLength(1);
     expect(warnSpy).toHaveBeenCalledWith(
-      "vterm: measuring the size at open threw; announcing no size",
+      "web-terminal-engine: measuring the size at open threw; announcing no size",
       expect.any(Error),
     );
   });

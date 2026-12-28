@@ -113,8 +113,7 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 }
 
 // refuseRestoring answers a request that has to wait for the restore, a second unless
-// retry says otherwise. The body's message is what web-terminal-ui shows on its loading
-// overlay.
+// retry says otherwise. The body's message is for the page to show while it waits.
 func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request, retry time.Duration) {
 	setRetryAfter(w, cmp.Or(retry, time.Second))
 	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)

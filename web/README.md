@@ -16,6 +16,8 @@ npm i @cplieger/web-terminal-engine @cplieger/ui@~1.3.0-dev.106    # NPM
 
 `@cplieger/ui` is a required peer at 1.3.0-dev.106 or later in 1.3. The renderer imports its `@cplieger/ui/link` export, so a bundler or import map must resolve that specifier.
 
+Both npm packages hold TypeScript source and no compiled JavaScript, so your bundler has to read TypeScript, as esbuild and Vite do. Node.js does not run TypeScript inside `node_modules`. Your own `tsc` checks these files with your compiler options.
+
 ## Usage
 
 One engine per terminal. `createTerminalEngine` builds a renderer, a scroll controller, a mouse controller, a mode state and a connection over your two elements, routes `screen`, `scroll` and `modes` frames to the renderer for you, and returns the five parts plus one `dispose()`:
@@ -168,7 +170,7 @@ Wire types (`WireRun`, `ScreenMessage`, `ScrollMessage`, `SupersedeMessage`, `Mo
 
 ## Wire compatibility manifest
 
-The same compatibility numbers are also published as a language-neutral JSON artifact, so a consumer that cannot import TypeScript — a Dockerfile, a shell release gate, a CI script in any language — can read them without scraping source:
+The same compatibility numbers are also published as a language-neutral JSON artifact, so a Dockerfile, a shell release gate or a CI script in any language can read them without parsing the source:
 
 ```sh
 # npm consumer
@@ -184,7 +186,7 @@ curl -fsSL https://jsr.io/@cplieger/web-terminal-engine/<version>/wire-compatibi
   "schemaVersion": 1,
   "generatedBy": "web/src/test-helpers/wire-manifest.ts",
   "wireCompatibility": {
-    "protocolVersion": 4,
+    "protocolVersion": 5,
     "minimumServerProtocolVersion": 3,
     "incompatibleCloseCode": 4002
   }
@@ -200,9 +202,9 @@ It is generated from `WIRE_COMPATIBILITY` (there is no second copy of the number
 - Within a `schemaVersion`, the fields under `wireCompatibility` keep their names, types and meanings, and equal the correspondingly named `WIRE_COMPATIBILITY` members of the same release.
 - New fields may be added under either object in a MINOR release, so parse permissively (ignore unknown keys).
 
-**What is not part of the contract**: `generatedBy` is an informational provenance note. The manifest deliberately carries no package version — the publish step injects that into `package.json` / `jsr.json` after checkout, so a version here would ship frozen at the repo placeholder; read the package version from those files.
+**What is not part of the contract**: `generatedBy` is an informational provenance note. The manifest carries no package version, because the publish step writes that into `package.json` and `jsr.json` only. Read the package version from those files.
 
-**Breaking changes to the manifest** (MAJOR, and always release-noted): removing or renaming a field, changing a field's type or meaning, moving the file, or bumping `schemaVersion`. A change to the wire revision NUMBERS is not a manifest break — reporting them is what the file is for.
+**Breaking changes to the manifest** (MAJOR, and always release-noted): removing or renaming a field, changing a field's type or meaning, moving the file, or bumping `schemaVersion`. A change to the wire revision numbers is not a manifest break, since the file exists to report them.
 
 ## Layout shapes table
 

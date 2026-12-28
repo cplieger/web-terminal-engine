@@ -2,6 +2,7 @@
   "name": "@cplieger/web-terminal-engine",
   "version": "0.1.0",
   "type": "module",
+  "sideEffects": false,
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:tests": "tsc -p tsconfig.test.json",

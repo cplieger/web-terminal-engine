@@ -57,7 +57,7 @@ export { decodeWireBinary } from "./src/wire-binary.js";`,
   return out.text;
 }
 
-// Terminal HTML harness. The CSS vars mirror web-terminal-ui's defaults so
+// Terminal HTML harness. The CSS vars hold vt.DefaultTheme's colors so
 // inverse-on-default resolves to concrete colors: --text #dddee1
 // (rgb(221,222,225)), --bg #000000. A real monospace font is required for the
 // geometry/pixel assertions.
@@ -70,8 +70,7 @@ export const HARNESS = `<!doctype html><html><head><meta charset="utf-8"><style>
   /* Position #out inside the padded wrapper so row offsets are relative to #out.
      Without both, the harness can hide an offset error in the caret overlay. */
   #out { white-space: pre; position: relative; }
-  /* Load-bearing caret-overlay geometry, mirroring web-terminal-ui's
-     02-terminal.css (the harness carries no UI bundle): the engine positions
+  /* Load-bearing caret-overlay geometry, which a host's stylesheet owns: the engine positions
      one absolute element in termWrap; colors come from the variant classes. */
   .term-cursor-overlay { position: absolute; pointer-events: none;
                          white-space: pre; overflow: hidden; box-sizing: border-box; }

@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// black is the default theme background every case below renders against, which
-// is also web-terminal-ui's default `--bg`.
+// black is the default theme background every case below renders against.
 const black = int32(0x000000)
 
 // wcagAA is the WCAG 2 contrast floor for body text, and the value VS Code

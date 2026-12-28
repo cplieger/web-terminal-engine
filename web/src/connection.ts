@@ -257,7 +257,7 @@ function generateSessionId(): string {
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   }
-  throw new Error("vterm: no cryptographically secure RNG available for session id");
+  throw new Error("web-terminal-engine: no cryptographically secure RNG available for session id");
 }
 
 // The ONE encoder for PTY input bytes, shared by the pump and the retransmit so
@@ -843,7 +843,7 @@ export function createConnection(
       try {
         encoded = input.encode();
       } catch (err) {
-        console.warn("vterm: an input encoder threw; the input is dropped", err);
+        console.warn("web-terminal-engine: an input encoder threw; the input is dropped", err);
       }
       if (isDisposed() || sessions.get(id) !== st) {
         return;
@@ -1058,7 +1058,10 @@ export function createConnection(
     try {
       size = cb.initialSize === undefined ? cb.computeSize() : cb.initialSize();
     } catch (err) {
-      console.warn("vterm: measuring the size at open threw; announcing no size", err);
+      console.warn(
+        "web-terminal-engine: measuring the size at open threw; announcing no size",
+        err,
+      );
       return null;
     }
     if (
@@ -1668,7 +1671,7 @@ export function createConnection(
           } catch (err) {
             // Logged with engine context, as the Blob branch does, so field
             // observability is the same for both frame types.
-            console.error("vterm: dropped binary frame", err);
+            console.error("web-terminal-engine: dropped binary frame", err);
           }
           return;
         }
@@ -1689,7 +1692,7 @@ export function createConnection(
               // every later frame's .then, and since markActivity() already ran
               // the liveness probe never fires, so the tab looks connected and
               // renders nothing.
-              console.error("vterm: dropped binary (blob) frame", err);
+              console.error("web-terminal-engine: dropped binary (blob) frame", err);
             });
           return;
         }
@@ -1731,7 +1734,7 @@ export function createConnection(
           msg.serverWireVersion < MIN_SUPPORTED_SERVER_WIRE_VERSION
         ) {
           const reason = `server wire protocol ${msg.serverWireVersion} is below client minimum ${MIN_SUPPORTED_SERVER_WIRE_VERSION}; upgrade the server`;
-          console.warn("vterm: refusing incompatible server wire protocol", reason);
+          console.warn("web-terminal-engine: refusing incompatible server wire protocol", reason);
           stopHeartbeat();
           connState = { status: "incompatible" };
           modes.setKnown(false);
@@ -1753,7 +1756,7 @@ export function createConnection(
         // A newer server may retain this client's baseline: warn and continue.
         if (msg.serverWireVersion !== undefined && msg.serverWireVersion > WIRE_PROTOCOL_VERSION) {
           console.warn(
-            "vterm: server wire-protocol version is newer than client",
+            "web-terminal-engine: server wire-protocol version is newer than client",
             "server",
             msg.serverWireVersion,
             "client",

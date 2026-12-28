@@ -41,7 +41,7 @@ Each `POST /api/sessions` starts a process, at its first client's size (below). 
 
 `(*SessionManager).Create()` starts a session from the factory. `(*SessionManager).CreateWith(spec)` does the same with a `CreateSpec`: `Build` replaces the factory for that one session, `Alias` names it when the alias is valid and free, and `PinnedTitle` pins its title. The alias and the title are in place before any client can list the session. After `Shutdown`, both `Create` and `CreateWith` return `ErrManagerClosed` and start nothing, and `POST /api/sessions` answers 503.
 
-The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`.
+The other manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`. `WithSessionSetSave` and `WithPendingRestore` keep the sessions across a restart, as [Restoring sessions](session-restore.md) describes.
 
 `(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. It also waits for sessions that were closed or reaped shortly before, and for a create that is under way, so a nil return means that every teardown is finished. [Session reaping](#session-reaping) says what a teardown can miss. When the budget runs out, its error wraps `ErrTeardownUnfinished` and reports how many sessions were still unfinished. A manager built with `WithSessionSetSave` makes its last save of the session set first, as [Restoring sessions](session-restore.md#saving-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
 
@@ -133,7 +133,19 @@ The engine implements the [Program Status Protocol](https://www.superlogical.com
 
 The engine keeps up to 64 records per session, one per `id`. The status comes from the root record, the one with no `id`. A `blocked` record wins over it, because a worker waiting for the user is what the status exists to show: a `blocked` root first, otherwise the most recently reported `blocked` child. With no root record and nothing blocked, the status is `idle`. Which reports make a new occurrence of the status is stated once, under `statusSeq` in [Status event fields](#status-event-fields).
 
-A report with no state or an unknown one is ignored whole, and so is one in which any pair breaks one of the protocol's limits or has a `msg` or `title` that is not base64 or decodes to a character the key refuses: a control character in a `msg`, and in a `title` any character a tab title drops, as [Titles](#titles) lists. Each pair meets the first of these rules that applies: a key over 16 bytes discards the report, even with no `=`; any other pair with no `=` is skipped; a value over its key's limit discards the report; an `id` pair, even one with a byte outside the protocol's value set, becomes the report's `id`, and the report is ignored unless its last `id` pair holds a well-formed id, so a malformed `id` never sends it to the root record; any other value outside the value set is skipped; a `msg` or `title` that is not base64 of text without a character its key refuses, within its decoded size, discards the report; an unknown key is skipped. A skipped pair leaves the value an earlier pair gave that key, a repeated key keeps its last value, and an unrecognised `kind`, `progress` or `app` counts as absent. The engine validates `msg` and `title` but does not store them. A program that asks with `OSC 7501 ; ?` gets the reply `OSC 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth`. Nothing from a report is ever written back.
+A report with no state or an unknown one is discarded whole. The engine reads the others pair by pair, and each pair meets the first of these rules that applies:
+
+1. A key over 16 bytes discards the report, even with no `=`.
+2. Any other pair with no `=` is skipped.
+3. A value over its key's limit discards the report.
+4. An `id` pair becomes the report's `id`, even one with a byte outside the protocol's value set. The report is discarded unless its last `id` pair holds a well-formed id, so a malformed `id` never sends it to the root record.
+5. Any other value outside the value set is skipped.
+6. A `msg` or `title` discards the report when it is not base64, when its text is over the key's decoded size, or when the text holds a character the key refuses. A `msg` refuses a control character. A `title` refuses any character a tab title drops, as [Titles](#titles) lists.
+7. An unknown key is skipped.
+
+A skipped pair leaves the value an earlier pair gave that key, and a repeated key keeps its last value. An unrecognised `kind`, `progress` or `app` counts as absent. The engine validates `msg` and `title` but does not store them.
+
+A program that asks with `OSC 7501 ; ?` gets the reply `OSC 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth`. The engine never writes anything from a report back.
 
 #### Record lifecycle
 
@@ -229,7 +241,36 @@ When several clients share a session, the screen takes the size of the client th
 
 ## The processes a session starts
 
-A session created through `POST /api/sessions`, and a `Handler` served on its own, starts its process when its first client sends its first resize, at that client's size clamped as a resize is. A program that reads its width once at start and never redraws on `SIGWINCH` is then laid out at the client's width. When no client resizes within 5 seconds of the create, or of the first attach for a handler on its own, the process starts at 80 columns by 24 rows. Input that arrives before the process starts is queued and written to it in order once it starts. The queue holds at most 64 KiB, one client message, since a client sends no input before its first resize. A session ends before its process starts when that start fails or the queue passes 64 KiB: every client socket closes with 4001 and the reason `start_failed` or `input_overflow`, a `WithOnProcessExit` callback receives the error, and a session manager keeps the session listed with status `ended` and that reason as `endReason`. It stays listed, and a later attach closes 4001 with the same reason, until `DELETE /api/sessions/{id}`, the idle reaper or `Shutdown` removes it. The status stream sends its removal only then. The idle reaper is the bound: an ended session holds no process, so the row is the only thing it keeps, and while a client is connected that row is what its user is reading. A session closed before its process starts never starts one. `Create`, `CreateWith` and `StartEager` have no client to size the process, so they start it at once at 80 by 24. A later client's size reaches the process as a resize and `SIGWINCH` when it differs from the start size. On every width change the screen and its scrollback re-wrap the lines the terminal wrapped, as xterm.js does: they are laid out as one buffer, so a line that wrapped while the screen was narrow re-joins when it widens, even after it scrolled into scrollback, and a line a program ended with a newline never joins the next. Text a program printed before the resize then shows at the new width, even when the program does not repaint it. The cursor and a position saved with `ESC 7` move with their text. When a wider width frees rows, the newest scrollback lines come back down to fill them, so no blank rows sit below the cursor while scrollback remains. When the screen has more rows than fit, after a narrower width or a shorter height, blank rows below the cursor go first, then rows from the top go to scrollback until the rest fit, so no text is lost. When the cursor's row and the rows below it do not fit, the cursor's row goes to scrollback too, as in kitty, and the cursor moves to the top row. The main screen beneath a full-screen program keeps every row while the program runs, and the same rule fits it to the screen when the program leaves the alternate screen. The alternate screen of a full-screen program is not re-wrapped, because the program redraws it on `SIGWINCH`. A narrower width splits scrollback lines into more rows, and when that makes the history deeper than its capacity the oldest rows go. With `WithScrollbackCapacity(0)` there is no scrollback to re-wrap, so a browser's history keeps the width it had. [When the width changes](scrollback.md#when-the-width-changes) covers what each attached browser sees.
+### The size at the start
+
+A session created through `POST /api/sessions`, and a `Handler` served on its own, starts its process when its first client sends its first resize. The process gets that client's size, clamped as every resize is. A program that reads its width once at start and never redraws on `SIGWINCH` is then laid out at the client's width.
+
+When no client resizes within 5 seconds, the process starts at 80 columns by 24 rows. The 5 seconds run from the create, or from the first attach for a handler on its own. `Create`, `CreateWith` and `StartEager` have no client to size the process, so they start it at once at 80 by 24. A later client's size reaches the process as a resize and `SIGWINCH` when it differs from the start size.
+
+The engine queues input that arrives before the process starts, and writes it in order once the process runs. The queue holds at most 64 KiB, one client message, since a client sends no input before its first resize.
+
+### A session whose process never started
+
+A session ends before its process starts when that start fails or the queue passes 64 KiB. Every client socket then closes with 4001 and the reason `start_failed` or `input_overflow`, and a `WithOnProcessExit` callback receives the error.
+
+A session manager keeps such a session listed with status `ended` and that reason as `endReason`, and a later attach closes with 4001 and the same reason. The session stays listed until `DELETE /api/sessions/{id}`, the idle reaper or `Shutdown` removes it, and the status stream sends its removal only then. The idle reaper leaves it alone while a client is connected, because its row tells that client's user what happened. An ended session holds no process, so the row is all it keeps.
+
+A session closed before its process starts never starts one.
+
+### A new size while it runs
+
+On every width change, the screen and its scrollback re-wrap the lines the terminal wrapped, as xterm.js does. They are laid out as one buffer, so a line that wrapped while the screen was narrow re-joins when it widens, even after it scrolled into scrollback. A line a program ended with a newline never joins the next. Text a program printed before the resize then shows at the new width, even when the program does not repaint it. The cursor and a position saved with `ESC 7` move with their text.
+
+- When a wider width frees rows, the newest scrollback lines come back down to fill them, so no blank rows sit below the cursor while scrollback remains.
+- When the screen has more rows than fit, after a narrower width or a shorter height, blank rows below the cursor go first. Rows from the top then go to scrollback until the rest fit, so no text is lost.
+- When the cursor's row and the rows below it do not fit, the cursor's row goes to scrollback too, as in kitty, and the cursor moves to the top row.
+- A narrower width splits scrollback lines into more rows. When that makes the history deeper than its capacity, the oldest rows go.
+
+The alternate screen of a full-screen program is not re-wrapped, because the program redraws it on `SIGWINCH`. The main screen beneath it keeps every row while the program runs, and the same rules fit it to the screen when the program leaves the alternate screen.
+
+With `WithScrollbackCapacity(0)`, a session has no scrollback to re-wrap, so a browser's history keeps the width it had. [When the width changes](scrollback.md#when-the-width-changes) covers what each attached browser sees.
+
+### The environment
 
 A session's process inherits the server's environment plus a default terminal identity: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=iTerm.app` and `TERM_PROGRAM_VERSION=3.6.6`. This identity advertises truecolor, `OSC 9;4` progress reporting and DEC 2026 synchronized output, which the engine implements. `COLORFGBG` tells programs whether the background is dark (`15;0`) or light (`0;15`), as `WithTheme` sets it. The engine answers no color query, for the reason in [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty). `WithEnv` values come after these defaults, so your entry for the same variable wins.
 

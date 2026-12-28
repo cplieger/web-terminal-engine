@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// aliasGrammar is the reference grammar SessionInfo.Alias documents; the UI's
-// route codec pins the same table (web-terminal-ui src/features/tabs/route.ts).
+// aliasGrammar is the reference grammar SessionInfo.Alias documents.
 var aliasGrammar = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 var mintedAlias = regexp.MustCompile(`^[a-z2-7]{8}$`)

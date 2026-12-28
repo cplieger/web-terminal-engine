@@ -556,7 +556,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
     warnedDegenerateCell = true;
     console.warn(
-      `vterm: mouse reports suppressed, cellSize() answered ${String(width)}x${String(height)}`,
+      `web-terminal-engine: mouse reports suppressed, cellSize() answered ${String(width)}x${String(height)}`,
     );
   }
 
@@ -566,7 +566,7 @@ export function createMouseController(opts: MouseControllerOptions): MouseContro
     }
     warnedDegenerateGrid = true;
     console.warn(
-      `vterm: mouse reports suppressed, gridSize() answered ${String(cols)}x${String(rows)}`,
+      `web-terminal-engine: mouse reports suppressed, gridSize() answered ${String(cols)}x${String(rows)}`,
     );
   }
 

@@ -10,7 +10,7 @@ Each session keeps the lines that scroll off its screen in an in-memory ring, ad
 
 The memory cost depends on what the session printed. Measured on this ring, a full 100000 lines is about 7 MB of short lines, 21 MB of ordinary 80-column lines and 64 MB of dense 200-column styled output. The buffer grows as history arrives rather than being allocated at the ceiling, so a large capacity costs a short-lived session nothing. For the same reason there is no "unlimited" value. A number larger than any session will reach means unlimited.
 
-`(*Handler).ScrollbackBounds()` returns the newest committed index and the oldest index a resume can still ask for. A width change moves both ([When the width changes](#when-the-width-changes)).
+`(*Handler).ScrollbackBounds()` returns `committed`, one past the newest line in scrollback, and `oldest`, the oldest index a resume can still ask for. The lines from `oldest` up to `committed - 1` are retained, and both are 0 before the first line scrolls off. A width change moves both ([When the width changes](#when-the-width-changes)).
 
 ## Choosing a depth
 

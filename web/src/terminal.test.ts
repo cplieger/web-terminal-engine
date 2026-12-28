@@ -1048,7 +1048,9 @@ describe("maxLines", () => {
 
     expect(fx.engine.renderer.boundStore().tailCap()).toBe(cap);
     if (warns) {
-      expect(warn).toHaveBeenCalledWith(`vterm: ignoring invalid maxLines ${String(maxLines)}`);
+      expect(warn).toHaveBeenCalledWith(
+        `web-terminal-engine: ignoring invalid maxLines ${String(maxLines)}`,
+      );
     } else {
       expect(warn).not.toHaveBeenCalled();
     }

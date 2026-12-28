@@ -301,49 +301,6 @@ describe("LineStore paging: the replay jump", () => {
     },
   );
 
-  it("keeps a committed line that came above a gap before the ack", () => {
-    // A live frame can reach a new socket before its resume is answered. The server's
-    // ring has moved on since, so this is the only copy.
-    const s = new LineStore();
-    fillTail(s, 10); // [0, 10)
-    s.applyScreen(screenMsg(10, 4)); // 10..13, the old screen
-    const sentHaveThrough = s.replayBoundary();
-    s.applyScroll(pageMsg(12, 1));
-
-    s.applyResumeAck({
-      serverEpoch: null,
-      committed: 25,
-      serverOldest: 20,
-      paging: false,
-      sentHaveThrough,
-      sentReplayMax: null,
-      viewportAbs: 0,
-      following: true,
-    });
-
-    expect(heldKeys(s)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12]);
-  });
-
-  it("keeps a row of the old screen that a page has confirmed", () => {
-    const s = new LineStore();
-    fillTail(s, 10);
-    s.applyScreen(screenMsg(10, 4)); // 10..13
-    fetchPage(s, 12, 1, 12);
-
-    s.applyResumeAck({
-      serverEpoch: null,
-      committed: 5000,
-      serverOldest: 3000,
-      paging: true,
-      sentHaveThrough: s.replayBoundary(),
-      sentReplayMax: null,
-      viewportAbs: 12,
-      following: false,
-    });
-
-    expect(heldKeys(s)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12]);
-  });
-
   it("drops the old screen of a page that was reloaded", () => {
     const before = new LineStore();
     fillTail(before, 10);

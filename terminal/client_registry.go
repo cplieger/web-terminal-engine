@@ -461,43 +461,24 @@ func (r *clientRegistry) evictOldestSession() {
 	}
 }
 
-// AckSweepTargets returns the clients whose session's received count has
-// advanced past the last ack actually written to them, and optimistically
-// records the new value as sent. flushLoop calls it on ticks that produced
-// no content frame, then writes a bare ackOnly frame to each target — so
-// input into a silent app (no echo, no output) still acks within one tick.
-// Optimistic recording is deliberate: a failed best-effort write costs one
-// deferred trim (the next content frame, sweep advance, or resume re-syncs),
-// never correctness, because the resume exchange is the authoritative sync.
-func (r *clientRegistry) AckSweepTargets() map[*websocket.Conn]uint64 {
+// AckSweepTargets returns the clients whose session received input they have no ack
+// for yet. sendAck reads the count again and records it.
+func (r *clientRegistry) AckSweepTargets() []*clientState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var m map[*websocket.Conn]uint64
-	for ws, state := range r.clients {
-		sess := state.session.Load()
-		if sess == nil {
-			continue
-		}
-		if ack := sess.received.Load(); ack != state.lastAckSent.Load() {
-			if m == nil {
-				m = make(map[*websocket.Conn]uint64)
-			}
-			m[ws] = ack
-			state.lastAckSent.Store(ack)
+	var out []*clientState
+	for _, state := range r.clients {
+		if sess := state.session.Load(); sess != nil && sess.received.Load() != state.lastAckSent.Load() {
+			out = append(out, state)
 		}
 	}
-	return m
+	return out
 }
 
 // noteAckSent records the ack a content frame carried to state's socket, so
-// AckSweepTargets sends no redundant ackOnly. It only moves lastAckSent
-// forward: a stripped durable write lands after a resume batch that recorded
-// a newer ack. A deliberate backward re-sync is handleResume's Store.
+// AckSweepTargets asks for no redundant ackOnly. It only moves lastAckSent
+// forward: a frame built before the last ack carries an older one. A deliberate
+// backward re-sync is handleResume's Store. The caller holds state.writeMu.
 func noteAckSent(state *clientState, ack uint64) {
-	for {
-		old := state.lastAckSent.Load()
-		if ack <= old || state.lastAckSent.CompareAndSwap(old, ack) {
-			return
-		}
-	}
+	state.lastAckSent.Store(max(state.lastAckSent.Load(), ack))
 }

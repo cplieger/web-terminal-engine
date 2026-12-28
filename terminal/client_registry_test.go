@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -615,8 +616,8 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 		t.Errorf("%d waiting bytes are acknowledged", acks[ws])
 	}
 	taken, _ := r.input.next()
-	if got := r.AckSweepTargets(); got[ws] != 3 {
-		t.Errorf("the sweep acknowledges %v, want the 3 bytes taken", got)
+	if got := state.session.Load().received.Load(); got != 3 || !slices.Contains(r.AckSweepTargets(), state) {
+		t.Errorf("%d bytes are ready to be acknowledged, want the 3 taken, and the sweep to say so", got)
 	}
 	forgetful, again := newClientState(nil), newClientState(nil)
 	if ack, _, _ := r.ResolveSession(forgetful, "sid"); ack != 11 || r.input.len() != 19 {
@@ -634,46 +635,27 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	}
 }
 
-// TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAckSent pins the ack
-// sweep's bookkeeping: a session whose received count advanced past lastAckSent
-// is a target exactly once (optimistic record), a session already covered by a
-// dispatched content frame (noteAckSent) is skipped, and a session-less
-// client is never a target.
-func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAckSent(t *testing.T) {
+// A socket whose input no ack has covered is swept until one has: its own, or a frame's.
+// An older frame's ack, written late, brings the sweep back for nothing.
+func TestAckSweepTargetsAreTheSocketsWithoutTheirAck(t *testing.T) {
 	r := newClientRegistry(slog.Default())
-	ws := &websocket.Conn{}
-	state := r.Add(newClientState(ws))
+	state := r.Add(newClientState(&websocket.Conn{}))
 	r.ResolveSession(state, "sid")
-	r.Add(newClientState(&websocket.Conn{})) // session-less client: never a target
+	r.Add(newClientState(&websocket.Conn{})) // has no session, so nothing to acknowledge
 
 	applyN(t, r, state, 5)
-	targets := r.AckSweepTargets()
-	if got := targets[ws]; got != 5 || len(targets) != 1 {
-		t.Fatalf("AckSweepTargets after +5 input = %v, want map[%p:5] with exactly one entry", targets, ws)
+	for range 2 {
+		if got := r.AckSweepTargets(); !slices.Equal(got, []*clientState{state}) {
+			t.Fatalf("after 5 bytes the sweep takes %v, want the socket that sent them", got)
+		}
 	}
-	if again := r.AckSweepTargets(); len(again) != 0 {
-		t.Errorf("second AckSweepTargets = %v, want empty (optimistic record must stick)", again)
+	noteAckSent(state, 5)
+	if got := r.AckSweepTargets(); len(got) != 0 {
+		t.Errorf("after a frame with the ack the sweep takes %v, want none", got)
 	}
-
-	// A content frame carried the next value: noteAckSent must suppress the sweep.
-	applyN(t, r, state, 4) // received now 9
-	noteAckSent(state, 9)
-	if after := r.AckSweepTargets(); len(after) != 0 {
-		t.Errorf("AckSweepTargets after noteAckSent(9) = %v, want empty", after)
-	}
-
-	// noteAckSent is MONOTONIC: a durable-stripped write finishing after a
-	// resume batch reports an ack at or below the batch's resumeAck, and
-	// recording it must not regress lastAckSent ("the highest ack this
-	// socket was told") — a regression would make the next sweep re-send a
-	// value the client already has AND mask the dedupe the field exists
-	// for. Backward resyncs are handleResume's unconditional Store alone.
-	noteAckSent(state, 4)
-	if got := state.lastAckSent.Load(); got != 9 {
-		t.Errorf("lastAckSent after noteAckSent(4) = %d, want 9 (monotonic: an older delivered ack must not regress it)", got)
-	}
-	if after := r.AckSweepTargets(); len(after) != 0 {
-		t.Errorf("AckSweepTargets after the stale noteAckSent(4) = %v, want empty (received is still 9)", after)
+	noteAckSent(state, 3)
+	if got := r.AckSweepTargets(); len(got) != 0 {
+		t.Errorf("after an older frame's ack the sweep takes %v, want none", got)
 	}
 }
 

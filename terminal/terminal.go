@@ -382,8 +382,8 @@ type clientState struct {
 	ephemeral *ratelimit.Bucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
-	// count so input into a silent app is still acknowledged. Atomic because
-	// handleResume and flushLoop both write it.
+	// count so input into a silent app is still acknowledged. Written under
+	// writeMu; atomic because AckSweepTargets reads it without.
 	lastAckSent atomic.Uint64
 	// cols/rows/attachSeq are guarded by clientRegistry.mu and feed OwnerSize.
 	cols      int
@@ -412,9 +412,9 @@ type clientState struct {
 	// single Writes only. A resume and a catch-up hold it across snapshot and
 	// batch, so no older frame lands after a newer one.
 	writeMu sync.Mutex
-	// historyFloor, guarded by writeMu, is the floor the socket's latest
-	// resume batch was in: a frame built under a lower one names superseded
-	// indices, so writeClientPayloads keeps only its clipboard.
+	// historyFloor, guarded by writeMu, is the floor the socket was last told
+	// of: a frame built under a lower one names superseded indices, so
+	// writeClientPayloads keeps only its clipboard.
 	historyFloor uint64
 	// batchGen is bumped in the h.mu section of a batch's snapshot (batchLocked).
 	// writeClientPayloads strips a frame built under an older generation to
@@ -1964,15 +1964,9 @@ func (h *Handler) sweepAcks() {
 		return
 	}
 	all := make([]delivery, 0, len(targets))
-	for ws, ack := range targets {
-		state := h.registry.State(ws)
-		if state == nil {
-			continue
-		}
-		all = append(all, delivery{ws: ws, state: state, note: missed{ack: true}, write: func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			send(ctx, ws, state, encodeAckOnly(ack))
+	for _, state := range targets {
+		all = append(all, delivery{ws: state.ws, state: state, note: missed{ack: true}, write: func() {
+			sendAck(state.ws, state)
 		}})
 	}
 	h.deliver(all)
@@ -2010,10 +2004,7 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 			if st != nil && st.supersedeFrames.Load() {
 				seq = declared
 			}
-			// Record what the client was told, so the ack sweep does not resend it.
-			if stamped, ok := writeClientPayloads(ws, ack, st, frame, seq); ok && st != nil {
-				noteAckSent(st, stamped)
-			}
+			writeClientPayloads(ws, ack, st, frame, seq)
 		}})
 	}
 	h.deliver(all)
@@ -2108,12 +2099,10 @@ func durableSubset(clipboardPayload []byte, scrollPayloads [][]byte) [][]byte {
 }
 
 // writeClientPayloads writes one dispatch pass's payloads to one client under
-// the resume gate, led by announceTo's frames. It returns the ack actually
-// stamped on the written payloads (restamped on a strip) and whether anything
-// was written, so the caller's delivered bookkeeping records what the wire
-// carried. A nil state (test frames built without a registry snapshot) is
-// written ungated, with any announcement.
-func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame *flushFrame, seq socketPayloads) (uint64, bool) {
+// the resume gate, led by announceTo's frames, and records the ack they carried,
+// so the sweep does not send it again. A nil state (test frames built without a
+// registry snapshot) is written ungated, with any announcement.
+func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame *flushFrame, seq socketPayloads) {
 	payloads := seq.all
 	stripped := false
 	if st != nil {
@@ -2125,28 +2114,30 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame 
 		if st.batchGen.Load() != frame.gens[ws] {
 			// Built before the batch's snapshot: drop screen, modes and title,
 			// which would regress the client. Scroll lines and clipboard stay, since
-			// the batch's replay does not resend them. Bell and the ED3 flag ride
-			// the dropped screen payload and are lost for this client. Under
-			// a lower floor than the batch's, the scroll lines and supersede
-			// are superseded indices the client already dropped.
+			// the batch's replay does not resend them. The ED3 flag rides the
+			// dropped screen payload, and the batch told of the erase. Under a lower
+			// floor than the batch's, the scroll lines and supersede are superseded
+			// indices the client already dropped.
 			payloads = seq.durable
 			if frame.historyFloor < st.historyFloor {
 				payloads = seq.clipboard
 			}
 			stripped = true
+			if frame.bell {
+				st.turn.miss(missed{frame: true, bell: true})
+			}
 		} else {
 			payloads = announceTo(st, &frame.announce, payloads)
+			if frame.screenHeight > 0 { // else a clipboard event alone, which tells of no floor
+				st.historyFloor = frame.historyFloor
+			}
 		}
 		st.through = max(st.through, frame.historyThrough())
 	} else {
 		payloads = announceTo(nil, &frame.announce, payloads)
 	}
 	if len(payloads) == 0 {
-		// Nothing to write (a state-only frame stripped bare): report
-		// undelivered BEFORE the restamp below, so the empty path's
-		// contract — nothing written, nothing recorded — stays observable
-		// against the captured ack.
-		return 0, false
+		return // a state-only frame stripped bare carries no ack to record
 	}
 	if stripped {
 		// The captured ack predates the resume and, after a ledger-loss resume,
@@ -2160,7 +2151,9 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame 
 	for _, p := range payloads {
 		send(writeCtx, ws, st, withClientAck(p, ack))
 	}
-	return ack, true
+	if st != nil {
+		noteAckSent(st, ack)
+	}
 }
 
 // announceTo returns payloads led by the frames of ann that st has not been
@@ -2784,7 +2777,8 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	defer state.writeMu.Unlock()
 	h.mu.Lock()
 	from := replayStart(h.historyEnd(), h.scrollback.OldestIndex(), haveThrough, replayMax)
-	b := h.batchLocked(state, from, true)
+	b := h.batchLocked(state, from, maxReplayLines)
+	b.resume = true
 	h.mu.Unlock()
 	state.resumed.Store(true)
 	b.ack = ack
@@ -2839,22 +2833,17 @@ type batch struct {
 	floorComplete  bool // the ring holds every line from floor on
 	resume         bool
 	cleared        bool // the socket has yet to hear that what is below floor is gone
-	window         bool // lines reaches end, so the screen goes with it
 }
 
-// batchLocked snapshots a batch of the history from index from on, at most maxReplayLines
-// lines, for state. The caller holds state.writeMu and h.mu.
-func (h *Handler) batchLocked(state *clientState, from uint64, resume bool) *batch {
+// batchLocked snapshots the screen and at most maxLines history lines from index from on
+// for state. The caller holds state.writeMu and h.mu.
+func (h *Handler) batchLocked(state *clientState, from uint64, maxLines int) *batch {
 	b := &batch{
 		end: h.historyEnd(), oldest: h.scrollback.OldestIndex(), floor: h.historyFloor,
-		alt: h.screen.InAltScreen, resume: resume,
+		alt: h.screen.InAltScreen,
 	}
-	b.first, b.lines = h.historyFrom(from, maxReplayLines)
+	b.first, b.lines = h.historyFrom(from, maxLines)
 	b.floorComplete = b.oldest == b.floor && !h.floorTrimmed
-	b.window = resume || b.first+uint64(len(b.lines)) >= b.end
-	if !b.window {
-		return b
-	}
 	state.batchGen.Add(1)
 	// Repaint inside the snapshot's h.mu section, so the first frame built after
 	// it is a full repaint, never a diff against a cache this client lacks.
@@ -2882,17 +2871,14 @@ func sendWithin(ws *websocket.Conn, state *clientState, frame []byte) {
 // sendBatch writes b: what was announced since, what is gone, then the screen and the lines.
 // The caller holds state.writeMu.
 func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
-	declared := state.supersedeFrames.Load()
-	if b.window {
-		for _, f := range announceTo(state, &b.ann, nil) {
-			sendWithin(ws, state, withClientAck(f, b.ack))
-		}
+	for _, f := range announceTo(state, &b.ann, nil) {
+		sendWithin(ws, state, withClientAck(f, b.ack))
 	}
 	// A client that missed a width change or an ED3 still holds lines below
 	// the floor; the supersede drops them before the replay lands. Every resume
 	// carries it: haveThrough says nothing of the lines below it, and an ED3
 	// flagged to this socket before its resume ends here, at 0 too.
-	if declared && (b.resume || b.cleared) {
+	if state.supersedeFrames.Load() && (b.resume || b.cleared) {
 		sendWithin(ws, state, encodeSupersedeMsg(b.ack, supersedeMap{below: b.floor, complete: b.floorComplete}))
 	}
 	state.historyFloor = b.floor
@@ -2903,8 +2889,8 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 	// alt the replay lands before the flag is set. Everywhere else the window goes
 	// first: out of alt it clears a stale flag, and on a catch-up it raises the base.
 	windowFirst := !b.alt || !b.resume
-	if b.window && windowFirst {
-		sendWithin(ws, state, b.encodeWindow(declared))
+	if windowFirst {
+		sendWithin(ws, state, b.encodeWindow())
 	}
 	// Each chunk is tagged with its absolute first index, so the client applies
 	// the lines idempotently.
@@ -2913,21 +2899,20 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 		end := min(i+replayChunk, len(b.lines))
 		sendWithin(ws, state, encodeScrollMsg(b.ack, b.first+uint64(i), b.lines[i:end]))
 	}
-	if b.window && !windowFirst {
-		sendWithin(ws, state, b.encodeWindow(declared))
+	if !windowFirst {
+		sendWithin(ws, state, b.encodeWindow())
 	}
 	state.through = b.first + uint64(len(b.lines))
 }
 
-// encodeWindow is b's screen as a full repaint. An undeclared socket reads on it that what
-// is below the window is gone.
-func (b *batch) encodeWindow(declared bool) []byte {
+// encodeWindow is b's screen as a full repaint.
+func (b *batch) encodeWindow() []byte {
 	changed := make([]int, len(b.rows))
 	for y := range changed {
 		changed[y] = y
 	}
 	return encodeScreenMsg(b.end, len(b.rows), b.curRow, b.curCol, b.ack, changed, b.rows,
-		b.cursorStyle, b.cursorHidden, b.cursorBlink, b.bell, b.alt, b.cleared && !declared && !b.resume)
+		b.cursorStyle, b.cursorHidden, b.cursorBlink, b.bell, b.alt, false)
 }
 
 // clampResize floors the requested dimensions to a sane minimum and caps them

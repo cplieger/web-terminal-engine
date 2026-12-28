@@ -200,6 +200,32 @@ func (p *slowProbe) print(from, to int) {
 	p.h.handlePTYData([]byte(b.String()))
 }
 
+// narrow changes the width as a resize does.
+func (p *slowProbe) narrow(cols int) {
+	p.h.mu.Lock()
+	defer p.h.mu.Unlock()
+	p.h.resizeScreenLocked(4, cols)
+	p.h.builder.RepaintWindow()
+}
+
+// endWrite ends the write a test pretended was under way to m's socket.
+func (p *slowProbe) endWrite(m *slowPageModel) {
+	for missed, again := m.state.turn.giveBack(); again; missed, again = m.state.turn.giveBack() {
+		p.h.makeUp(m.state.ws, m.state, &missed)
+	}
+}
+
+// checkSameAs fails unless m holds what the other page does.
+func (m *slowPageModel) checkSameAs(t *testing.T, other *slowPageModel) {
+	t.Helper()
+	if !maps.Equal(m.lines, other.lines) || m.base != other.base {
+		t.Errorf("slow page holds %d lines before screen %d, the other %d before %d", len(m.lines), m.base, len(other.lines), other.base)
+	}
+	if !slices.Equal(m.window, other.window) {
+		t.Errorf("screen of the slow page = %q, of the other %q", m.window, other.window)
+	}
+}
+
 // checkLines fails unless m holds line i at index i for every line below n, and the
 // screen after them.
 func (m *slowPageModel) checkLines(t *testing.T, n int) {
@@ -248,7 +274,8 @@ func TestSlowPageCatchesUp(t *testing.T) {
 		declared bool
 	}{
 		{"a few lines", 60, true},
-		{"more lines than one batch holds", 2*maxReplayLines + 500, true},
+		{"more lines than go with one screen", 5 * catchUpLines, true},
+		{"more lines than a resume brings", 2*maxReplayLines + 500, true},
 		{"a page that decodes no supersede frame", 60, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,40 +317,44 @@ func TestSlowPageCatchesUp(t *testing.T) {
 // A width change numbers the history anew. A page that missed it drops what it holds and
 // gets the lines under their new numbers.
 func TestSlowPageCatchesUpAcrossAWidthChange(t *testing.T) {
-	for name, tc := range map[string]struct {
-		declared bool
-		then     string // written after the width change
-	}{
-		"at a prompt": {true, "\r\nmore\r\nlines\r\n"},
-		"on a page that decodes no supersede frame": {false, "\r\nmore\r\nlines\r\n"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				p := newSlowProbe(t)
-				slow, fast := p.attach(t, tc.declared), p.attach(t, true)
-				fast.read(t)
-				p.print(0, 30)
-				time.Sleep(20 * time.Millisecond)
-				p.h.mu.Lock()
-				p.h.resizeScreenLocked(4, 8)
-				p.h.builder.RepaintWindow()
-				p.h.mu.Unlock()
-				p.h.handlePTYData([]byte(tc.then))
-				time.Sleep(20 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow, fast := p.attach(t, true), p.attach(t, true)
+		fast.read(t)
+		p.print(0, 30)
+		time.Sleep(20 * time.Millisecond)
+		p.narrow(8)
+		p.h.handlePTYData([]byte("\r\nmore\r\nlines\r\n"))
+		time.Sleep(20 * time.Millisecond)
 
-				slow.read(t)
-				slow.settle(t)
-				fast.settle(t)
+		slow.read(t)
+		slow.settle(t)
+		fast.settle(t)
+		slow.checkSameAs(t, fast)
+	})
+}
 
-				if !maps.Equal(slow.lines, fast.lines) || slow.base != fast.base {
-					t.Errorf("slow page holds %v before screen %d,\nthe other %v before %d", slow.lines, slow.base, fast.lines, fast.base)
-				}
-				if !slices.Equal(slow.window, fast.window) {
-					t.Errorf("screen of the slow page = %q, of the other %q", slow.window, fast.window)
-				}
-			})
-		})
-	}
+// A program that leaves its full screen and goes on writing: the page that missed both
+// leaves the full screen first, so it takes every line that follows.
+func TestSlowPageCatchesUpAfterAFullScreenProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow, fast := p.attach(t, true), p.attach(t, true)
+		slow.read(t)
+		fast.read(t)
+		p.print(0, 30)
+		p.h.handlePTYData([]byte("\x1b[?1049h\x1b[Hfull screen"))
+		slow.settle(t)
+		slow.state.turn.take(missed{}) // as if a write to it were under way
+		p.h.handlePTYData([]byte("\x1b[?1049l"))
+		p.print(30, 30+3*catchUpLines)
+		time.Sleep(2 * flushInterval)
+		p.endWrite(slow)
+		slow.settle(t)
+		fast.settle(t)
+		slow.checkSameAs(t, fast)
+		slow.checkLines(t, 27+3*catchUpLines)
+	})
 }
 
 // In a full-screen program a page keeps only lines below the base it knows, so the screen,
@@ -338,16 +369,10 @@ func TestSlowPageCatchesUpInAFullScreenProgram(t *testing.T) {
 		p.h.handlePTYData([]byte("\x1b[?1049h\x1b[Hfull screen"))
 		slow.settle(t)
 		slow.state.turn.take(missed{}) // as if a write to it were under way
-		p.h.mu.Lock()
-		p.h.resizeScreenLocked(4, 6)
-		p.h.builder.RepaintWindow()
-		p.h.mu.Unlock()
+		p.narrow(6)
 		p.h.markDirty()
-		time.Sleep(20 * time.Millisecond)
-
-		for m, again := slow.state.turn.giveBack(); again; m, again = slow.state.turn.giveBack() {
-			p.h.makeUp(slow.state.ws, slow.state, &m)
-		}
+		time.Sleep(2 * flushInterval)
+		p.endWrite(slow)
 		slow.settle(t)
 		fast.settle(t)
 
@@ -357,25 +382,113 @@ func TestSlowPageCatchesUpInAFullScreenProgram(t *testing.T) {
 	})
 }
 
-// A page so far behind that the history has dropped lines it never got is closed with a
-// code after which it reconnects, instead of a hole nobody tells it of.
-func TestSlowPageTooFarBehindReconnects(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := newSlowProbe(t, WithScrollbackCapacity(50))
-		slow := p.attach(t, true)
-		p.print(0, 10)
-		for i := range 10 {
-			time.Sleep(20 * time.Millisecond)
-			p.print(10+i*30, 10+(i+1)*30)
-		}
-		time.Sleep(20 * time.Millisecond)
-		for {
-			if _, _, err := slow.ws.Read(t.Context()); err != nil {
-				if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
-					t.Errorf("socket ended with %v (%v), want %v", got, err, websocket.StatusTryAgainLater)
-				}
-				return
+// A page that frames alone cannot bring up to date is closed with a code after which it
+// reconnects, instead of a hole nobody tells it of: the history has dropped lines it never
+// got, or it decodes no frame that says which of its lines are gone.
+func TestSlowPageThatFramesCannotHelpReconnects(t *testing.T) {
+	for name, tc := range map[string]struct {
+		declared bool
+		miss     func(p *slowProbe)
+	}{
+		"lines the history has dropped": {true, func(p *slowProbe) {
+			for i := range 10 {
+				p.print(10+i*30, 10+(i+1)*30)
+				time.Sleep(20 * time.Millisecond)
 			}
+		}},
+		"an erase, without supersede frames": {false, func(p *slowProbe) {
+			p.h.handlePTYData([]byte("\x1b[3J"))
+			p.print(10, 20)
+		}},
+		"a width change, without supersede frames": {false, func(p *slowProbe) { p.narrow(5) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newSlowProbe(t, WithScrollbackCapacity(50))
+				slow := p.attach(t, tc.declared)
+				p.print(0, 10)
+				time.Sleep(2 * slowPage) // the pass goes on without the page
+				tc.miss(p)
+				p.h.markDirty()
+				time.Sleep(2 * slowPage)
+				for {
+					if _, _, err := slow.ws.Read(t.Context()); err != nil {
+						if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
+							t.Errorf("socket ended with %v (%v), want %v", got, err, websocket.StatusTryAgainLater)
+						}
+						return
+					}
+				}
+			})
+		})
+	}
+}
+
+// A page behind gets no half-drawn screen: what it lacks waits for the end of a redraw.
+func TestSlowPageIsShownNoHalfDrawnScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow := p.attach(t, true)
+		slow.read(t)
+		p.print(0, 1)
+		slow.settle(t)
+		slow.state.turn.take(missed{}) // as if a write to it were under way
+		p.print(1, 2)
+		time.Sleep(2 * flushInterval)
+		p.h.handlePTYData([]byte("\x1b[?2026h\x1b[H\x1b[J"))
+		go p.endWrite(slow)
+		time.Sleep(50 * time.Millisecond)
+		p.h.handlePTYData([]byte("drawn again\x1b[?2026l"))
+		for msg := range slow.frames {
+			slow.apply(t, msg)
+			if got := slow.window[0]; !strings.HasPrefix(got, "drawn again") {
+				t.Errorf("the page behind is shown %q first, want the finished screen", got)
+			}
+			return
+		}
+	})
+}
+
+// A socket picked for an ack that resumes on another ledger before the write is told
+// nothing of the old one: a count too high makes the page forget input nobody has.
+func TestAckAfterAResumeIsTheNewLedgers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		page := p.attach(t, true)
+		page.read(t)
+		p.h.registry.ResolveSession(page.state, "one")
+		applyN(t, p.h.registry, page.state, 40)
+		picked := p.h.registry.AckSweepTargets()
+		if len(picked) != 1 {
+			t.Fatalf("the sweep picks %d sockets, want the one", len(picked))
+		}
+		p.h.registry.ResolveSession(page.state, "two")
+		go sendAck(picked[0].ws, picked[0])
+		select {
+		case msg := <-page.frames:
+			t.Errorf("the page got %v, want no ack: the new ledger has received nothing", msg)
+		case <-time.After(time.Second):
+		}
+	})
+}
+
+// A bell in a frame that a catch-up overtook is heard all the same.
+func TestBellOfAnOvertakenFrameIsHeard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		page := p.attach(t, true)
+		page.read(t)
+		p.print(0, 1)
+		page.settle(t)
+		p.h.mu.Lock()
+		p.h.screen.Write([]byte("\x07")) //nolint:errcheck // screen.Write always returns nil
+		p.h.mu.Unlock()
+		frame, _ := p.h.buildFrame()
+		page.state.batchGen.Add(1) // as a batch taken since does
+		p.h.dispatchFrame(frame)
+		page.settle(t)
+		if page.bells != 1 {
+			t.Errorf("the page heard %d bells, want the one", page.bells)
 		}
 	})
 }

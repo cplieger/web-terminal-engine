@@ -16,6 +16,10 @@ const slowPage = 50 * time.Millisecond
 // long replay over a slow line is progress as long as each part arrives.
 const batchWriteTimeout = 10 * time.Second
 
+// catchUpLines is how many history lines go with each screen a page behind is sent. A
+// slow page so sees the screen of now again and again while its history fills up.
+const catchUpLines = 500
+
 // missed is what passes had for a socket while its writer was busy.
 type missed struct {
 	clipboard []byte // the newest one
@@ -41,13 +45,25 @@ func (t *turn) take(m missed) bool {
 		t.taken = true
 		return true
 	}
+	t.note(m)
+	return false
+}
+
+// miss notes m for the writer that holds the turn.
+func (t *turn) miss(m missed) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.note(m)
+}
+
+// note adds m to what the socket missed. The caller holds t.mu.
+func (t *turn) note(m missed) {
 	if m.clipboard != nil {
 		t.missed.clipboard = m.clipboard
 	}
 	t.missed.frame = t.missed.frame || m.frame
 	t.missed.bell = t.missed.bell || m.bell
 	t.missed.ack = t.missed.ack || m.ack
-	return false
 }
 
 // giveBack frees the turn, unless the socket missed something meanwhile: then the writer
@@ -120,7 +136,23 @@ func (h *Handler) makeUp(ws *websocket.Conn, state *clientState, m *missed) {
 		h.catchUp(ws, state, m)
 		return
 	}
-	sendWithin(ws, state, encodeAckOnly(state.lastAckSent.Load()))
+	sendAck(ws, state)
+}
+
+// sendAck tells a socket how much of its input arrived, unless it knows. The ledger is
+// read under writeMu: a count read before a resume may belong to a ledger that is gone,
+// and one too high makes the page forget input nobody has.
+func sendAck(ws *websocket.Conn, state *clientState) {
+	state.writeMu.Lock()
+	defer state.writeMu.Unlock()
+	sess := state.session.Load()
+	if sess == nil {
+		return
+	}
+	if ack := sess.received.Load(); ack != state.lastAckSent.Load() {
+		sendWithin(ws, state, encodeAckOnly(ack))
+		state.lastAckSent.Store(ack)
+	}
 }
 
 // awaitWriters waits until no socket is being written to, bound at most.
@@ -149,38 +181,54 @@ func awaitAll(c <-chan struct{}, n int, bound time.Duration) {
 	}
 }
 
-// catchUp sends a socket that missed frames the lines since the last one it was sent and
-// the screen as it stands, as a resume does. A socket so far behind that the history
-// has dropped lines it never got is closed instead: the page comes back by itself, and its
-// resume says what is gone.
+// catchUp sends a socket that missed frames the screen as it stands and the next lines it
+// lacks. While it lacks more the turn comes round again, so a resume waits for one part
+// only. A socket that frames alone cannot help is closed: the page comes back by itself,
+// and its resume says what is gone.
 func (h *Handler) catchUp(ws *websocket.Conn, state *clientState, m *missed) {
+	h.awaitRedraw()
+	if h.sendMissed(ws, state, m) {
+		return
+	}
+	h.cfg.logger.Info("terminal: a page fell too far behind; it reconnects")
+	// The turn stays taken meanwhile: a frame now would hide the lines it lacks.
+	_ = ws.Close(websocket.StatusTryAgainLater, "too far behind")
+}
+
+// sendMissed is catchUp's one part, and reports false for a socket it cannot help.
+func (h *Handler) sendMissed(ws *websocket.Conn, state *clientState, m *missed) bool {
 	state.writeMu.Lock()
 	defer state.writeMu.Unlock()
 	if m.clipboard != nil {
 		sendWithin(ws, state, withClientAck(m.clipboard, state.lastAckSent.Load()))
 	}
-	for m.frame && !state.over() {
-		b, tooFar := h.catchUpBatch(state)
-		if tooFar {
-			h.cfg.logger.Info("terminal: a page fell too far behind; it reconnects")
-			go func() { _ = ws.Close(websocket.StatusTryAgainLater, "too far behind") }()
-			return
-		}
-		b.bell = m.bell
-		sendBatch(ws, state, b)
-		noteAckSent(state, b.ack)
-		if b.window {
-			return
-		}
+	if !m.frame || state.over() {
+		return true
 	}
+	b := h.catchUpBatch(state)
+	if b == nil {
+		return false
+	}
+	b.bell = m.bell
+	sendBatch(ws, state, b)
+	noteAckSent(state, b.ack)
+	if state.through < b.end {
+		state.turn.miss(missed{frame: true})
+	}
+	return true
 }
 
-// catchUpBatch takes the next batch of a socket that missed frames: at most maxReplayLines
-// lines, and the screen once no line is left behind it. The caller holds state.writeMu.
-func (h *Handler) catchUpBatch(state *clientState) (b *batch, tooFar bool) {
+// catchUpBatch takes the screen and the next lines of a socket that missed frames, or nil
+// when the history has dropped lines it never got, or when it has to drop lines and
+// decodes no frame that says which. The caller holds state.writeMu.
+func (h *Handler) catchUpBatch(state *clientState) *batch {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	oldest, end := h.scrollback.OldestIndex(), h.historyEnd()
+	cleared := h.historyFloor != state.historyFloor
+	if cleared && !state.supersedeFrames.Load() {
+		return nil
+	}
 	from := state.through
 	if from < h.historyFloor {
 		// Its lines were numbered anew or erased. It gets the newest ones, as every page
@@ -188,12 +236,31 @@ func (h *Handler) catchUpBatch(state *clientState) (b *batch, tooFar bool) {
 		from = max(oldest, end-min(end, maxReplayLines))
 	}
 	if from < oldest {
-		return nil, true
+		return nil
 	}
-	b = h.batchLocked(state, from, false)
+	b := h.batchLocked(state, from, catchUpLines)
 	if sess := state.session.Load(); sess != nil {
 		b.ack = sess.received.Load()
 	}
-	b.cleared = b.floor != state.historyFloor
-	return b, false
+	b.cleared = cleared
+	return b
+}
+
+// awaitRedraw waits until no redraw is under way, redrawSettleCap at most, so a page
+// behind is shown no half-drawn screen, as no other is. It only looks: the holds are the
+// scheduler's to end (flushHoldLocked).
+func (h *Handler) awaitRedraw() {
+	t := time.NewTicker(10 * time.Millisecond)
+	defer t.Stop()
+	for end := time.Now().Add(redrawSettleCap); h.redrawing() && time.Now().Before(end); {
+		<-t.C
+	}
+}
+
+func (h *Handler) redrawing() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	settling := now.Before(h.redrawSettleUntil) && now.Before(h.redrawLastData.Add(redrawSettleQuiet))
+	return h.exit.Load() == nil && (settling || h.screen.IsFlushHeld())
 }

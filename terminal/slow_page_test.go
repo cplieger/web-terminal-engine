@@ -439,12 +439,9 @@ func TestSlowPageIsShownNoHalfDrawnScreen(t *testing.T) {
 		go p.endWrite(slow)
 		time.Sleep(50 * time.Millisecond)
 		p.h.handlePTYData([]byte("drawn again\x1b[?2026l"))
-		for msg := range slow.frames {
-			slow.apply(t, msg)
-			if got := slow.window[0]; !strings.HasPrefix(got, "drawn again") {
-				t.Errorf("the page behind is shown %q first, want the finished screen", got)
-			}
-			return
+		slow.apply(t, <-slow.frames)
+		if got := slow.window[0]; !strings.HasPrefix(got, "drawn again") {
+			t.Errorf("the page behind is shown %q first, want the finished screen", got)
 		}
 	})
 }

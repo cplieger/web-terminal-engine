@@ -2099,52 +2099,24 @@ func durableSubset(clipboardPayload []byte, scrollPayloads [][]byte) [][]byte {
 }
 
 // writeClientPayloads writes one dispatch pass's payloads to one client under
-// the resume gate, led by announceTo's frames, and records the ack they carried,
-// so the sweep does not send it again. A nil state (test frames built without a
-// registry snapshot) is written ungated, with any announcement.
+// the resume gate and records the ack they carried, so the sweep does not send
+// it again. A nil state (test frames built without a registry snapshot) is
+// written ungated, with any announcement.
 func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame *flushFrame, seq socketPayloads) {
-	payloads := seq.all
-	stripped := false
-	if st != nil {
+	var payloads [][]byte
+	if st == nil {
+		payloads = announceTo(nil, &frame.announce, seq.all)
+	} else {
 		// A resume batch in flight delays this frame rather than dropping it:
 		// buildFrame already committed its scroll lines to the ring, and a resume
 		// replays only above haveThrough.
 		st.writeMu.Lock()
 		defer st.writeMu.Unlock()
-		if st.batchGen.Load() != frame.gens[ws] {
-			// Built before the batch's snapshot: drop screen, modes and title,
-			// which would regress the client. Scroll lines and clipboard stay, since
-			// the batch's replay does not resend them. The ED3 flag rides the
-			// dropped screen payload, and the batch told of the erase. Under a lower
-			// floor than the batch's, the scroll lines and supersede are superseded
-			// indices the client already dropped.
-			payloads = seq.durable
-			if frame.historyFloor < st.historyFloor {
-				payloads = seq.clipboard
-			}
-			stripped = true
-			if frame.bell {
-				st.turn.miss(missed{frame: true, bell: true})
-			}
-		} else {
-			payloads = announceTo(st, &frame.announce, payloads)
-			if frame.screenHeight > 0 { // else a clipboard event alone, which tells of no floor
-				st.historyFloor = frame.historyFloor
-			}
-		}
+		payloads, ack = payloadsFor(st, frame, frame.gens[ws], ack, seq)
 		st.through = max(st.through, frame.historyThrough())
-	} else {
-		payloads = announceTo(nil, &frame.announce, payloads)
 	}
 	if len(payloads) == 0 {
 		return // a state-only frame stripped bare carries no ack to record
-	}
-	if stripped {
-		// The captured ack predates the resume and, after a ledger-loss resume,
-		// can exceed the client's reset outbox, falsely trimming unacked input.
-		// lastAckSent is the latest resumeAck, or what the same ledger received
-		// since, which the client's monotone applyAck takes either way.
-		ack = st.lastAckSent.Load()
 	}
 	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -2154,6 +2126,35 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame 
 	if st != nil {
 		noteAckSent(st, ack)
 	}
+}
+
+// payloadsFor picks what of frame's payloads st gets, led by announceTo's frames,
+// and the ack to stamp on them: ack, unless a batch was taken since gen, the
+// generation the frame was built in. The caller holds st.writeMu.
+func payloadsFor(st *clientState, frame *flushFrame, gen, ack uint64, seq socketPayloads) (payloads [][]byte, stamp uint64) {
+	if st.batchGen.Load() == gen {
+		if frame.screenHeight > 0 { // else a clipboard event alone, which tells of no floor
+			st.historyFloor = frame.historyFloor
+		}
+		return announceTo(st, &frame.announce, seq.all), ack
+	}
+	// Built before the batch's snapshot: drop screen, modes and title, which would
+	// regress the client. Scroll lines and clipboard stay, since the batch's replay
+	// does not resend them. The ED3 flag rides the dropped screen payload, and the
+	// batch told of the erase.
+	if frame.bell {
+		st.turn.miss(missed{frame: true, bell: true})
+	}
+	payloads = seq.durable
+	if frame.historyFloor < st.historyFloor {
+		// The scroll lines and supersede are superseded indices the client dropped.
+		payloads = seq.clipboard
+	}
+	// The captured ack predates the resume and, after a ledger-loss resume, can
+	// exceed the client's reset outbox, falsely trimming unacked input. lastAckSent
+	// is the latest resumeAck, or what the same ledger received since, which the
+	// client's monotone applyAck takes either way.
+	return payloads, st.lastAckSent.Load()
 }
 
 // announceTo returns payloads led by the frames of ann that st has not been

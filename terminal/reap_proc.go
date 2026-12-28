@@ -53,13 +53,13 @@ func reapFindByMarker(marker string) ([]int, error) {
 	}
 	members, unread := reapMembersAmong(pids, marker)
 	if unread > 0 {
-		return members, fmt.Errorf("%d of %d processes could not be read", unread, len(pids))
+		return members, fmt.Errorf("%d of %d processes stayed unknown", unread, len(pids))
 	}
 	return members, nil
 }
 
 // reapMembersAmong returns those of pids that carry marker now, and how many of
-// them it could not read.
+// them stayed unsettled.
 func reapMembersAmong(pids []int, marker string) (members []int, unread int) {
 	want, scratch := []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)
 	return collectMembers(pids, func(pid int) reapState {

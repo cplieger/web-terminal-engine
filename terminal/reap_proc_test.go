@@ -886,6 +886,7 @@ func TestReapSaysWhenItCouldNotLook(t *testing.T) {
 		t.Fatalf("lower the descriptor limit: %v", err)
 	}
 	s.teardown()
+	s.members() // a second blind look, as the later steps of an escalation take
 	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatalf("restore the descriptor limit: %v", err)
 	}
@@ -896,6 +897,9 @@ func TestReapSaysWhenItCouldNotLook(t *testing.T) {
 	}
 	if err, _ := attrs["error"].(error); !errors.Is(err, unix.EMFILE) {
 		t.Errorf("error = %v, want the reason %v", attrs["error"], unix.EMFILE)
+	}
+	if n := len(rec.records); n != 1 {
+		t.Errorf("two blind looks logged %d lines, want one", n)
 	}
 }
 

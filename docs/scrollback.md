@@ -40,7 +40,7 @@ Your code owns the cache's inactivity timeout, because the engine has no idea of
 On reconnect, the client sends a resume control ([fields](wire-protocol.md#the-resume-control)). It names the session, the input bytes the client has sent, and its replay boundary, which is the last line it holds as committed history. The server's reply carries its epoch, which identifies one server process.
 
 - When the epoch differs from the one the client's content came from, the server is a new process, and the client discards that content and repaints.
-- Otherwise the server sends the current modes and screen and replays the retained lines after the boundary. One replay carries at most `replayMax` lines, never more than 2000, so a client far behind gets the newest lines, and paging fetches the older ones on demand.
+- Otherwise the server sends the current modes and screen and replays the retained lines after the boundary. One replay carries at most `replayMax` lines, never more than 2000, so a client far behind gets the newest lines, and paging fetches the older ones on demand. The client then drops the rows of its old screen that the replay does not reach, because the program may have changed them before they scrolled into the history.
 - When the server has already dropped some of the lines the client needs, it says so, and the client shows that earlier output was trimmed.
 
 ## When the width changes

@@ -259,12 +259,111 @@ describe("LineStore paging: the replay jump", () => {
       following: false,
     });
     expect(s.browseCacheSize()).toBe(HELD);
-    expect(heldKeys(s).length).toBe(HELD + 24); // reclassified, not evicted
+    // The band is reclassified, not evicted. The old screen's 24 rows go: the server no
+    // longer has what became of them.
+    expect(heldKeys(s).length).toBe(HELD);
     // The jump band RETIRES the window descriptor, because the band includes
     // the old window rows and the incoming batch's own window frame
     // re-establishes it at the new base. While it is retired no window-derived
     // bound may be evaluated, which is why this is asserted and not incidental.
     expect(s.getWindow().height).toBe(0);
+  });
+
+  it.each([true, false])(
+    "shows no row of the old screen as history, and asks for no line twice (paging %s)",
+    (paging) => {
+      const s = new LineStore();
+      fillTail(s, 10); // [0, 10)
+      s.applyScreen(screenMsg(10, 4)); // 10..13, as the program had drawn them
+      const resume = (committed: number): number => {
+        const sentHaveThrough = s.replayBoundary();
+        s.applyResumeAck({
+          serverEpoch: null,
+          committed,
+          serverOldest: 0,
+          paging,
+          sentHaveThrough,
+          sentReplayMax: 5,
+          viewportAbs: 0,
+          following: true,
+        });
+        return sentHaveThrough;
+      };
+
+      expect(resume(100)).toBe(9);
+      expect(heldKeys(s)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(s.browseCacheSize()).toBe(paging ? 10 : 0);
+      s.applyScroll(pageMsg(95, 5)); // the whole replay
+      s.applyScreen(screenMsg(100, 4));
+
+      expect(resume(100)).toBe(99);
+      expect(s.getWindow().base).toBe(100);
+    },
+  );
+
+  it("drops the old screen of a page that was reloaded", () => {
+    const before = new LineStore();
+    fillTail(before, 10);
+    before.applyScreen(screenMsg(10, 4));
+    ackEpoch(before, 7);
+    const s = LineStore.fromSnapshot(before.snapshot());
+    if (s === null) {
+      throw new Error("the fixture wants a snapshot");
+    }
+
+    s.applyResumeAck({
+      serverEpoch: 7,
+      committed: 5000,
+      serverOldest: 3000,
+      paging: true,
+      sentHaveThrough: s.replayBoundary(),
+      sentReplayMax: null,
+      viewportAbs: 0,
+      following: false,
+    });
+
+    expect(heldKeys(s)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it("claims no line it does not hold when the socket dies before the replay", () => {
+    const s = new LineStore();
+    fillTail(s, 10);
+    s.applyScreen(screenMsg(10, 10)); // 10..19
+    const resume = (sentReplayMax: number): void => {
+      s.applyResumeAck({
+        serverEpoch: null,
+        committed: 25,
+        serverOldest: 0,
+        paging: false,
+        sentHaveThrough: s.replayBoundary(),
+        sentReplayMax,
+        viewportAbs: 0,
+        following: true,
+      });
+    };
+
+    resume(10); // from 15 on, and the socket dies
+    expect(s.replayBoundary()).toBe(9);
+    resume(20); // a taller screen asks for more
+    s.applyScroll(pageMsg(10, 15));
+    expect(heldKeys(s)).toEqual(Array.from({ length: 25 }, (_, i) => i));
+    expect(s.replayBoundary()).toBe(24);
+  });
+
+  it("keeps the rows of the old screen that the replay brings again", () => {
+    const s = new LineStore();
+    s.applyScreen(screenMsg(10, 8)); // 10..17
+    s.applyResumeAck({
+      serverEpoch: null,
+      committed: 19,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: 9,
+      sentReplayMax: 5, // from 14 on
+      viewportAbs: 0,
+      following: true,
+    });
+    expect(heldKeys(s)).toEqual([14, 15, 16, 17]);
   });
 
   it("predicts from the value this socket SENT, not from a moved `highest`", () => {
@@ -289,6 +388,8 @@ describe("LineStore paging: the replay jump", () => {
     // stranded. Predicting from `highest` would have computed base 2200 and
     // declared no jump at all.
     expect(s.browseCacheSize()).toBe(HELD);
+    // Those frames brought what the server committed, so none of it goes.
+    expect(heldKeys(s)).toHaveLength(HELD + 1200);
   });
 
   it("predicts the jump from the SENT replayMax, and none when the bound covers the gap", () => {

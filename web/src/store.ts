@@ -341,6 +341,10 @@ export class LineStore {
    */
   private unconfirmedFrom = Number.POSITIVE_INFINITY;
 
+  /** Where the replay announced by the last resumeAck begins, until it arrives; -1 for
+   *  none (predictReplayJump). */
+  private replayFrom = -1;
+
   /**
    * The highest index this client asks the server not to re-send: send it as
    * `haveThrough`, never `highestIndex()`, whose window rows hold what the app
@@ -549,7 +553,11 @@ export class LineStore {
     }
     const end = firstIndex + count;
     if (firstIndex > this.unconfirmedFrom) {
-      if (this.oldest >= 0 && this.unconfirmedFrom < this.oldest) {
+      if (firstIndex === this.replayFrom) {
+        // The replay is here, and what lay below it is gone (predictReplayJump).
+        this.replayFrom = -1;
+        this.unconfirmedFrom = end;
+      } else if (this.oldest >= 0 && this.unconfirmedFrom < this.oldest) {
         this.unconfirmedFrom = Math.max(end, this.oldest);
       }
       return; // otherwise a gap below stays provisional
@@ -804,9 +812,8 @@ export class LineStore {
       reclassified = this.confirmPaging();
     }
     // (4) The replay jump, predicted from what this socket SENT, not the current
-    // `highest` (a frame between send and ack moves it). Only under paging: else
-    // the band stays tail, since no fetch could restore it.
-    if (ack.paging && ack.committed !== null && ack.serverOldest !== null) {
+    // `highest` (a frame between send and ack moves it).
+    if (ack.committed !== null && ack.serverOldest !== null) {
       const jumped = this.predictReplayJump(
         ack.committed,
         ack.serverOldest,
@@ -865,9 +872,14 @@ export class LineStore {
   }
 
   /**
-   * Predict where the replay starts; if above the sent `haveThrough`, reclassify
-   * every held key at or below it as browse cache before the batch applies, and
-   * retire the window descriptor so the batch's window frame cannot claim the band.
+   * Predict where the replay starts. If that is above the sent `haveThrough`, no frame
+   * brings what lies between, so the provisional rows there go: the program may have
+   * changed them before they scrolled off. The provisional floor stays below the gap
+   * until the replay arrives, so a socket that dies first claims nothing it does not
+   * hold. Under paging every held key at or below `haveThrough` becomes browse cache
+   * before the batch applies; else that band stays tail, as no fetch could restore it.
+   * The window descriptor retires, so the batch's window frame cannot claim either.
+   * Returns whether anything moved into the cache.
    */
   private predictReplayJump(
     committed: number,
@@ -875,24 +887,35 @@ export class LineStore {
     sentHaveThrough: number,
     sentReplayMax: number | null,
   ): boolean {
-    const base = sentHaveThrough + 1;
+    this.replayFrom = -1;
     const predicted = replayStart(committed, serverOldest, sentHaveThrough, sentReplayMax);
-    if (predicted <= base || this.oldest < 0 || sentHaveThrough < this.oldest) {
-      // No jump, or nothing claimed is still held (a post-ED3 store claims
-      // `win.base - 1`, below `oldest`): the band is empty.
+    if (predicted <= sentHaveThrough + 1) {
       return false;
     }
+    this.replayFrom = predicted;
     // From the key set: a client far behind costs its residency, not the gap's width.
     const stranded: number[] = [];
-    for (const abs of this.lines.keys()) {
+    let dropped = false;
+    for (const abs of [...this.lines.keys()]) {
       if (abs <= sentHaveThrough) {
         stranded.push(abs);
+      } else if (abs >= this.unconfirmedFrom && abs < predicted) {
+        this.forget(abs);
+        dropped = true;
       }
     }
-    this.classifyAsBrowse(stranded);
-    this.win = emptyWindow();
-    this.windowDirty = true;
-    return true;
+    if (dropped) {
+      this.recomputeBounds();
+    }
+    const cached = this.paging && stranded.length > 0;
+    if (cached) {
+      this.classifyAsBrowse(stranded);
+    }
+    if (cached || dropped) {
+      this.win = emptyWindow();
+      this.windowDirty = true;
+    }
+    return cached;
   }
 
   /** Raise the paging floor: the server proved nothing at or below `end` survives. */
@@ -962,6 +985,7 @@ export class LineStore {
     this.historyStart = 0;
     this.supersededBelow = -1;
     this.unconfirmedFrom = Number.POSITIVE_INFINITY;
+    this.replayFrom = -1;
     this.serverOldest = -1;
     this.win = emptyWindow();
     this.alt = false;

@@ -52,9 +52,9 @@ type mountConfig struct {
 }
 
 // WithCreateGate wraps the session REST handler with mw on both its mounts,
-// never the WebSocket or events handlers, so a consumer can bound process
-// creation: each admitted POST forks one process. Pass a middleware that gates
-// only POST SessionsPath, such as a rate limiter. A nil mw is ignored.
+// never the WebSocket or events handlers, for a rule of the consumer's own on
+// who may create. How many and how fast is the manager's (WithMaxSessions,
+// WithCreateRate), and so is waiting for the host (WithReady). A nil mw is ignored.
 func WithCreateGate(mw func(http.Handler) http.Handler) MountOption {
 	return func(c *mountConfig) {
 		if mw != nil {

@@ -32,8 +32,16 @@ func inputClassifier(msg string) (string, bool) {
 func (m *SessionManager) computeStatusFromHandler(h *Handler, tr *statusTracker) string {
 	in := statusRaw{handler: h}
 	in.read()
-	st, _ := m.computeStatus(&in, tr)
+	st, _ := m.sweepStatus(&in, tr)
 	return st
+}
+
+// sweepStatus runs a sweep's two steps on ready-made inputs: the classifier,
+// then the tracker state machine.
+func (m *SessionManager) sweepStatus(in *statusRaw, tr *statusTracker) (status string, fresh bool) {
+	in.notifSeen = tr.notifSeen
+	m.classify(in)
+	return m.computeStatus(in, tr)
 }
 
 func handlerOf(t *testing.T, m *SessionManager, id SessionID) *Handler {
@@ -55,7 +63,7 @@ func TestComputeStatusEndedOutranksTheOpenExitChannel(t *testing.T) {
 	m := NewSessionManager(catFactory)
 	t.Cleanup(func() { shutdownManager(t, m) })
 	in := &statusRaw{endReason: EndReasonStartFailed}
-	if st, _ := m.computeStatus(in, &statusTracker{}); st != StatusEnded {
+	if st, _ := m.sweepStatus(in, &statusTracker{}); st != StatusEnded {
 		t.Fatalf("status with the reason stored and the exit channel open = %q, want %q", st, StatusEnded)
 	}
 }
@@ -187,12 +195,12 @@ func TestComputeStatusFreshLatchOutranksActiveProgress(t *testing.T) {
 			// Sweep N: the poisoned snapshot — fresh notification, progress
 			// still reading active.
 			in := &statusRaw{progress: 3, notifMsg: tc.msg, notifSeq: 1}
-			if st, _ := m.computeStatus(in, tr); st != tc.want {
+			if st, _ := m.sweepStatus(in, tr); st != tc.want {
 				t.Errorf("poisoned snapshot: status = %q, want %q", st, tc.want)
 			}
 			// Sweep N+1: progress cleared, nothing new — the latch persists.
 			in = &statusRaw{progress: 0, notifMsg: tc.msg, notifSeq: 1}
-			if st, _ := m.computeStatus(in, tr); st != tc.want {
+			if st, _ := m.sweepStatus(in, tr); st != tc.want {
 				t.Errorf("after progress clears: status = %q, want %q", st, tc.want)
 			}
 		})
@@ -210,12 +218,12 @@ func TestComputeStatusStaleLatchStillClearedByWorking(t *testing.T) {
 	tr := &statusTracker{}
 
 	in := &statusRaw{progress: 3, notifMsg: "Task finished", notifSeq: 1}
-	if st, _ := m.computeStatus(in, tr); st != StatusDone {
+	if st, _ := m.sweepStatus(in, tr); st != StatusDone {
 		t.Fatalf("poisoned snapshot: status = %q, want %q", st, StatusDone)
 	}
 	// Same active progress, no new notification: the latch is stale now and
 	// the genuine working phase supersedes it.
-	if st, _ := m.computeStatus(in, tr); st != StatusWorking {
+	if st, _ := m.sweepStatus(in, tr); st != StatusWorking {
 		t.Fatalf("next sweep: status = %q, want %q", st, StatusWorking)
 	}
 	if tr.latched != "" {
@@ -225,7 +233,7 @@ func TestComputeStatusStaleLatchStillClearedByWorking(t *testing.T) {
 	// correct (in production the queued turn's own end brings its own
 	// "Task finished" with a new sequence).
 	in = &statusRaw{progress: 0, notifMsg: "Task finished", notifSeq: 1}
-	if st, _ := m.computeStatus(in, tr); st != StatusIdle {
+	if st, _ := m.sweepStatus(in, tr); st != StatusIdle {
 		t.Fatalf("after the working phase ends: status = %q, want %q", st, StatusIdle)
 	}
 }

@@ -104,51 +104,59 @@ func (s *Screen) applySGR() {
 	}
 }
 
-// parseExtColorGroup handles extended color (38/48/58) with both forms:
+// parseExtColorGroup handles extended color (38/48/58) in its three forms:
 // - Colon subparam: 38:2:R:G:B or 38:5:N (single group with subparams)
 // - Semicolon legacy: 38;2;R;G;B or 38;5;N (multiple groups)
-// Returns the new group index after consuming.
+// - Mixed: 38;2:R:G:B or 38;5:N (the mode's group holds the components)
+// A color with components missing leaves c as it was. Returns the index of the
+// last group the color owns, so an attribute after it still applies.
 func (s *Screen) parseExtColorGroup(i int, c *Color) int {
 	g := s.paramGroup(i)
-	if g.Len >= 3 {
-		parseExtColorColon(g, c)
+	if g.Len >= 2 {
+		parseExtColorColon(g.Params[1:g.Len], c)
 		return i
 	}
 	return s.parseExtColorLegacy(i, c)
 }
 
-// parseExtColorColon decodes the colon-subparam extended-color form
-// (38:5:N or 38:2:R:G:B), where the mode and components share one parameter
-// group. The caller guarantees g.Len >= 3.
-func parseExtColorColon(g ParamGroup, c *Color) {
-	switch int(g.Params[1]) {
-	case 5: // 256-color: 38:5:N
-		*c = Color{Type: 2, Val: clampByte(int(g.Params[2]))}
+// parseExtColorColon decodes a mode and the components that share its
+// parameter group: 5:N or 2:R:G:B. p holds at least the mode.
+func parseExtColorColon(p []uint16, c *Color) {
+	switch p[0] {
+	case 5: // 256-color: 5:N
+		if len(p) >= 2 {
+			*c = Color{Type: 2, Val: clampByte(int(p[1]))}
+		}
 	case 2:
-		// ITU-T T.416's 38:2:cs:R:G:B adds a color-space slot, often empty.
-		// Read RGB from indices 3, 4, and 5 so that slot cannot shift the
-		// channels. The five-element form uses indices 2, 3, and 4.
-		// The four-element form defaults blue to zero.
+		// ITU-T T.416's 2:cs:R:G:B adds a color-space slot, often empty.
+		// Read RGB from indices 2, 3, and 4 so that slot cannot shift the
+		// channels. The four-element form uses indices 1, 2, and 3.
+		// The three-element form defaults blue to zero.
 		switch {
-		case g.Len >= 6:
-			*c = Color{Type: 3, R: clampByte(int(g.Params[3])), G: clampByte(int(g.Params[4])), B: clampByte(int(g.Params[5]))}
-		case g.Len == 5:
-			*c = Color{Type: 3, R: clampByte(int(g.Params[2])), G: clampByte(int(g.Params[3])), B: clampByte(int(g.Params[4]))}
-		case g.Len == 4:
-			*c = Color{Type: 3, R: clampByte(int(g.Params[2])), G: clampByte(int(g.Params[3]))}
+		case len(p) >= 5:
+			*c = Color{Type: 3, R: clampByte(int(p[2])), G: clampByte(int(p[3])), B: clampByte(int(p[4]))}
+		case len(p) == 4:
+			*c = Color{Type: 3, R: clampByte(int(p[1])), G: clampByte(int(p[2])), B: clampByte(int(p[3]))}
+		case len(p) == 3:
+			*c = Color{Type: 3, R: clampByte(int(p[1])), G: clampByte(int(p[2]))}
 		}
 	}
 }
 
 // parseExtColorLegacy decodes the semicolon-legacy extended-color form
 // (38;5;N or 38;2;R;G;B), where the mode and components are separate groups
-// following group i. Returns the new group index after consuming.
+// following group i, and the mixed form, where the mode's own group holds the
+// components.
 func (s *Screen) parseExtColorLegacy(i int, c *Color) int {
 	if i+1 >= s.paramCount() {
 		return i
 	}
 	modeGroup := s.paramGroup(i + 1)
 	if modeGroup.Len == 0 {
+		return i + 1
+	}
+	if modeGroup.Len >= 2 {
+		parseExtColorColon(modeGroup.Params[:modeGroup.Len], c)
 		return i + 1
 	}
 	switch int(modeGroup.Params[0]) {
@@ -170,6 +178,9 @@ func (s *Screen) parseExtColorLegacy(i int, c *Color) int {
 			}
 			return i + 4
 		}
+		// The sequence ended inside the color: what is left are components, and
+		// read as attributes they would turn on bold or blink.
+		return s.paramCount() - 1
 	}
 	return i + 1
 }

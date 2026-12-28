@@ -287,6 +287,9 @@ type statusRaw struct {
 	id        SessionID
 	notifMsg  string
 	oscTitle  string
+	// classified is the status the classifier returned for notifMsg; meaningful
+	// only when latches.
+	classified string
 	// sound is the DECPS notes this sweep took, numbered by soundSeq.
 	sound []vt.SoundNote
 	// endReason is the handler's 4001 close reason, set only for an end before
@@ -302,6 +305,8 @@ type statusRaw struct {
 	// fieldalignment's.
 	autoProbe autoTitleProbe
 	notifSeq  uint64
+	// notifSeen is the tracker's, captured in phase 1.
+	notifSeen uint64
 	// programSeq is vt.Screen.ProgramReportSeq, on notifSeq's counter.
 	programSeq uint64
 	// programOccurrence is vt.ProgramStatus.Seq of the folded status.
@@ -321,6 +326,7 @@ type statusRaw struct {
 	// rather than an ordinary end (see crashedExit).
 	crashed     bool
 	programSeen bool
+	latches     bool
 }
 
 // read fills the handler-derived fields (diffStatuses phase 2). It takes only
@@ -388,14 +394,17 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 			tr = &statusTracker{}
 			m.trackers[id] = tr
 		}
-		items = append(items, statusRaw{id: id, createdAt: s.createdAt, handler: s.handler, tr: tr})
+		items = append(items, statusRaw{
+			id: id, createdAt: s.createdAt, handler: s.handler, tr: tr, notifSeen: tr.notifSeen,
+		})
 	}
 	m.mu.Unlock()
 
-	// Phase 2: read handler inputs lock-free (per-handler h.mu only), plus the
-	// consumer's secondary activity, which must not be read under m.mu either.
+	// Phase 2: read handler inputs lock-free (per-handler h.mu only), and ask
+	// the consumer's classifier and secondary activity, neither under m.mu.
 	for i := range items {
 		items[i].read()
+		m.classify(&items[i])
 		items[i].activity = m.sessionActivity(items[i].id)
 	}
 	if hold := testDiffPhaseHold.Load(); hold != nil {
@@ -629,8 +638,19 @@ func progressSupersedesLatch(progress int) bool {
 	return progress != 4
 }
 
-// applyNotification updates the tracker's latch from a new OSC 9 notification
-// via the consumer's classifier, if any, and reports whether this call latched
+// classify asks the consumer's classifier, if any, about a notification no
+// sweep has classified yet. It holds no lock, because the classifier is the
+// consumer's code and may call the manager. A dead session's status needs no
+// answer, and its notification would be asked about again on every sweep.
+func (m *SessionManager) classify(in *statusRaw) {
+	if m.classifier == nil || in.exited || in.endReason != "" || in.notifSeq <= in.notifSeen {
+		return
+	}
+	in.classified, in.latches = m.classifier(in.notifMsg)
+}
+
+// applyNotification updates the tracker's latch from the classifier's answer to
+// a new OSC 9 notification (classify), and reports whether this call latched
 // a state — so computeStatus can give a notification classified in the current
 // sweep precedence over a concurrently captured active progress value.
 // WithStatusClassifier owns how long the latch lasts. An unclassified message
@@ -643,12 +663,12 @@ func (m *SessionManager) applyNotification(in *statusRaw, tr *statusTracker) boo
 		return false
 	}
 	tr.notifSeen = in.notifSeq
-	if cls, ok := m.classifier(in.notifMsg); ok {
-		tr.latched = cls
-		tr.latchSeq = in.notifSeq
-		return true
+	if !in.latches {
+		return false
 	}
-	return false
+	tr.latched = in.classified
+	tr.latchSeq = in.notifSeq
+	return true
 }
 
 // subQueue is one status subscriber's pending events, at most

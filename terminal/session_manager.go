@@ -227,7 +227,9 @@ func WithManagerOriginPolicy(p *OriginPolicy) ManagerOption {
 // until the program supersedes it: while it has sent no OSC 7501 report since
 // the last RIS, an OSC 9;4 state 1, 2 or 3; otherwise an OSC 7501 report that
 // changes its status (vt.ProgramStatus.Seq rises), never one that repeats it.
-// A newer classified notification replaces it.
+// A newer classified notification replaces it. fn runs on the status sweep with
+// no lock of the engine held, so it may call the manager; while it runs, no
+// session's status moves.
 func WithStatusClassifier(fn func(notification string) (status string, ok bool)) ManagerOption {
 	return func(c *managerConfig) { c.classifier = fn }
 }

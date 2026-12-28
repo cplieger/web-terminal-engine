@@ -146,7 +146,8 @@ export interface SessionSoundNote {
 /** StatusStreamCallbacks are the consumer's hooks. Declared as function-typed
  *  properties (not method shorthand) so destructuring them is safe. */
 export interface StatusStreamCallbacks {
-  /** Called for each status event. */
+  /** Called for each status event whose fields hold the types SessionStatus
+   *  gives them. Any other frame is dropped with a console warning. */
   onStatus: (status: SessionStatus) => void;
   /** Called on every (re)open, including auto-reconnects, so the consumer can
    *  resync after a gap (the stream only carries future changes). */
@@ -196,6 +197,67 @@ const defaultFactory: EventSourceFactory = (url) => {
   };
 };
 
+type FieldCheck = (value: unknown) => boolean;
+
+const isString: FieldCheck = (v) => typeof v === "string";
+const isBoolean: FieldCheck = (v) => typeof v === "boolean";
+const isCount: FieldCheck = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
+
+/** The fields every server sends. */
+const REQUIRED_FIELDS: ReadonlyMap<string, FieldCheck> = new Map([
+  ["id", (v: unknown) => typeof v === "string" && v !== ""],
+  ["status", isString],
+  ["title", isString],
+  ["createdAt", isString],
+]);
+
+/** The fields a server may leave out: an older one, or one with nothing to say. */
+const OPTIONAL_FIELDS: ReadonlyMap<string, FieldCheck> = new Map([
+  ["endReason", isString],
+  ["alias", isString],
+  ["clientTitle", isString],
+  ["pinnedTitle", isString],
+  ["order", isCount],
+  ["reportsActivity", isBoolean],
+  ["activity", isString],
+  ["activityCount", isCount],
+  ["statusSeq", isCount],
+  ["seenSeq", isCount],
+  ["removed", isBoolean],
+  ["progressValue", (v: unknown) => v === -1 || (isCount(v) && (v as number) <= 100)],
+  ["notification", isString],
+  ["notificationSeq", isCount],
+  ["sound", (v: unknown) => Array.isArray(v)],
+  ["soundSeq", isCount],
+]);
+
+/** Reads one frame, or undefined when it is not JSON or a field SessionStatus
+ *  names holds another type than it says. A field it does not name passes, so a
+ *  newer server's frame still arrives. */
+function parseStatus(raw: string): SessionStatus | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const frame = value as Record<string, unknown>;
+  for (const [name, ok] of REQUIRED_FIELDS) {
+    if (!ok(frame[name])) {
+      return undefined;
+    }
+  }
+  for (const [name, ok] of OPTIONAL_FIELDS) {
+    if (frame[name] !== undefined && !ok(frame[name])) {
+      return undefined;
+    }
+  }
+  return value as SessionStatus;
+}
+
 /** connectStatusStream opens the status stream at path and fans events out to
  *  cb. make defaults to a real EventSource; tests inject a fake. */
 export function connectStatusStream(
@@ -221,10 +283,8 @@ export function connectStatusStream(
       if (typeof raw !== "string") {
         return; // non-text frame, ignore
       }
-      let status: SessionStatus;
-      try {
-        status = JSON.parse(raw) as SessionStatus;
-      } catch {
+      const status = parseStatus(raw);
+      if (status === undefined) {
         console.warn("vterm: dropped malformed status-stream frame");
         return; // skip a malformed frame, keep the stream
       }

@@ -92,6 +92,93 @@ describe("connectStatusStream", () => {
     expect(onStatus).toHaveBeenCalledWith(sample);
   });
 
+  // Every field of the Go status event, with one value of another type each.
+  const wrong: readonly (readonly [string, unknown])[] = [
+    ["id", 7],
+    ["id", ""],
+    ["id", undefined],
+    ["status", null],
+    ["status", undefined],
+    ["title", 3],
+    ["title", undefined],
+    ["createdAt", 1790000000],
+    ["createdAt", undefined],
+    ["endReason", {}],
+    ["alias", 4],
+    ["clientTitle", []],
+    ["pinnedTitle", false],
+    ["order", "1"],
+    ["order", -1],
+    ["order", 1.5],
+    ["reportsActivity", "yes"],
+    ["activity", 1],
+    ["activityCount", -2],
+    ["statusSeq", "9"],
+    ["seenSeq", null],
+    ["removed", 1],
+    ["progressValue", "50"],
+    ["progressValue", 101],
+    ["progressValue", -2],
+    ["notification", { text: "x" }],
+    ["notificationSeq", 0.5],
+    ["sound", "beep"],
+    ["soundSeq", true],
+  ];
+  it.each(wrong)("drops a frame whose %s is %j", (field, value) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+
+    fake.emit("message", JSON.stringify({ ...sample, [field]: value }));
+
+    expect(onStatus).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it.each(["null", "7", '"text"', "[]", "[{}]"])("drops the frame %s", (raw) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+
+    fake.emit("message", raw);
+
+    expect(onStatus).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("takes an older server's frame, which has only the first four fields", () => {
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+    const old = { id: "a", status: "idle", title: "", createdAt: "2026-07-01T12:00:00Z" };
+
+    fake.emit("message", JSON.stringify(old));
+
+    expect(onStatus).toHaveBeenCalledWith(old);
+  });
+
+  it("takes a newer server's frame, with a field and a status it does not know", () => {
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+    const newer = { ...sample, status: "resting", mood: { of: ["the", "session"] } };
+
+    fake.emit("message", JSON.stringify(newer));
+
+    expect(onStatus).toHaveBeenCalledWith(newer);
+  });
+
+  it("takes the frame a Go server writes for a session with nothing to report", () => {
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+
+    fake.emit(
+      "message",
+      '{"order":0,"createdAt":"0001-01-01T00:00:00Z","id":"a","status":"exited","title":"","clientTitle":"","pinnedTitle":"","activity":"","progressValue":-1,"activityCount":0,"reportsActivity":false,"removed":true}',
+    );
+
+    expect(onStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("fires onOpen on every open event (connect and each reconnect)", () => {
     const onOpen = vi.fn();
     const { fake } = mountFake({ onStatus: vi.fn(), onOpen });

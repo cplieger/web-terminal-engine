@@ -136,13 +136,13 @@ func TestParseExtColor256MissingValue(t *testing.T) {
 }
 
 // TestParseExtColorRGBMissingBlue verifies that SGR 38;2;R;G (RGB) with the blue
-// group absent leaves the color unset and returns i+1.
+// group absent leaves the color unset and owns the components that are there.
 func TestParseExtColorRGBMissingBlue(t *testing.T) {
 	s := &Screen{}
 	setParamGroups(s, 38, 2, 10, 20)
 	var c Color
-	if got := s.parseExtColorGroup(0, &c); got != 1 {
-		t.Errorf("parseExtColorGroup(0) with [38,2,10,20]: ret = %d, want 1 (incomplete RGB)", got)
+	if got := s.parseExtColorGroup(0, &c); got != 3 {
+		t.Errorf("parseExtColorGroup(0) with [38,2,10,20]: ret = %d, want 3 (incomplete RGB)", got)
 	}
 	if c.Type != 0 {
 		t.Errorf("parseExtColorGroup(0) with [38,2,10,20]: c.Type = %d, want 0 (no color set)", c.Type)
@@ -338,5 +338,41 @@ func TestExtColorColonForms(t *testing.T) {
 	s2.Write([]byte("\x1b[38:2::10:20:30m"))
 	if s2.style.FG != want {
 		t.Errorf("38:2::10:20:30m (6-element) -> FG %+v, want %+v", s2.style.FG, want)
+	}
+}
+
+// TestSGRExtColorOwnsOnlyItsGroups: ITU-T T.416 puts a color's mode and
+// components into subparameters of 38, 48 or 58, so the next semicolon ends the
+// color whether or not it was complete, and no component is ever an attribute.
+func TestSGRExtColorOwnsOnlyItsGroups(t *testing.T) {
+	const under, bold = "underline", "bold"
+	indexed := Color{Type: 2, Val: 9}
+	rgb := Color{Type: 3, R: 1, G: 4, B: 7}
+	cases := []struct {
+		name, seq string
+		fg        Color
+		attrs     string
+	}{
+		{name: "indexed without its index", seq: "38:5;4", attrs: under},
+		{name: "rgb without components", seq: "38:2;4", attrs: under},
+		{name: "rgb with red alone", seq: "38:2:1;4", attrs: under},
+		{name: "unknown mode", seq: "38:9;4", attrs: under},
+		{name: "complete indexed", seq: "38:5:9;4", fg: indexed, attrs: under},
+		{name: "mixed indexed", seq: "38;5:9;4", fg: indexed, attrs: under},
+		{name: "mixed rgb", seq: "38;2:1:4:7;4", fg: rgb, attrs: under},
+		{name: "mixed rgb with color space", seq: "38;2::1:4:7;4", fg: rgb, attrs: under},
+		{name: "legacy rgb", seq: "38;2;1;4;7;1", fg: rgb, attrs: bold},
+		{name: "legacy rgb cut off", seq: "38;2;1;4"},
+		{name: "legacy rgb cut off after red", seq: "38;2;1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(2, 10)
+			s.Write([]byte("\x1b[" + tc.seq + "m"))
+			want := Style{FG: tc.fg, Underline: tc.attrs == under, Bold: tc.attrs == bold}
+			if s.style != want {
+				t.Errorf("CSI %s m: style = %+v, want %+v", tc.seq, s.style, want)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package terminal
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const approvalNeeded = "\x1b]9;Approval needed\x07"
@@ -265,5 +266,69 @@ func TestWithdrawStatusLatchBetweenSweepPhases(t *testing.T) {
 				t.Errorf("WithdrawStatusLatch(%s, %q, %d) after the held sweep = true, want false", LogID(id), StatusInput, armed)
 			}
 		})
+	}
+}
+
+// TestStatusClassifierMayCallTheManager: the classifier is the consumer's code,
+// so a sweep that asks it must hold no lock its answer can need.
+func TestStatusClassifierMayCallTheManager(t *testing.T) {
+	var m *SessionManager
+	var listed atomic.Int32
+	m = NewSessionManager(catFactory, WithStatusClassifier(func(string) (string, bool) {
+		listed.Store(int32(len(m.List())))
+		return StatusInput, true
+	}))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	m.stopSweep()
+	id, err := m.Create()
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	handlerOf(t, m, id).handlePTYData([]byte(approvalNeeded))
+
+	swept := make(chan []statusEvent, 1)
+	go func() { swept <- m.diffStatuses() }()
+	select {
+	case evs := <-swept:
+		if ev := eventFor(t, evs, id); ev.Status != StatusInput {
+			t.Errorf("event Status = %q, want %q", ev.Status, StatusInput)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not come back from a classifier that lists the sessions")
+	}
+	if got := listed.Load(); got != 1 {
+		t.Errorf("the classifier listed %d session(s), want 1", got)
+	}
+}
+
+// TestStatusClassifierIsAskedOnce: one answer per notification, and none for a
+// session whose process is gone.
+func TestStatusClassifierIsAskedOnce(t *testing.T) {
+	var asked atomic.Int32
+	m := NewSessionManager(catFactory, WithStatusClassifier(func(string) (string, bool) {
+		asked.Add(1)
+		return "", false
+	}))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	m.stopSweep()
+	id, err := m.Create()
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	h := handlerOf(t, m, id)
+	h.handlePTYData([]byte(approvalNeeded))
+	for range 3 {
+		m.diffStatuses()
+	}
+	if got := asked.Load(); got != 1 {
+		t.Errorf("three sweeps after one notification asked %d time(s), want 1", got)
+	}
+
+	in := &statusRaw{exited: true, notifMsg: "Approval needed", notifSeq: 9}
+	m.classify(in)
+	in = &statusRaw{endReason: EndReasonStartFailed, notifMsg: "Approval needed", notifSeq: 9}
+	m.classify(in)
+	if got := asked.Load(); got != 1 {
+		t.Errorf("after an exited and an ended session the classifier was asked %d time(s), want still 1", got)
 	}
 }

@@ -133,12 +133,12 @@ func newRelayoutProbe(t *testing.T, opts ...Option) *relayoutProbe {
 	p.declWS, cws, cleanup = wsPair(t)
 	t.Cleanup(cleanup)
 	p.declared = framePump(t, cws)
-	p.decl = h.registry.Add(p.declWS)
+	p.decl = h.registry.Add(newClientState(p.declWS))
 	p.decl.supersedeFrames.Store(true)
 	p.undeclWS, cws, cleanup = wsPair(t)
 	t.Cleanup(cleanup)
 	p.undeclared = framePump(t, cws)
-	p.undecl = h.registry.Add(p.undeclWS)
+	p.undecl = h.registry.Add(newClientState(p.undeclWS))
 	return p
 }
 
@@ -470,7 +470,7 @@ func TestED3TellsOfLinesTrimmedSince(t *testing.T) {
 	if frame, _ := p.h.buildFrame(); frame != nil {
 		t.Fatal("setup: a frame with nobody connected")
 	}
-	p.decl, p.undecl = p.h.registry.Add(p.declWS), p.h.registry.Add(p.undeclWS)
+	p.decl, p.undecl = p.h.registry.Add(newClientState(p.declWS)), p.h.registry.Add(newClientState(p.undeclWS))
 	p.decl.supersedeFrames.Store(true)
 	p.h.builder.RepaintWindow()
 	decl, _ := p.flush(t)

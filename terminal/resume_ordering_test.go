@@ -175,7 +175,7 @@ func TestDispatchFrame_DefersSocketWritesBehindResumeBatch(t *testing.T) {
 	sws, cws, cleanup := wsPair(t)
 	defer cleanup()
 	frames := framePump(t, cws)
-	state := h.registry.Add(sws)
+	state := h.registry.Add(newClientState(sws))
 	mkFrame := func() *flushFrame {
 		return &flushFrame{
 			clients:  map[*websocket.Conn]uint64{sws: 0},
@@ -264,7 +264,7 @@ func newDispatchProbe(t *testing.T) *dispatchProbe {
 	sws, cws, cleanup := wsPair(t)
 	t.Cleanup(cleanup)
 	frames := framePump(t, cws)
-	state := h.registry.Add(sws)
+	state := h.registry.Add(newClientState(sws))
 	p := &dispatchProbe{h: h, sws: sws, state: state, frames: frames}
 	p.mkFrame = func() *flushFrame {
 		return &flushFrame{
@@ -957,7 +957,7 @@ func TestHistoryControl_NotInterleavedIntoResumeBatch(t *testing.T) {
 	sws, cws, cleanup := wsPair(t)
 	defer cleanup()
 	frames := framePump(t, cws)
-	state := h.registry.Add(sws)
+	state := h.registry.Add(newClientState(sws))
 	state.session.Store(&sessionState{})
 
 	pageRequest := func(fromAbs int64) *controlMsg {

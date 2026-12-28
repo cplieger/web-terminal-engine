@@ -12,7 +12,7 @@ import (
 // empty, links it to that sender's ledger.
 func sizedSender(r *clientRegistry, key SessionID, cols, rows int) (*websocket.Conn, *clientState) {
 	ws := new(websocket.Conn)
-	st := r.Add(ws)
+	st := r.Add(newClientState(ws))
 	r.RecordSize(st, cols, rows)
 	if key != "" {
 		r.ResolveSession(st, key)
@@ -65,7 +65,7 @@ func TestOwnerSize(t *testing.T) {
 	})
 	t.Run("a sizeless or fenced socket is no candidate", func(t *testing.T) {
 		r := newClientRegistry(slog.Default())
-		r.Add(new(websocket.Conn))
+		r.Add(newClientState(new(websocket.Conn)))
 		sized := newClientState(nil)
 		sized.cols = 80
 		r.clients[new(websocket.Conn)] = sized
@@ -279,5 +279,5 @@ func soleClientOf(t *testing.T, h *Handler) *clientState {
 	h.registry.mu.Unlock()
 	conn, _, cleanup := dualConn(t)
 	t.Cleanup(cleanup)
-	return h.registry.Add(conn)
+	return h.registry.Add(newClientState(conn))
 }

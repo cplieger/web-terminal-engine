@@ -439,7 +439,7 @@ func TestBuildFrame_appendsScrollLinesToRing(t *testing.T) {
 		}
 	}
 	h.sizeEstablished = true
-	h.registry.Add(&websocket.Conn{}) // attached client: the render path, not zero-client suspension
+	h.registry.Add(newClientState(&websocket.Conn{})) // attached client: the render path, not zero-client suspension
 
 	frame, _ := h.buildFrame()
 	if frame == nil {
@@ -661,7 +661,7 @@ func TestApplySize_ptyAndScreenAgreeOnTheAppliedSize(t *testing.T) {
 		h.mu.Unlock()
 		h.started.Store(true)
 
-		h.registry.RecordSize(h.registry.Add(&websocket.Conn{}), 100, 40)
+		h.registry.RecordSize(h.registry.Add(newClientState(&websocket.Conn{})), 100, 40)
 		h.resizeToOwner("test")
 
 		h.mu.Lock()
@@ -785,7 +785,7 @@ func TestRedrawSettle_capBoundsContinuousOutput(t *testing.T) {
 func TestRedrawSettle_buildFrameHeldThenSettles(t *testing.T) {
 	h := NewHandler([]string{"true"}, WithLogger(nil))
 	h.sizeEstablished = true
-	h.registry.Add(&websocket.Conn{}) // attached client: the render path, not zero-client suspension
+	h.registry.Add(newClientState(&websocket.Conn{})) // attached client: the render path, not zero-client suspension
 
 	h.mu.Lock()
 	h.armRedrawSettle(time.Now())
@@ -918,7 +918,7 @@ func TestRedrawSettle_freshArmRestoresBudget(t *testing.T) {
 func TestBuildFrame_coalescedLapseEmitsFullRepaint(t *testing.T) {
 	h := NewHandler([]string{"true"}, WithLogger(nil))
 	h.sizeEstablished = true
-	h.registry.Add(&websocket.Conn{})
+	h.registry.Add(newClientState(&websocket.Conn{}))
 
 	// Establish a client-side cache so a diff would be SMALL, making the
 	// full-repaint assertion meaningful rather than vacuous.
@@ -1458,8 +1458,8 @@ func healAfterCloseFixture(t *testing.T) (h *Handler, logs *lockedBuffer, phoneC
 	h.started.Store(true)
 
 	phoneConn = &websocket.Conn{}
-	phone := h.registry.Add(phoneConn)
-	desk = h.registry.Add(&websocket.Conn{})
+	phone := h.registry.Add(newClientState(phoneConn))
+	desk = h.registry.Add(newClientState(&websocket.Conn{}))
 	h.handleResize(phone, 40, 20)
 	h.registry.RecordSize(desk, 120, 40)
 	return h, logs, phoneConn, desk
@@ -1537,7 +1537,7 @@ func TestSizeHeal_closedPTY(t *testing.T) {
 			t.Fatalf("child did not exit and tear down within %v: %v", waitPatience, err)
 		}
 		// Registered after the teardown, so no flush loop is left to write to it.
-		h.registry.RecordSize(h.registry.Add(&websocket.Conn{}), 120, 40)
+		h.registry.RecordSize(h.registry.Add(newClientState(&websocket.Conn{})), 120, 40)
 
 		h.resizeToOwner("size owner left")
 		h.armSizeHold(1)
@@ -1615,7 +1615,7 @@ func TestSweepAcks_acksQuietInputOnce(t *testing.T) {
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
 
-	state := h.registry.Add(server)
+	state := h.registry.Add(newClientState(server))
 	h.registry.ResolveSession(state, "sid")
 	applyN(t, h.registry, state, 42)
 
@@ -1656,7 +1656,7 @@ func TestDispatchFrame_suppressesRedundantAckSweep(t *testing.T) {
 	server, client, cleanup := dualConn(t)
 	defer cleanup()
 
-	state := h.registry.Add(server)
+	state := h.registry.Add(newClientState(server))
 	h.registry.ResolveSession(state, "sid")
 	applyN(t, h.registry, state, 7)
 
@@ -2118,7 +2118,7 @@ func TestHandleResize_firstResizeRecordsTheClientSize(t *testing.T) {
 	defer h.Close()
 	conn, _, cleanup := dualConn(t)
 	defer cleanup()
-	state := h.registry.Add(conn)
+	state := h.registry.Add(newClientState(conn))
 
 	h.handleResize(state, 100, 30)
 

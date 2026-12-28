@@ -333,7 +333,7 @@ func TestResolveSession_aTakeoverDuringAMoveEndsTheMovingSocket(t *testing.T) {
 func TestRemove_releasesTheLedger(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
-	a := r.Add(ws)
+	a := r.Add(newClientState(ws))
 	r.ResolveSession(a, "sid")
 	r.Remove(ws)
 
@@ -441,7 +441,7 @@ func TestResolveSession_evictsOldestWhenOverCap(t *testing.T) {
 func TestRemove_stampsLastSeenOnDetach(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
-	state := r.Add(ws)
+	state := r.Add(newClientState(ws))
 	r.ResolveSession(state, "sid")
 	applyN(t, r, state, 10)
 
@@ -532,7 +532,7 @@ func TestGCSkipsAttachedSessions(t *testing.T) {
 	r.sessions["attached"] = attachedSess
 	r.sessions["orphan"] = orphanSess
 	ws := &websocket.Conn{}
-	state := r.Add(ws)
+	state := r.Add(newClientState(ws))
 	state.session.Store(attachedSess)
 
 	// Resolving an unknown session id triggers the opportunistic GC sweep.
@@ -561,7 +561,7 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 	attachedSess := &sessionState{lastSeen: time.Now().Add(-50 * time.Minute)}
 	r.sessions["attached-oldest"] = attachedSess
 	ws := &websocket.Conn{}
-	state := r.Add(ws)
+	state := r.Add(newClientState(ws))
 	state.session.Store(attachedSess)
 
 	// Second-oldest: unattached — the expected victim.
@@ -597,7 +597,7 @@ func TestEvictOldestSession_prefersUnattached(t *testing.T) {
 func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
-	state, other := r.Add(ws), newClientState(nil)
+	state, other := r.Add(newClientState(ws)), newClientState(nil)
 	r.ResolveSession(state, "sid")
 	r.ResolveSession(other, "other")
 	for _, in := range []struct {
@@ -642,9 +642,9 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
-	state := r.Add(ws)
+	state := r.Add(newClientState(ws))
 	r.ResolveSession(state, "sid")
-	r.Add(&websocket.Conn{}) // session-less client: never a target
+	r.Add(newClientState(&websocket.Conn{})) // session-less client: never a target
 
 	applyN(t, r, state, 5)
 	targets := r.AckSweepTargets()
@@ -686,8 +686,8 @@ func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T
 func TestPerSenderResumeKeysKeepIndependentLedgers(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	wsA, wsB := &websocket.Conn{}, &websocket.Conn{}
-	stateA := r.Add(wsA)
-	stateB := r.Add(wsB)
+	stateA := r.Add(newClientState(wsA))
+	stateB := r.Add(newClientState(wsB))
 	defer r.Remove(wsA)
 	defer r.Remove(wsB)
 

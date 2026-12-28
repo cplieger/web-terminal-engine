@@ -344,7 +344,7 @@ func TestASupersededResumeEndsItsSocket(t *testing.T) {
 	t.Cleanup(cleanup)
 	bws, _, bCleanup := wsPair(t)
 	t.Cleanup(bCleanup)
-	a, b := h.registry.Add(sws), h.registry.Add(bws)
+	a, b := h.registry.Add(newClientState(sws)), h.registry.Add(newClientState(bws))
 	h.registry.ResolveSession(a, "sid#page")
 	if _, _, displaced := h.registry.ResolveSession(b, "sid#page"); displaced != a {
 		t.Fatalf("B's resume displaced %p, want A (%p)", displaced, a)
@@ -377,11 +377,11 @@ func TestFencedSocketControlsAreDropped(t *testing.T) {
 	t.Cleanup(h.Close)
 	owner, _, ownerCleanup := wsPair(t)
 	t.Cleanup(ownerCleanup)
-	h.handleResize(h.registry.Add(owner), 100, 40)
+	h.handleResize(h.registry.Add(newClientState(owner)), 100, 40)
 
 	sws, cws, cleanup := wsPair(t)
 	t.Cleanup(cleanup)
-	fenced := h.registry.Add(sws)
+	fenced := h.registry.Add(newClientState(sws))
 	fenced.fenced.Store(true)
 	done := make(chan struct{})
 	go func() {

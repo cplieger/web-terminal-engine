@@ -7,8 +7,13 @@
 // external (socket count, the wire, which callbacks fired) and the fake
 // WebSocket is driven rather than the instance's methods being mocked.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { type Connection, type ConnectionCallbacks, createConnection } from "./connection.js";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
+import {
+  ACCESS_ENDED_CLOSE_CODE,
+  type Connection,
+  type ConnectionCallbacks,
+  createConnection,
+} from "./connection.js";
 import {
   MIN_SUPPORTED_SERVER_WIRE_VERSION,
   WIRE_INCOMPATIBLE_CLOSE_CODE,
@@ -139,6 +144,7 @@ function resumeAckFrame(
     version?: number;
     paging?: boolean;
     ledgerLost?: boolean;
+    readOnly?: boolean;
     bytes?: 9 | 17 | 33 | 35;
   } = {},
 ): ArrayBuffer {
@@ -156,7 +162,12 @@ function resumeAckFrame(
   }
   if (size >= 35) {
     v.setUint8(33, opts.version ?? WIRE_PROTOCOL_VERSION);
-    v.setUint8(34, (opts.ledgerLost === true ? 1 : 0) | (opts.paging === true ? 2 : 0));
+    v.setUint8(
+      34,
+      (opts.ledgerLost === true ? 1 : 0) |
+        (opts.paging === true ? 2 : 0) |
+        (opts.readOnly === true ? 16 : 0),
+    );
   }
   return buf;
 }
@@ -1462,5 +1473,196 @@ describe("connection: a close event from a superseded socket", () => {
     expect(onClose).not.toHaveBeenCalled();
     vi.advanceTimersByTime(2_000);
     expect(sockets).toHaveLength(2);
+  });
+});
+
+describe("connection: a sign-in that ends", () => {
+  let onAccessEnded: ReturnType<typeof vi.fn<() => void>>;
+  let beforeReconnect: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+  let onReadOnly: ReturnType<typeof vi.fn<(readOnly: boolean) => void>>;
+
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", makeMockWebSocket());
+    onAccessEnded = vi.fn<() => void>();
+    beforeReconnect = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    onReadOnly = vi.fn<(readOnly: boolean) => void>();
+    installConsumer({
+      onAccessEnded,
+      beforeReconnect,
+      onReadOnly,
+      computeSize: () => ({ cols: 80, rows: 24 }),
+    });
+  });
+
+  afterEach(() => {
+    conn.dispose();
+    vi.useRealTimers();
+  });
+
+  it("stays away after 4401, and comes back as a new sender without what was typed", async () => {
+    const { sock } = openSession("over");
+    const key = controlsOfType(sock, "resume")[0]!["sessionId"];
+    conn.sendBinary(new Uint8Array([0x72, 0x6d])); // sent, never acknowledged
+    sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
+    expect(conn.sendBinary(new Uint8Array([0x21]))).toBe(false); // typed before a sign-in
+
+    expect(onAccessEnded).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("online"));
+    conn.reconnectNow();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sockets).toHaveLength(1);
+
+    conn.connect();
+    const back = latest();
+    back.fireOpen();
+    back.fireMessage(resumeAckFrame({ received: 0 }));
+    const resume = controlsOfType(back, "resume")[0]!;
+    expect(resume["sessionId"]).not.toBe(key);
+    expect(resume["sentBytes"]).toBe(0);
+    expect(inputSent(back)).toEqual([]);
+    conn.sendBinary(new Uint8Array([0x6c]));
+    expect(inputSent(back)).toEqual([[0x6c]]);
+  });
+
+  it("treats 4401 as a lost connection for a page that knows no sign-in", async () => {
+    conn.dispose();
+    installConsumer();
+    const { sock } = openSession("unwired");
+    conn.sendBinary(new Uint8Array([0x72, 0x6d]));
+    sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sockets).toHaveLength(2);
+    latest().fireOpen();
+    latest().fireMessage(resumeAckFrame({ received: 0 }));
+    expect(inputSent(latest())).toEqual([]); // the next person may be another one
+  });
+
+  it("forgets what was typed into a tab in the background, and switches without connecting", async () => {
+    const { id: behind, sock: first } = openSession("behind");
+    conn.sendBinary(new Uint8Array([0x72, 0x6d])); // never acknowledged
+    const key = controlsOfType(first, "resume")[0]!["sessionId"];
+    const { sock } = openSession("front");
+    sock.fireClose(ACCESS_ENDED_CLOSE_CODE, "access ended");
+
+    const before = sockets.length;
+    conn.setSession(behind);
+    conn.disconnect();
+    conn.reconnectNow();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sockets).toHaveLength(before);
+
+    conn.connect();
+    const back = latest();
+    back.fireOpen();
+    back.fireMessage(resumeAckFrame({ received: 0 }));
+    const resume = controlsOfType(back, "resume")[0]!;
+    expect(String(resume["sessionId"]).startsWith(`${behind}#`)).toBe(true);
+    expect(resume["sessionId"]).not.toBe(key);
+    expect(resume["sentBytes"]).toBe(0);
+    expect(inputSent(back)).toEqual([]);
+  });
+
+  // The next try, whenever the backoff lets it come.
+  async function untilSockets(n: number): Promise<void> {
+    for (let i = 0; i < 60 && sockets.length < n; i++) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(sockets).toHaveLength(n);
+  }
+
+  it("asks before it tries again only when the last try did not open", async () => {
+    const { sock } = openSession("asks");
+    sock.fireClose(1006);
+    await untilSockets(2); // a lost connection: no question
+    expect(beforeReconnect).not.toHaveBeenCalled();
+
+    latest().fireClose(1006); // refused before it opened
+    await untilSockets(3);
+    expect(beforeReconnect).toHaveBeenCalledTimes(1);
+
+    beforeReconnect.mockRejectedValueOnce(new Error("offline"));
+    latest().fireClose(1006);
+    await untilSockets(4); // an answer that failed is no answer
+
+    beforeReconnect.mockResolvedValue(false);
+    latest().fireClose(1006);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(sockets).toHaveLength(4);
+    expect(onAccessEnded).not.toHaveBeenCalled();
+    conn.connect();
+    expect(sockets).toHaveLength(5);
+  });
+
+  it.each([
+    ["never answers", () => new Promise<boolean>(() => undefined)],
+    [
+      "throws",
+      () => {
+        throw new Error("the page's fault");
+      },
+    ],
+  ])("goes on when the page %s", async (_, answer) => {
+    beforeReconnect.mockImplementation(answer);
+    openSession("silent").sock.fireClose(1006);
+    await untilSockets(2);
+    latest().fireClose(1006);
+    await untilSockets(3);
+    expect(beforeReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("a connect during the question wins over its answer", async () => {
+    let answer: (again: boolean) => void = () => undefined;
+    beforeReconnect.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const { sock } = openSession("race");
+    sock.fireClose(1006);
+    await untilSockets(2);
+    latest().fireClose(1006);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(beforeReconnect).toHaveBeenCalledTimes(1);
+
+    conn.reconnectNow();
+    latest().fireOpen();
+    answer(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(3);
+    expect(latest().closed).toBe(false);
+  });
+
+  it("types nothing into a terminal it may only read", () => {
+    const id = freshId("reader");
+    conn.setSession(id);
+    conn.sendBinary(new Uint8Array([0x61])); // typed before the server has said so
+    const sock = latest();
+    sock.fireOpen();
+    sock.fireMessage(resumeAckFrame({ readOnly: true }));
+    expect(onReadOnly).toHaveBeenLastCalledWith(true);
+    expect(conn.sendBinary(new Uint8Array([0x62]))).toBe(false);
+    expect(inputSent(sock)).toEqual([]);
+
+    conn.reconnectNow();
+    latest().fireOpen();
+    latest().fireMessage(resumeAckFrame());
+    expect(onReadOnly).toHaveBeenLastCalledWith(false);
+    conn.sendBinary(new Uint8Array([0x63]));
+    expect(inputSent(latest())).toEqual([[0x63]]);
+  });
+
+  it("says after each resume and at each change whether the page is in front", () => {
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    onTestFinished(() => {
+      state.mockRestore();
+    });
+    const { sock } = openSession("front");
+    state.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controlsOfType(sock, "visible").map((m) => m["visible"])).toEqual([true, false]);
+
+    conn.dispose();
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controlsOfType(sock, "visible")).toHaveLength(2);
   });
 });

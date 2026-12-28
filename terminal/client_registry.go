@@ -54,13 +54,12 @@ func newClientRegistry(logger *slog.Logger) *clientRegistry {
 	}
 }
 
-// Add registers a new WebSocket connection and returns its state.
-func (r *clientRegistry) Add(ws *websocket.Conn) *clientState {
-	state := newClientState(ws)
+// Add registers a new connection. Set what the frame fan-out reads of state first.
+func (r *clientRegistry) Add(state *clientState) *clientState {
 	r.mu.Lock()
 	r.seq++
 	state.attachSeq = r.seq
-	r.clients[ws] = state
+	r.clients[state.ws] = state
 	r.refreshAnyFocusedLocked()
 	r.mu.Unlock()
 	return state
@@ -93,6 +92,29 @@ func (r *clientRegistry) Remove(ws *websocket.Conn) (hold uint64) {
 		sess.release(st)
 	}
 	return hold
+}
+
+// Fence ends state's part in the session while its socket is still open: its input is
+// refused from here on, what waits of it is dropped, and nothing more is sent to it.
+func (r *clientRegistry) Fence(state *clientState) {
+	if sess := state.session.Load(); sess != nil {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if sess.owner == state {
+			sess.owner = nil
+		}
+	}
+	if !state.fenced.Swap(true) {
+		close(state.displaced)
+	}
+	r.input.drop(state)
+}
+
+// State returns the state of a connected client, or nil.
+func (r *clientRegistry) State(ws *websocket.Conn) *clientState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.clients[ws]
 }
 
 // EndHold drops the held sender Remove reported as hold, if it is still held.
@@ -319,8 +341,9 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 	}
 	if sess.owner != nil && sess.owner != state {
 		displaced = sess.owner
-		displaced.fenced.Store(true)
-		close(displaced.displaced)
+		if !displaced.fenced.Swap(true) {
+			close(displaced.displaced)
+		}
 	}
 	sess.owner = state
 	ack = r.input.withdraw(sess, state.claimed)
@@ -329,23 +352,22 @@ func (r *clientRegistry) ResolveSession(state *clientState, sessionID SessionID)
 }
 
 // ApplyInput queues one input frame for state's ledger. applied is false, with nothing
-// queued, when another socket has taken the ledger over; the caller then ends this
+// queued, when state is cut off or another socket has its ledger; the caller then ends this
 // socket. A socket that has not resumed yet has no ledger: its input is queued but
 // counted nowhere.
 func (r *clientRegistry) ApplyInput(state *clientState, msg []byte) (applied bool, err error) {
 	sess := state.session.Load()
 	if sess == nil {
-		err = r.input.put(msg, nil, false)
-		return err == nil, err
+		return r.input.put(msg, state, nil, false)
 	}
 	sess.mu.Lock()
 	if sess.owner != state {
 		sess.mu.Unlock()
 		return false, nil
 	}
-	err = r.input.put(msg, sess, true)
+	applied, err = r.input.put(msg, state, sess, true)
 	sess.mu.Unlock()
-	if err != nil {
+	if !applied {
 		return false, err
 	}
 	r.mu.Lock()
@@ -365,8 +387,7 @@ func (r *clientRegistry) ApplyUncounted(state *clientState, msg []byte) (applied
 			return false, nil
 		}
 	}
-	err = r.input.put(msg, sess, false)
-	return err == nil, err
+	return r.input.put(msg, state, sess, false)
 }
 
 // attachedSessions returns the set of sessions currently attached to a live

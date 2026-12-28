@@ -677,7 +677,7 @@ func TestHistoryControl_throttled(t *testing.T) {
 	for range historyBurst + 1 {
 		h.historyControl(server, state, req)
 	}
-	h.handlePing(server) // the pong marks the end of what the requests produced
+	h.handlePing(server, newClientState(nil)) // the pong marks the end of what the requests produced
 	served := 0
 	for {
 		f := awaitFrame(frames, func([]byte) bool { return true }, 5*time.Second)

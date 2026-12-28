@@ -174,7 +174,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     //   >= 33 bytes: + committed + oldestIndex (resume gap detection)
     //   >= 35 bytes: + serverWireVersion + ackFlags (bit0 = ledgerLost,
     //                  bit1 = historyPaging, bit2 = serverFocus,
-    //                  bit3 = ephemeralInput). Unknown bits are IGNORED, which
+    //                  bit3 = ephemeralInput, bit4 = readOnly). Unknown bits are IGNORED, which
     //                  is what lets the server add capabilities here without a
     //                  protocol bump.
     let serverEpoch: number | undefined;
@@ -185,6 +185,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     let historyPaging: boolean | undefined;
     let serverFocus: boolean | undefined;
     let ephemeralInput: boolean | undefined;
+    let readOnly: boolean | undefined;
     if (buf.byteLength >= 17) {
       serverEpoch = c.u64();
     }
@@ -199,6 +200,7 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
       historyPaging = (ackFlags & 2) !== 0;
       serverFocus = (ackFlags & 4) !== 0;
       ephemeralInput = (ackFlags & 8) !== 0;
+      readOnly = (ackFlags & 16) !== 0;
     }
     const msg: ResumeAckMessage = { type: "resumeAck", received: inputAck };
     if (serverEpoch !== undefined) {
@@ -224,6 +226,9 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     }
     if (ephemeralInput !== undefined) {
       msg.ephemeralInput = ephemeralInput;
+    }
+    if (readOnly !== undefined) {
+      msg.readOnly = readOnly;
     }
     return msg;
   }

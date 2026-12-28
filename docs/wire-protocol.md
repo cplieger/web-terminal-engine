@@ -7,7 +7,7 @@ The two halves share a protocol over WebSocket, not code. The code is the author
 ## Frames
 
 - Server-to-client frames are binary messages with little-endian integers.
-- Client-to-server control messages are text frames that carry bare JSON. They cover resize, [resume](#the-resume-control), ping, the protocol upgrade and the `history` page request.
+- Client-to-server control messages are text frames that carry bare JSON. They cover resize, [resume](#the-resume-control), ping, the protocol upgrade, the `history` page request and `visible`, which says whether the page is in front.
 - Binary client frames carry raw terminal input with the full byte range.
 - A client message is at most 64 KiB, and the server closes the socket with 1009 above that, so the client splits input into messages of at most that size. `wire-golden/limits.json` holds this limit and the others both halves share: the resize floor, the replay ceiling and the history page size. A test on each side reads it.
 
@@ -22,8 +22,8 @@ A socket's first control is the resume, which binds the socket to a session's in
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `type` | string | `"resume"`. |
-| `sessionId` | string | The input ledger's key. The TypeScript client sends the session id and an id per connection instance, so two connections to one session keep separate ledgers. |
-| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server has taken for the program, and the client retransmits the rest. Input that still waited on the server is dropped at the resume, so nothing arrives twice. |
+| `sessionId` | string | The input ledger's key. The TypeScript client sends the session id and an id that lives as long as its own counts, so two connections to one session keep separate ledgers, and a session forgotten and shown again starts a new one. |
+| `sentBytes` | integer | Input bytes the client has put on the wire for this ledger. The resumeAck's `inputAck` answers how many the server has taken for the program, and the client retransmits the rest. Input that still waited on the server is dropped at the resume, so nothing arrives twice. When `sentBytes` is lower than what the server holds, the client cannot send it again, so it stays and counts. |
 | `haveThrough` | integer | The client's replay boundary: the highest line index it holds as committed history, or -1 for none. The TypeScript client sends `renderer.getReplayBoundary()`, never `getHighestIndex()`, which also counts rows the application drew that the server has not committed. Claiming those rows leaves a stale copy of the last screen in scrollback. |
 | `replayMax` | integer, optional | The most replay lines the client wants. The server clamps it to 2000 (`maxReplayLines`, in `wire-golden/limits.json`) and reads an absent or malformed value as 2000. |
 | `serverEpoch` | integer | Optional. The `serverEpoch` of the resumeAck the lines up to `haveThrough` came with. When it names another process than the one that answers, the server replays as if `haveThrough` were -1, because the client discards those lines at the resumeAck. Absent, `null`, `0` or malformed, `haveThrough` counts as sent. A server older than this field ignores it. |
@@ -96,6 +96,7 @@ The header's inputAck carries the ack value. The body:
 | 1 | `historyPaging` | Demand-paged scrollback is served ([Scrollback and reconnect](scrollback.md)). |
 | 2 | `serverFocus` | The server derives the DEC 1004 answer from the `focus` control. |
 | 3 | `ephemeralInput` | The `ephemeralInput` control is served. |
+| 4 | `readOnly` | This connection may read the terminal and not type into it, so its input, mouse reports, focus and size count for nothing ([Signing in](sign-in.md)). |
 
 An older client ignores the tail. A client that reads it masks only the bits it knows.
 

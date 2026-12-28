@@ -102,10 +102,15 @@ const (
 	// client sends mouse reports. Without it the client uses reliable input,
 	// since an unrecognized control is dropped after the latch.
 	resumeAckFlagEphemeralInput byte = 1 << 3
+
+	// resumeAckFlagReadOnly: this connection may read and not type (WithReadOnly),
+	// so the client offers no input. A client that ignores it is dropped nothing
+	// but its own keystrokes.
+	resumeAckFlagReadOnly byte = 1 << 4
 )
 
 // resumeAckFlags is the resumeAck ackFlags byte in labelled form. It is a struct
-// rather than four bool parameters on encodeResumeAck because four adjacent
+// rather than bool parameters on encodeResumeAck because adjacent
 // same-typed arguments are transposable at every call site, and it is not a bare
 // byte because that would move the bit constants out of this file and into the
 // caller.
@@ -118,6 +123,8 @@ type resumeAckFlags struct {
 	ServerFocus bool
 	// EphemeralInput sets resumeAckFlagEphemeralInput.
 	EphemeralInput bool
+	// ReadOnly sets resumeAckFlagReadOnly.
+	ReadOnly bool
 }
 
 // bits packs the flags into the ackFlags byte.
@@ -134,6 +141,9 @@ func (f resumeAckFlags) bits() byte {
 	}
 	if f.EphemeralInput {
 		b |= resumeAckFlagEphemeralInput
+	}
+	if f.ReadOnly {
+		b |= resumeAckFlagReadOnly
 	}
 	return b
 }

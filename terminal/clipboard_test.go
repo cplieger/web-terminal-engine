@@ -18,7 +18,7 @@ import (
 func TestOSC52ClipboardFrame(t *testing.T) {
 	h := NewHandler([]string{"true"})
 
-	h.registry.Add(&websocket.Conn{})                 // attached client: the render path, not zero-client suspension
+	h.registry.Add(newClientState(&websocket.Conn{})) // attached client: the render path, not zero-client suspension
 	h.handlePTYData([]byte("\x1b]52;c;aGVsbG8=\x07")) // base64("hello")
 	if got := string(h.pendingClipboard); got != "hello" {
 		t.Fatalf("handlePTYData did not stage clipboard: got %q, want hello", got)
@@ -47,7 +47,7 @@ func TestOSC52ClipboardFrame(t *testing.T) {
 func TestOSC52ClipboardSurvivesLaterOutput(t *testing.T) {
 	h := NewHandler([]string{"true"})
 
-	h.registry.Add(&websocket.Conn{})
+	h.registry.Add(newClientState(&websocket.Conn{}))
 	h.handlePTYData([]byte("\x1b]52;c;aGVsbG8=\x07")) // base64("hello")
 	h.handlePTYData([]byte("more output\r\n"))        // no copy in this chunk
 
@@ -98,7 +98,7 @@ func TestOSC52LongCopyFrame(t *testing.T) {
 	for _, n := range []int{10_240, 100_000} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			h := NewHandler([]string{"true"})
-			h.registry.Add(&websocket.Conn{})
+			h.registry.Add(newClientState(&websocket.Conn{}))
 			text := strings.Repeat("0123456789abcdef\u2713\n", n/20)
 			h.handlePTYData([]byte("\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"))
 			frame, _ := h.buildFrame()
@@ -120,7 +120,7 @@ func TestOSC52OversizeCopyIsRefusedVisibly(t *testing.T) {
 
 	t.Run("refusal_frame", func(t *testing.T) {
 		h := NewHandler([]string{"true"})
-		h.registry.Add(&websocket.Conn{})
+		h.registry.Add(newClientState(&websocket.Conn{}))
 		h.handlePTYData([]byte(over))
 		frame, _ := h.buildFrame()
 		if frame == nil || frame.clipboardPayload == nil {
@@ -134,7 +134,7 @@ func TestOSC52OversizeCopyIsRefusedVisibly(t *testing.T) {
 
 	t.Run("a_later_copy_replaces_the_refusal", func(t *testing.T) {
 		h := NewHandler([]string{"true"})
-		h.registry.Add(&websocket.Conn{})
+		h.registry.Add(newClientState(&websocket.Conn{}))
 		h.handlePTYData([]byte(over))
 		h.handlePTYData([]byte("\x1b]52;c;aGVsbG8=\x07")) // base64("hello")
 		frame, _ := h.buildFrame()
@@ -148,7 +148,7 @@ func TestOSC52OversizeCopyIsRefusedVisibly(t *testing.T) {
 
 	t.Run("a_later_refusal_replaces_the_copy", func(t *testing.T) {
 		h := NewHandler([]string{"true"})
-		h.registry.Add(&websocket.Conn{})
+		h.registry.Add(newClientState(&websocket.Conn{}))
 		h.handlePTYData([]byte("\x1b]52;c;aGVsbG8=\x07"))
 		h.handlePTYData([]byte(over))
 		frame, _ := h.buildFrame()
@@ -162,7 +162,7 @@ func TestOSC52OversizeCopyIsRefusedVisibly(t *testing.T) {
 
 	t.Run("later_output_keeps_the_refusal", func(t *testing.T) {
 		h := NewHandler([]string{"true"})
-		h.registry.Add(&websocket.Conn{})
+		h.registry.Add(newClientState(&websocket.Conn{}))
 		h.handlePTYData([]byte(over))
 		h.handlePTYData([]byte("more output\r\n"))
 		frame, _ := h.buildFrame()
@@ -189,7 +189,7 @@ func TestOSC4ForcesRepaintPending(t *testing.T) {
 		t.Fatal("OSC 4 must set paletteChangedPending")
 	}
 
-	h.registry.Add(&websocket.Conn{}) // attached client: the render path, not zero-client suspension
+	h.registry.Add(newClientState(&websocket.Conn{})) // attached client: the render path, not zero-client suspension
 	_, _ = h.buildFrame()
 	if h.paletteChangedPending {
 		t.Error("buildFrame should have consumed paletteChangedPending")

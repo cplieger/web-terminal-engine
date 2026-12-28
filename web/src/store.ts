@@ -635,7 +635,9 @@ export class LineStore {
   /**
    * The absent edges within `threshold` of `abs`, nearest first: interior holes
    * and the bottom frontier `[pagingFloor, oldestHeld)`, the latter only while the
-   * server still retains something older. Gaps at or below the floor are omitted.
+   * server still retains something older. Gaps at or below the floor are omitted, and so
+   * is one that is being filled: a screen arrives ahead of the lines above it, and a
+   * request for those would take their next part for its answer.
    */
   absentEdgesNear(abs: number, threshold: number): Interval[] {
     const runs = this.retainedRanges();
@@ -653,7 +655,9 @@ export class LineStore {
     }
     // Test the high edge: after ring exhaustion and a tail trim the frontier's low
     // edge equals the floor, and it must stay fetchable.
-    const live = candidates.filter((g) => g.hi > this.pagingFloor && g.hi > g.lo);
+    const filling = (g: Interval): boolean =>
+      this.win.height > 0 && g.hi === this.win.base && g.lo >= this.unconfirmedFrom;
+    const live = candidates.filter((g) => g.hi > this.pagingFloor && g.hi > g.lo && !filling(g));
     const near = live.filter((g) => abs >= g.lo - threshold && abs <= g.hi + threshold);
     near.sort((a, b) => Math.abs(abs - a.hi) - Math.abs(abs - b.hi));
     return near;

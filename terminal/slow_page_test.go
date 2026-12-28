@@ -382,46 +382,79 @@ func TestSlowPageCatchesUpInAFullScreenProgram(t *testing.T) {
 	})
 }
 
-// A page that frames alone cannot bring up to date is closed with a code after which it
-// reconnects, instead of a hole nobody tells it of: the history has dropped lines it never
-// got, or it decodes no frame that says which of its lines are gone.
-func TestSlowPageThatFramesCannotHelpReconnects(t *testing.T) {
-	for name, tc := range map[string]struct {
-		declared bool
-		miss     func(p *slowProbe)
-	}{
-		"lines the history has dropped": {true, func(p *slowProbe) {
-			for i := range 10 {
-				p.print(10+i*30, 10+(i+1)*30)
-				time.Sleep(20 * time.Millisecond)
+// A page so far behind that the history has dropped lines it never got is closed with a
+// code after which it reconnects, instead of a hole nobody tells it of.
+func TestSlowPageTooFarBehindReconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t, WithScrollbackCapacity(50))
+		slow := p.attach(t, true)
+		p.print(0, 10)
+		for i := range 10 {
+			time.Sleep(2 * slowPage) // the pass goes on without the page
+			p.print(10+i*30, 10+(i+1)*30)
+		}
+		time.Sleep(2 * slowPage)
+		for {
+			if _, _, err := slow.ws.Read(t.Context()); err != nil {
+				if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
+					t.Errorf("socket ended with %v (%v), want %v", got, err, websocket.StatusTryAgainLater)
+				}
+				return
 			}
-		}},
-		"an erase, without supersede frames": {false, func(p *slowProbe) {
-			p.h.handlePTYData([]byte("\x1b[3J"))
-			p.print(10, 20)
-		}},
-		"a width change, without supersede frames": {false, func(p *slowProbe) { p.narrow(5) }},
-	} {
+		}
+	})
+}
+
+// An erase takes the lines before it from a page that missed it, and every line after it
+// arrives, however many there are: rows of the old screen hide none of them.
+func TestSlowPageCatchesUpAcrossAnErase(t *testing.T) {
+	for name, declared := range map[string]bool{"told by a supersede frame": true, "told by the screen": false} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p := newSlowProbe(t, WithScrollbackCapacity(50))
-				slow := p.attach(t, tc.declared)
+				p := newSlowProbe(t)
+				slow := p.attach(t, declared)
 				p.print(0, 10)
-				time.Sleep(2 * slowPage) // the pass goes on without the page
-				tc.miss(p)
-				p.h.markDirty()
 				time.Sleep(2 * slowPage)
-				for {
-					if _, _, err := slow.ws.Read(t.Context()); err != nil {
-						if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
-							t.Errorf("socket ended with %v (%v), want %v", got, err, websocket.StatusTryAgainLater)
-						}
-						return
+				p.h.handlePTYData([]byte("\x1b[3J"))
+				p.print(10, 10+maxReplayLines+500)
+				time.Sleep(2 * slowPage)
+				slow.read(t)
+				slow.settle(t)
+
+				const first, end = 7, 7 + maxReplayLines + 500 // three lines were on the screen
+				for i := range uint64(end) {
+					want := ""
+					if i >= first {
+						want = fmt.Sprintf("line %d", i)
+					}
+					if got := strings.TrimRight(slow.lines[i], " "); got != want {
+						t.Fatalf("history line %d = %q, want %q", i, got, want)
 					}
 				}
 			})
 		})
 	}
+}
+
+// Many lines at once over a slow line are no reason to end the connection: only a part
+// that does not arrive is.
+func TestSlowPageMayTakeLongForOneUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow := p.attach(t, true)
+		p.print(0, 5*maxScrollLinesPerFrame)
+		for deadline := time.Now().Add(time.Minute); len(slow.lines) < 5*maxScrollLinesPerFrame-3; {
+			time.Sleep(4 * time.Second)
+			_, msg, err := slow.ws.Read(t.Context())
+			if err != nil {
+				t.Fatalf("the connection ended with %d lines there: %v", len(slow.lines), err)
+			}
+			slow.apply(t, msg)
+			if time.Now().After(deadline) {
+				t.Fatalf("%d lines after a minute, want them all", len(slow.lines))
+			}
+		}
+	})
 }
 
 // A page behind gets no half-drawn screen: what it lacks waits for the end of a redraw.

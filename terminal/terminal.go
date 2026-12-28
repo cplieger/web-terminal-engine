@@ -742,7 +742,8 @@ func (h *Handler) closePTYLocked() {
 
 // Shutdown ends the session and waits for its teardown to finish, bounded by
 // ctx. It returns ctx.Err() if the budget expires first and nil once every
-// goroutine the handler started has returned. Call it, not Close, before the
+// goroutine the handler started has returned, but for a write to a client that
+// takes no data, which ends with its connection. Call it, not Close, before the
 // process exits: Close leaves the cgroup teardown, the /proc sweep and the
 // client notification in flight. An expiry is the only sign a teardown overran,
 // so log it. Size ctx for the child's reap, at most 5s, plus the escape
@@ -2118,10 +2119,8 @@ func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame 
 	if len(payloads) == 0 {
 		return // a state-only frame stripped bare carries no ack to record
 	}
-	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	for _, p := range payloads {
-		send(writeCtx, ws, st, withClientAck(p, ack))
+		sendWithin(ws, st, withClientAck(p, ack))
 	}
 	if st != nil {
 		noteAckSent(st, ack)
@@ -2141,7 +2140,7 @@ func payloadsFor(st *clientState, frame *flushFrame, gen, ack uint64, seq socket
 	// Built before the batch's snapshot: drop screen, modes and title, which would
 	// regress the client. Scroll lines and clipboard stay, since the batch's replay
 	// does not resend them. The ED3 flag rides the dropped screen payload, and the
-	// batch told of the erase.
+	// batch told a declaring client of the erase.
 	if frame.bell {
 		st.turn.miss(missed{frame: true, bell: true})
 	}
@@ -2862,9 +2861,9 @@ func (h *Handler) batchLocked(state *clientState, from uint64, maxLines int) *ba
 	return b
 }
 
-// sendWithin writes one frame of a batch within batchWriteTimeout.
+// sendWithin writes one frame within writeTimeout.
 func sendWithin(ws *websocket.Conn, state *clientState, frame []byte) {
-	ctx, cancel := context.WithTimeout(context.Background(), batchWriteTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	send(ctx, ws, state, frame)
 }
@@ -2879,7 +2878,8 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 	// the floor; the supersede drops them before the replay lands. Every resume
 	// carries it: haveThrough says nothing of the lines below it, and an ED3
 	// flagged to this socket before its resume ends here, at 0 too.
-	if state.supersedeFrames.Load() && (b.resume || b.cleared) {
+	declared := state.supersedeFrames.Load()
+	if declared && (b.resume || b.cleared) {
 		sendWithin(ws, state, encodeSupersedeMsg(b.ack, supersedeMap{below: b.floor, complete: b.floorComplete}))
 	}
 	state.historyFloor = b.floor
@@ -2891,7 +2891,7 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 	// first: out of alt it clears a stale flag, and on a catch-up it raises the base.
 	windowFirst := !b.alt || !b.resume
 	if windowFirst {
-		sendWithin(ws, state, b.encodeWindow())
+		sendWithin(ws, state, b.encodeWindow(declared))
 	}
 	// Each chunk is tagged with its absolute first index, so the client applies
 	// the lines idempotently.
@@ -2901,19 +2901,20 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 		sendWithin(ws, state, encodeScrollMsg(b.ack, b.first+uint64(i), b.lines[i:end]))
 	}
 	if !windowFirst {
-		sendWithin(ws, state, b.encodeWindow())
+		sendWithin(ws, state, b.encodeWindow(declared))
 	}
 	state.through = b.first + uint64(len(b.lines))
 }
 
-// encodeWindow is b's screen as a full repaint.
-func (b *batch) encodeWindow() []byte {
+// encodeWindow is b's screen as a full repaint. An undeclared socket reads on a catch-up's
+// that what is below the window is gone, as on any screen after a width change or an ED3.
+func (b *batch) encodeWindow(declared bool) []byte {
 	changed := make([]int, len(b.rows))
 	for y := range changed {
 		changed[y] = y
 	}
 	return encodeScreenMsg(b.end, len(b.rows), b.curRow, b.curCol, b.ack, changed, b.rows,
-		b.cursorStyle, b.cursorHidden, b.cursorBlink, b.bell, b.alt, false)
+		b.cursorStyle, b.cursorHidden, b.cursorBlink, b.bell, b.alt, b.cleared && !declared)
 }
 
 // clampResize floors the requested dimensions to a sane minimum and caps them

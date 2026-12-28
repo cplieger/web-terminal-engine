@@ -12,9 +12,9 @@ import (
 // step with the pages; one that stopped reading costs the others this once.
 const slowPage = 50 * time.Millisecond
 
-// batchWriteTimeout bounds each write of a resume or catch-up batch, never the batch: a
-// long replay over a slow line is progress as long as each part arrives.
-const batchWriteTimeout = 10 * time.Second
+// writeTimeout bounds each write to a socket, never a pass's or a batch's writes together:
+// many lines over a slow line are progress as long as each part arrives.
+const writeTimeout = 10 * time.Second
 
 // catchUpLines is how many history lines go with each screen a page behind is sent. A
 // slow page so sees the screen of now again and again while its history fills up.
@@ -130,11 +130,17 @@ func (h *Handler) deliver(all []delivery) {
 	awaitAll(written, n, slowPage)
 }
 
-// makeUp sends what a socket missed while its writer was busy.
+// makeUp sends a socket what it missed while its writer was busy. While it still lacks
+// lines the turn comes round again, so a resume waits for one part only.
 func (h *Handler) makeUp(ws *websocket.Conn, state *clientState, m *missed) {
 	if m.frame || m.clipboard != nil {
-		h.catchUp(ws, state, m)
-		return
+		h.awaitRedraw()
+		if !h.catchUp(ws, state, m) {
+			h.cfg.logger.Info("terminal: a page fell too far behind; it reconnects")
+			// The turn stays taken meanwhile: a frame now would hide the lines it lacks.
+			_ = ws.Close(websocket.StatusTryAgainLater, "too far behind")
+			return
+		}
 	}
 	sendAck(ws, state)
 }
@@ -182,21 +188,9 @@ func awaitAll(c <-chan struct{}, n int, bound time.Duration) {
 }
 
 // catchUp sends a socket that missed frames the screen as it stands and the next lines it
-// lacks. While it lacks more the turn comes round again, so a resume waits for one part
-// only. A socket that frames alone cannot help is closed: the page comes back by itself,
-// and its resume says what is gone.
-func (h *Handler) catchUp(ws *websocket.Conn, state *clientState, m *missed) {
-	h.awaitRedraw()
-	if h.sendMissed(ws, state, m) {
-		return
-	}
-	h.cfg.logger.Info("terminal: a page fell too far behind; it reconnects")
-	// The turn stays taken meanwhile: a frame now would hide the lines it lacks.
-	_ = ws.Close(websocket.StatusTryAgainLater, "too far behind")
-}
-
-// sendMissed is catchUp's one part, and reports false for a socket it cannot help.
-func (h *Handler) sendMissed(ws *websocket.Conn, state *clientState, m *missed) bool {
+// lacks. It reports false when the history has dropped lines the socket never got: closed,
+// the page comes back by itself, and its resume says what is gone.
+func (h *Handler) catchUp(ws *websocket.Conn, state *clientState, m *missed) bool {
 	state.writeMu.Lock()
 	defer state.writeMu.Unlock()
 	if m.clipboard != nil {
@@ -219,21 +213,16 @@ func (h *Handler) sendMissed(ws *websocket.Conn, state *clientState, m *missed) 
 }
 
 // catchUpBatch takes the screen and the next lines of a socket that missed frames, or nil
-// when the history has dropped lines it never got, or when it has to drop lines and
-// decodes no frame that says which. The caller holds state.writeMu.
+// when the history has dropped lines it never got. The caller holds state.writeMu.
 func (h *Handler) catchUpBatch(state *clientState) *batch {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	oldest, end := h.scrollback.OldestIndex(), h.historyEnd()
-	cleared := h.historyFloor != state.historyFloor
-	if cleared && !state.supersedeFrames.Load() {
-		return nil
-	}
-	from := state.through
-	if from < h.historyFloor {
-		// Its lines were numbered anew or erased. It gets the newest ones, as every page
+	from := max(state.through, h.historyFloor)
+	if from > state.through && h.historyFloor != h.eraseFloor {
+		// A width change numbered its lines anew. It gets the newest ones, as every page
 		// does then, and asks for older ones itself.
-		from = max(oldest, end-min(end, maxReplayLines))
+		from = max(from, oldest, end-min(end, maxReplayLines))
 	}
 	if from < oldest {
 		return nil
@@ -242,7 +231,7 @@ func (h *Handler) catchUpBatch(state *clientState) *batch {
 	if sess := state.session.Load(); sess != nil {
 		b.ack = sess.received.Load()
 	}
-	b.cleared = cleared
+	b.cleared = b.floor != state.historyFloor
 	return b
 }
 

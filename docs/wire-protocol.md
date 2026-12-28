@@ -39,9 +39,9 @@ Each socket may resume 10 times in a row, then once every 2 seconds. The server 
 
 ## A client that falls behind
 
-Every client has a writer of its own, so one on a slow line holds up another for 50 ms at most. While a write to it is still under way, the server skips the frames in between. Then it sends what the client lacks, in parts: a full screen frame, then up to 500 of the history lines it has not been sent, and again until none is left. After a width change or an ED3 a supersede frame goes ahead of the screen. These are ordinary frames, so a client needs no code for it. A bell and the newest clipboard event of the skipped frames come along.
+Every client has a writer of its own, so one on a slow line holds up another for 50 ms at most. While a write to it is still under way, the server skips the frames in between. Then it sends what the client lacks, in parts: a full screen frame, then up to 500 of the history lines it has not been sent, and again until none is left. After a width change or an ED3 a supersede frame goes ahead of the screen. A width change numbers every line anew, so the client then gets the newest 2,000 lines, and asks for older ones itself. These are ordinary frames, so a client needs no code for it. A bell and the newest clipboard event of the skipped frames come along.
 
-The server closes a client with code 1013 when these frames cannot bring it up to date. Either its history has already dropped lines the client never got, or a width change or an ED3 passed while the client was behind and it does not declare `supersedeFrames`. The client reconnects and resumes, and the resumeAck tells it where the history starts now.
+When the history has already dropped lines the client never got, the server closes the client with code 1013. The client reconnects and resumes, and the resumeAck tells it where the history starts now. With a history of 0 lines that is so after every line that scrolled off meanwhile.
 
 ## Byte layout
 

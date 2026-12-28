@@ -562,6 +562,11 @@ describe("render: setShown", () => {
       cursorStyle: 0,
       cursorHidden: false,
     });
+    render.handleScroll({
+      type: "scroll",
+      firstIndex: 4_990,
+      lines: Array.from({ length: 10 }, (_, i) => row(`line ${4_990 + i}`)),
+    });
     termWrap.scrollTop = output.querySelector<HTMLElement>('[data-abs="399"]')!.offsetTop;
     termWrap.dispatchEvent(new Event("scroll"));
     close();

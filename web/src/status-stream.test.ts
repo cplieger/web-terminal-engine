@@ -122,6 +122,9 @@ describe("connectStatusStream", () => {
     ["notification", { text: "x" }],
     ["notificationSeq", 0.5],
     ["sound", "beep"],
+    ["sound", [null]],
+    ["sound", [{ volume: 3, duration: 8 }]],
+    ["sound", [{ volume: "3", duration: 8, note: 1 }]],
     ["soundSeq", true],
   ];
   it.each(wrong)("drops a frame whose %s is %j", (field, value) => {
@@ -155,6 +158,16 @@ describe("connectStatusStream", () => {
     fake.emit("message", JSON.stringify(old));
 
     expect(onStatus).toHaveBeenCalledWith(old);
+  });
+
+  it("takes a frame with notes to play", () => {
+    const onStatus = vi.fn();
+    const { fake } = mountFake({ onStatus });
+    const loud = { ...sample, sound: [{ volume: 3, duration: 8, note: 1 }], soundSeq: 2 };
+
+    fake.emit("message", JSON.stringify(loud));
+
+    expect(onStatus).toHaveBeenCalledWith(loud);
   });
 
   it("takes a newer server's frame, with a field and a status it does not know", () => {

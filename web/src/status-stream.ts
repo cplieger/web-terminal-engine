@@ -203,6 +203,16 @@ const isString: FieldCheck = (v) => typeof v === "string";
 const isBoolean: FieldCheck = (v) => typeof v === "boolean";
 const isCount: FieldCheck = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
 
+const isSound: FieldCheck = (v) =>
+  Array.isArray(v) &&
+  v.every((n: unknown) => {
+    if (typeof n !== "object" || n === null) {
+      return false;
+    }
+    const note = n as Record<string, unknown>;
+    return isCount(note["volume"]) && isCount(note["duration"]) && isCount(note["note"]);
+  });
+
 /** The fields every server sends. */
 const REQUIRED_FIELDS: ReadonlyMap<string, FieldCheck> = new Map([
   ["id", (v: unknown) => typeof v === "string" && v !== ""],
@@ -227,7 +237,7 @@ const OPTIONAL_FIELDS: ReadonlyMap<string, FieldCheck> = new Map([
   ["progressValue", (v: unknown) => v === -1 || (isCount(v) && (v as number) <= 100)],
   ["notification", isString],
   ["notificationSeq", isCount],
-  ["sound", (v: unknown) => Array.isArray(v)],
+  ["sound", isSound],
   ["soundSeq", isCount],
 ]);
 

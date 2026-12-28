@@ -646,7 +646,8 @@ func (m *SessionManager) classify(in *statusRaw) {
 	if m.classifier == nil || in.exited || in.endReason != "" || in.notifSeq <= in.notifSeen {
 		return
 	}
-	in.classified, in.latches = m.classifier(in.notifMsg)
+	callback("status_classifier", func() { in.classified, in.latches = m.classifier(in.notifMsg) },
+		func(attrs ...any) { m.logger.Error(callbackPanicked, attrs...) })
 }
 
 // applyNotification updates the tracker's latch from the classifier's answer to

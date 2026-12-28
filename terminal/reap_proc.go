@@ -6,6 +6,7 @@ package terminal
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -30,10 +31,10 @@ const (
 // and zombies, which are already dead. A pid caught mid-execve, or one this
 // process had no descriptor to read, is read again for at most containGrace;
 // one still unsettled then is left out, because only a proven member may be
-// signalled.
-func reapFindByMarker(marker string) []int {
+// signalled. The error says that the look was incomplete.
+func reapFindByMarker(marker string) ([]int, error) {
 	if marker == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir("/proc")
 	for deadline := time.Now().Add(containGrace); err != nil && time.Now().Before(deadline); {
@@ -41,7 +42,7 @@ func reapFindByMarker(marker string) []int {
 		entries, err = os.ReadDir("/proc")
 	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	self := os.Getpid()
 	pids := make([]int, 0, len(entries))
@@ -50,18 +51,23 @@ func reapFindByMarker(marker string) []int {
 			pids = append(pids, pid)
 		}
 	}
-	return reapMembersAmong(pids, marker)
+	members, unread := reapMembersAmong(pids, marker)
+	if unread > 0 {
+		return members, fmt.Errorf("%d of %d processes could not be read", unread, len(pids))
+	}
+	return members, nil
 }
 
-// reapMembersAmong returns those of pids that carry marker now.
-func reapMembersAmong(pids []int, marker string) []int {
+// reapMembersAmong returns those of pids that carry marker now, and how many of
+// them it could not read.
+func reapMembersAmong(pids []int, marker string) (members []int, unread int) {
 	want, scratch := []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)
 	return collectMembers(pids, func(pid int) reapState {
 		return reapMembership(pid, want, scratch)
 	}, containGrace)
 }
 
-func collectMembers(pids []int, classify func(int) reapState, budget time.Duration) []int {
+func collectMembers(pids []int, classify func(int) reapState, budget time.Duration) (members []int, unread int) {
 	var out, unsettled []int
 	for _, pid := range pids {
 		switch classify(pid) {
@@ -87,7 +93,7 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 		}
 		unsettled = next
 	}
-	return out
+	return out, len(unsettled)
 }
 
 // reapState is one pid's standing against a domain's marker.
@@ -241,7 +247,10 @@ func (s *sessionReap) term(pid int) bool { return signalMember(pid, unix.SIGTERM
 
 func (s *sessionReap) kill(pid int) bool { return signalMember(pid, unix.SIGKILL, s.holds) }
 
-func (s *sessionReap) holds(pid int) bool { return len(reapMembersAmong([]int{pid}, s.marker)) == 1 }
+func (s *sessionReap) holds(pid int) bool {
+	members, _ := reapMembersAmong([]int{pid}, s.marker)
+	return len(members) == 1
+}
 
 // signalMember signals pid if holds(pid) is true once a pidfd pins the process.
 // A process can exit after the scan that listed it and its pid can go to a

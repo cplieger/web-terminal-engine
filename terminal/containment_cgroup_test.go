@@ -382,19 +382,19 @@ func TestContainmentCreateRejectsReservedNames(t *testing.T) {
 	}
 }
 
-// TestContainmentCreateRecreatesStale pins the no-adopt rule: an adopted cgroup
-// carries the previous occupant's peak, which would make the cost report silently
-// wrong, so a colliding directory is removed and recreated.
-func TestContainmentCreateRecreatesStale(t *testing.T) {
+// TestContainmentCreateNeverAdoptsALeftover pins the no-adopt rule: an adopted
+// cgroup carries the previous occupant's peak, which would make the cost report
+// silently wrong.
+func TestContainmentCreateNeverAdoptsALeftover(t *testing.T) {
 	c, _ := newTestContainment(t)
 	stale := c.path("collide")
 	if err := os.Mkdir(stale, 0o755); err != nil {
 		t.Fatalf("pre-create %s: %v", stale, err)
 	}
 	// POISON THE BAIT. An empty stale cgroup reports memory.peak 0, so asserting
-	// "peak == 0" on the new handle passes whether create recreated the directory
-	// or adopted it, which is the behavior under test. Run a process in the stale
-	// cgroup first so its peak is non-zero and only a real recreate can read 0.
+	// "peak == 0" on the new handle passes whether create made a directory or
+	// adopted this one, which is the behavior under test. Run a process in the
+	// stale cgroup first so its peak is non-zero and only a new one can read 0.
 	fd, err := syscall.Open(stale, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatalf("open stale: %v", err)
@@ -408,7 +408,7 @@ func TestContainmentCreateRecreatesStale(t *testing.T) {
 	}
 	stalePeak := readUint(filepath.Join(stale, "memory.peak"))
 	if stalePeak == 0 {
-		t.Fatalf("bait not planted: stale cgroup still reports peak 0, so this test cannot distinguish adopt from recreate")
+		t.Fatalf("bait not planted: stale cgroup still reports peak 0, so this test cannot distinguish an adopted cgroup from a new one")
 	}
 
 	sc, err := c.create("collide")
@@ -418,7 +418,7 @@ func TestContainmentCreateRecreatesStale(t *testing.T) {
 	sc.releaseFD()
 	t.Cleanup(func() { sc.teardown() })
 	if peak, _ := sc.peak(); peak != 0 {
-		t.Errorf("fresh cgroup reports peak %d (stale was %d): the stale directory was adopted, not recreated", peak, stalePeak)
+		t.Errorf("fresh cgroup reports peak %d (stale was %d): the stale directory was adopted", peak, stalePeak)
 	}
 }
 

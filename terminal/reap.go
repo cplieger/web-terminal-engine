@@ -37,6 +37,7 @@ type sessionReap struct {
 	id     SessionID
 	marker string
 	once   sync.Once
+	unseen sync.Once // the WARN of an incomplete look, one per session
 }
 
 // newSessionReap mints a reap domain for one session, or nil when no random
@@ -77,18 +78,32 @@ func (s *sessionReap) teardown() {
 	s.once.Do(s.teardownOnce)
 }
 
+// members returns the live processes of this domain, and logs once when it could
+// not look at all of them: a clean-up that saw nothing is then no proof that
+// nothing is left.
+func (s *sessionReap) members() []int {
+	members, err := reapFindByMarker(s.marker)
+	if err != nil {
+		s.unseen.Do(func() {
+			s.log.Warn("terminal: session reap could not look at every process",
+				"session", LogID(s.id), "error", err)
+		})
+	}
+	return members
+}
+
 // teardownOnce is the escalation ladder: settle, SIGTERM, settle, SIGKILL. Its
 // WARN fields match sessionCgroup.teardownOnce, so logs read alike for both
 // boundaries. A clean tree costs one scan and no log line.
 func (s *sessionReap) teardownOnce() {
-	members := reapFindByMarker(s.marker)
+	members := s.members()
 	if len(members) == 0 {
 		return
 	}
 	// cmd.Wait reaped only the head. Rescan after the window even if the list
 	// drained: a survivor may have forked a child owed SIGTERM.
 	s.waitGone(members, containGrace)
-	if members = reapFindByMarker(s.marker); len(members) == 0 {
+	if members = s.members(); len(members) == 0 {
 		return
 	}
 
@@ -124,7 +139,7 @@ func (s *sessionReap) teardownOnce() {
 func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]struct{}) {
 	forced = map[int]struct{}{}
 	for range reapKillRounds {
-		left := reapFindByMarker(s.marker)
+		left := s.members()
 		if len(left) == 0 {
 			return forced
 		}
@@ -134,7 +149,7 @@ func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]str
 		}
 		s.waitGone(left, containGrace)
 	}
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		s.log.Warn("terminal: session reap could not end escaped processes",
 			"session", LogID(s.id),
 			"remaining", len(left))

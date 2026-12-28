@@ -250,6 +250,8 @@ This needs no capability, no cgroup, no mount and no PID namespace. In an unpriv
 
 In the last two cases the engine logs `session reap could not end escaped processes` with a `remaining` count.
 
+When the engine cannot read every process, for example because the server has no file descriptor left, it logs `session reap could not look at every process` once for the session. A process the session started may then still run.
+
 The engine's value is the only assignment to `WT_SESSION_REAP` in the child environment. It removes that key from your `WithEnv` and from the server's inherited environment before it adds its own. Setting the variable yourself therefore does nothing, and a server started inside one of these sessions does not pass its parent's value on.
 
 `Containment` (`NewContainment`, `WithContainment`) is the stronger boundary, and it is opt-in. It puts each session in its own cgroup, which nothing can escape, and it reports per-session `memory.peak` and `pids.peak`.

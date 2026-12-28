@@ -935,8 +935,8 @@ func (s *Screen) deviceStatusReport() {
 func (s *Screen) decDeviceStatus(row, col int) {
 	switch s.paramVal(0, 0) {
 	case 6: // DECXCPR — extended cursor position: CSI ? Pl ; Pc ; Pp R. The page
-		// (Pp) is always 1 here (a browser terminal has no page memory). We
-		// advertise VT level 4+ via DA2, so the page must be present.
+		// (Pp) is always 1 here (a browser terminal has no page memory). The
+		// primary DA names VT level 5, and from level 4 the page must be present.
 		s.response = fmt.Appendf(s.response, "\x1b[?%d;%d;1R", row, col)
 	case 15: // printer status — no printer
 		s.response = append(s.response, "\x1b[?13n"...)

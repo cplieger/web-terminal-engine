@@ -282,7 +282,7 @@ func TestComputeStatusConsumesTheProgramOccurrence(t *testing.T) {
 		},
 	}
 	for _, st := range steps {
-		status, fresh := m.computeStatus(&st.in, tr)
+		status, fresh := m.sweepStatus(&st.in, tr)
 		if status != st.wantStatus || fresh != st.wantFresh {
 			t.Errorf("%s: (%q, fresh %v), want (%q, %v)", st.name, status, fresh, st.wantStatus, st.wantFresh)
 		}
@@ -550,7 +550,7 @@ func TestStatusTableRowsAreExclusive(t *testing.T) {
 					if lc.trSeq != 0 {
 						tr.latched = StatusInput
 					}
-					status, _ := m.computeStatus(&in, tr)
+					status, _ := m.sweepStatus(&in, tr)
 					name := fmt.Sprintf("ended %q exited %v crashed %v, 7501 %q, 9;4 %d, %s", lv.endReason, lv.exited, lv.crashed, state, progress, lc.name)
 					var held []string
 					for _, row := range statusTable {

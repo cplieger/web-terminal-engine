@@ -98,12 +98,18 @@ func (h *Handler) reportUse(ctx context.Context, r *http.Request, state *clientS
 	}
 }
 
-// callback runs an app's function on a goroutine of the engine's, where a panic would
-// end the whole server.
 func (h *Handler) callback(name string, fn func()) {
+	callback(name, fn, func(attrs ...any) { h.cfg.logger.Error(callbackPanicked, attrs...) })
+}
+
+const callbackPanicked = "terminal: a callback panicked"
+
+// callback runs an app's function on a goroutine of the engine's, where a panic would
+// end the whole server, and hands report the attributes of one, never its value.
+func callback(name string, fn func(), report func(attrs ...any)) {
 	defer func() {
 		if p := recover(); p != nil {
-			h.cfg.logger.Error("terminal: a callback panicked", "callback", name, "panic_type", fmt.Sprintf("%T", p))
+			report("callback", name, "panic_type", fmt.Sprintf("%T", p))
 		}
 	}()
 	fn()

@@ -291,7 +291,7 @@ func TestCrashedOutranksEveryProgressStateAndLatch(t *testing.T) {
 						progress: ps.value, progressValue: -1,
 						exited: true, crashed: ex.crashed,
 					}
-					if st, _ := m.computeStatus(in, tr); st != ex.want {
+					if st, _ := m.sweepStatus(in, tr); st != ex.want {
 						t.Errorf("status = %q, want %q (exit outranks progress %d and latch %q)",
 							st, ex.want, ps.value, la.set)
 					}

@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -231,7 +232,9 @@ func WithManagerOriginPolicy(p *OriginPolicy) ManagerOption {
 // until the program supersedes it: while it has sent no OSC 7501 report since
 // the last RIS, an OSC 9;4 state 1, 2 or 3; otherwise an OSC 7501 report that
 // changes its status (vt.ProgramStatus.Seq rises), never one that repeats it.
-// A newer classified notification replaces it.
+// A newer classified notification replaces it. fn runs on the status sweep with
+// no lock of the engine held, so it may call the manager; while it runs, no
+// session's status moves. A panic in fn is logged and ignores the notification.
 func WithStatusClassifier(fn func(notification string) (status string, ok bool)) ManagerOption {
 	return func(c *managerConfig) { c.classifier = fn }
 }
@@ -305,6 +308,8 @@ type SessionManager struct {
 	trackers     map[SessionID]*statusTracker
 	subs         map[*subQueue]struct{}
 	classifier   func(string) (string, bool)
+	// activityPanicked is set once activity's first panic is logged.
+	activityPanicked atomic.Bool
 	// activity is the consumer's source (nil when unset). Set once in
 	// NewSessionManager and never mutated, which is what makes the lock-free read
 	// in diffStatuses phase 2 safe.
@@ -840,11 +845,17 @@ func (m *SessionManager) dropFromLayoutLocked(id SessionID) {
 // when none is installed. Call it only where m.mu is NOT held: the source is
 // consumer code, and holding the manager lock across it would let one slow
 // callback stall every manager path.
-func (m *SessionManager) sessionActivity(id SessionID) SessionActivity {
+func (m *SessionManager) sessionActivity(id SessionID) (act SessionActivity) {
 	if m.activity == nil {
-		return SessionActivity{}
+		return act
 	}
-	return m.activity(id)
+	callback("session_activity", func() { act = m.activity(id) }, func(attrs ...any) {
+		// Every sweep asks again for every session, so one line has to do.
+		if !m.activityPanicked.Swap(true) {
+			m.logger.Error(callbackPanicked, attrs...)
+		}
+	})
+	return act
 }
 
 // List returns all sessions in compareSessionOrder: the shared display order,

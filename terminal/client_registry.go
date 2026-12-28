@@ -266,7 +266,7 @@ func (r *clientRegistry) AnyClientFocused() bool {
 
 // Snapshot returns the connected clients with everything a dispatch pass
 // needs to write to them safely without the lock: each client's session ack
-// value, its clientState (whose writeMu/resumeGen gate the actual writes —
+// value, its clientState (whose writeMu/batchGen gate the actual writes —
 // see dispatchFrame), and the resume generation observed NOW. A frame built
 // against this snapshot is written to a client only while its generation is
 // unchanged; a resume that begins after the snapshot bumps the generation,
@@ -289,7 +289,7 @@ func (r *clientRegistry) Snapshot() (
 		}
 		acks[ws] = ack
 		writers[ws] = state
-		gens[ws] = state.resumeGen.Load()
+		gens[ws] = state.batchGen.Load()
 	}
 	return acks, writers, gens
 }
@@ -461,51 +461,24 @@ func (r *clientRegistry) evictOldestSession() {
 	}
 }
 
-// AckSweepTargets returns the clients whose session's received count has
-// advanced past the last ack actually written to them, and optimistically
-// records the new value as sent. flushLoop calls it on ticks that produced
-// no content frame, then writes a bare ackOnly frame to each target — so
-// input into a silent app (no echo, no output) still acks within one tick.
-// Optimistic recording is deliberate: a failed best-effort write costs one
-// deferred trim (the next content frame, sweep advance, or resume re-syncs),
-// never correctness, because the resume exchange is the authoritative sync.
-func (r *clientRegistry) AckSweepTargets() map[*websocket.Conn]uint64 {
+// AckSweepTargets returns the clients whose session received input they have no ack
+// for yet. sendAck reads the count again and records it.
+func (r *clientRegistry) AckSweepTargets() []*clientState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var m map[*websocket.Conn]uint64
-	for ws, state := range r.clients {
-		sess := state.session.Load()
-		if sess == nil {
-			continue
-		}
-		if ack := sess.received.Load(); ack != state.lastAckSent.Load() {
-			if m == nil {
-				m = make(map[*websocket.Conn]uint64)
-			}
-			m[ws] = ack
-			state.lastAckSent.Store(ack)
+	var out []*clientState
+	for _, state := range r.clients {
+		if sess := state.session.Load(); sess != nil && sess.received.Load() != state.lastAckSent.Load() {
+			out = append(out, state)
 		}
 	}
-	return m
+	return out
 }
 
-// NoteAcksSent records the ack each client's content frame carried, so
-// AckSweepTargets sends no redundant ackOnly. It only moves lastAckSent
-// forward: a stripped durable write lands after a resume batch that recorded
-// a newer ack. A deliberate backward re-sync is handleResume's Store.
-func (r *clientRegistry) NoteAcksSent(acks map[*websocket.Conn]uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for ws, ack := range acks {
-		state, ok := r.clients[ws]
-		if !ok {
-			continue
-		}
-		for {
-			old := state.lastAckSent.Load()
-			if ack <= old || state.lastAckSent.CompareAndSwap(old, ack) {
-				break
-			}
-		}
-	}
+// noteAckSent records the ack a content frame carried to state's socket, so
+// AckSweepTargets asks for no redundant ackOnly. It only moves lastAckSent
+// forward: a frame built before the last ack carries an older one. A deliberate
+// backward re-sync is handleResume's Store. The caller holds state.writeMu.
+func noteAckSent(state *clientState, ack uint64) {
+	state.lastAckSent.Store(max(state.lastAckSent.Load(), ack))
 }

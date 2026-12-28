@@ -1647,7 +1647,7 @@ collect:
 	}
 }
 
-// TestDispatchFrame_suppressesRedundantAckSweep verifies the NoteAcksSent hook:
+// TestDispatchFrame_suppressesRedundantAckSweep verifies the noteAckSent hook:
 // when a content frame already carried a client's current ack (stamped by
 // withClientAck in dispatchFrame), the following no-frame tick's sweep must
 // not resend it as an ackOnly.
@@ -1662,6 +1662,8 @@ func TestDispatchFrame_suppressesRedundantAckSweep(t *testing.T) {
 
 	frame := &flushFrame{
 		clients:      map[*websocket.Conn]uint64{server: 7},
+		writers:      map[*websocket.Conn]*clientState{server: state},
+		gens:         map[*websocket.Conn]uint64{server: 0},
 		announce:     announcement{modes: encodeModesMsg(true, false, false, false, false, false, false, 0, 0), modesVer: 1},
 		screenHeight: 1,
 	}
@@ -1676,7 +1678,7 @@ func TestDispatchFrame_suppressesRedundantAckSweep(t *testing.T) {
 
 	h.sweepAcks()
 	if extra := nextFrame(frames, 300*time.Millisecond); extra != nil {
-		t.Errorf("sweep after a content frame carried ack=7 sent a frame (type %d); want none (NoteAcksSent must suppress)", extra[0])
+		t.Errorf("sweep after a content frame carried ack=7 sent a frame (type %d); want none (noteAckSent must suppress)", extra[0])
 	}
 }
 

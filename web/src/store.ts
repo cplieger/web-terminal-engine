@@ -346,6 +346,13 @@ export class LineStore {
   private replayFrom = -1;
 
   /**
+   * One past the last line the server streamed, or where its replay starts. It streams
+   * upwards, so what is missing above here is on its way. `reset` keeps it: a local
+   * clear changes nothing about what was sent.
+   */
+  private streamedThrough = -1;
+
+  /**
    * The highest index this client asks the server not to re-send: send it as
    * `haveThrough`, never `highestIndex()`, whose window rows hold what the app
    * drew and would surface a stale screen as scrollback. Always `<= highestIndex()`.
@@ -499,6 +506,7 @@ export class LineStore {
 
   /** Apply a decoded scroll/history frame: each line at firstIndex + i. */
   applyScroll(msg: ScrollMessage): void {
+    this.streamedThrough = Math.max(this.streamedThrough, msg.firstIndex + msg.lines.length);
     if (this.alt) {
       // In alt, rows below the frozen MAIN window base are main-screen history
       // (a resume replay, lines committed in the pass that entered alt, a
@@ -635,7 +643,9 @@ export class LineStore {
   /**
    * The absent edges within `threshold` of `abs`, nearest first: interior holes
    * and the bottom frontier `[pagingFloor, oldestHeld)`, the latter only while the
-   * server still retains something older. Gaps at or below the floor are omitted.
+   * server still retains something older. Gaps at or below the floor are omitted, and so
+   * is one that is being filled: a screen arrives ahead of the lines above it, and a
+   * request for those would take their next part for its answer.
    */
   absentEdgesNear(abs: number, threshold: number): Interval[] {
     const runs = this.retainedRanges();
@@ -653,7 +663,9 @@ export class LineStore {
     }
     // Test the high edge: after ring exhaustion and a tail trim the frontier's low
     // edge equals the floor, and it must stay fetchable.
-    const live = candidates.filter((g) => g.hi > this.pagingFloor && g.hi > g.lo);
+    const live = candidates.filter(
+      (g) => g.hi > this.pagingFloor && g.hi > g.lo && g.hi <= this.streamedThrough,
+    );
     const near = live.filter((g) => abs >= g.lo - threshold && abs <= g.hi + threshold);
     near.sort((a, b) => Math.abs(abs - a.hi) - Math.abs(abs - b.hi));
     return near;
@@ -889,6 +901,7 @@ export class LineStore {
   ): boolean {
     this.replayFrom = -1;
     const predicted = replayStart(committed, serverOldest, sentHaveThrough, sentReplayMax);
+    this.streamedThrough = predicted;
     if (predicted <= sentHaveThrough + 1) {
       return false;
     }

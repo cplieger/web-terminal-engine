@@ -382,8 +382,8 @@ type clientState struct {
 	ephemeral *ratelimit.Bucket
 	// lastAckSent is the last inputAck written to this socket, by dispatchFrame,
 	// the ackOnly sweep or handleResume; the sweep compares it to the ledger's
-	// count so input into a silent app is still acknowledged. Atomic because
-	// handleResume and flushLoop both write it.
+	// count so input into a silent app is still acknowledged. Written under
+	// writeMu; atomic because AckSweepTargets reads it without.
 	lastAckSent atomic.Uint64
 	// cols/rows/attachSeq are guarded by clientRegistry.mu and feed OwnerSize.
 	cols      int
@@ -409,18 +409,19 @@ type clientState struct {
 	// another socket, and never cleared: this socket's input is dropped.
 	fenced atomic.Bool
 	// writeMu serializes content-frame sequences: coder/websocket serializes
-	// single Writes only. handleResume holds it across snapshot and batch, so
-	// no older frame lands after a newer one; dispatchFrame blocks on it rather
-	// than dropping, because a built frame's payloads cannot be regenerated.
+	// single Writes only. A resume and a catch-up hold it across snapshot and
+	// batch, so no older frame lands after a newer one.
 	writeMu sync.Mutex
-	// historyFloor, guarded by writeMu, is the floor the socket's latest
-	// resume batch was in: a frame built under a lower one names superseded
-	// indices, so writeClientPayloads keeps only its clipboard.
+	// historyFloor, guarded by writeMu, is the floor the socket was last told
+	// of: a frame built under a lower one names superseded indices, so
+	// writeClientPayloads keeps only its clipboard.
 	historyFloor uint64
-	// resumeGen is bumped by handleResume in the h.mu section of its snapshot.
+	// batchGen is bumped in the h.mu section of a batch's snapshot (batchLocked).
 	// writeClientPayloads strips a frame built under an older generation to
 	// its durable payloads.
-	resumeGen atomic.Uint64
+	batchGen atomic.Uint64
+	// resumed is set by the socket's first resume.
+	resumed atomic.Bool
 	// modesTold/titleTold/gridTold are the announcement versions this socket
 	// was sent, written under writeMu by announceTo; handleResume zeroes them.
 	modesTold atomic.Uint64
@@ -431,6 +432,10 @@ type clientState struct {
 	// supersedeFrames: the socket's latest resume declared it decodes
 	// supersede frames.
 	supersedeFrames atomic.Bool
+	// turn is the socket's one writer for frames.
+	turn turn
+	// through, guarded by writeMu, is one past the last history line the socket was sent.
+	through uint64
 }
 
 // newClientState returns the state of a new socket, its throttles full.
@@ -737,7 +742,8 @@ func (h *Handler) closePTYLocked() {
 
 // Shutdown ends the session and waits for its teardown to finish, bounded by
 // ctx. It returns ctx.Err() if the budget expires first and nil once every
-// goroutine the handler started has returned. Call it, not Close, before the
+// goroutine the handler started has returned, but for a write to a client that
+// takes no data, which ends with its connection. Call it, not Close, before the
 // process exits: Close leaves the cgroup teardown, the /proc sweep and the
 // client notification in flight. An expiry is the only sign a teardown overran,
 // so log it. Size ctx for the child's reap, at most 5s, plus the escape
@@ -1630,8 +1636,8 @@ type flushFrame struct {
 	clients map[*websocket.Conn]uint64
 	// writers/gens carry the dispatch-safety metadata captured with the same
 	// registry snapshot as clients: the per-socket state whose writeMu/
-	// resumeGen gate the actual writes, and the resume generation this frame
-	// was built against (see clientState.resumeGen and dispatchFrame).
+	// batchGen gate the actual writes, and the batch generation this frame
+	// was built against (see clientState.batchGen and dispatchFrame).
 	writers     map[*websocket.Conn]*clientState
 	gens        map[*websocket.Conn]uint64
 	rows        [][]vt.WireRun
@@ -1663,6 +1669,12 @@ type flushFrame struct {
 	// eraseFloor on. Both are set with scrollbackCleared.
 	eraseComplete bool
 	eraseFloor    uint64
+}
+
+// historyThrough is one past the last history line a socket holds once it has the frame,
+// 0 for a frame that carries only a clipboard event.
+func (f *flushFrame) historyThrough() uint64 {
+	return f.scrollFirstIdx + uint64(len(f.scrollLines))
 }
 
 // retainSuspendedScrollback drains lines produced with no attached clients into
@@ -1842,7 +1854,10 @@ func (h *Handler) flushPass() (holdUntil time.Time) {
 	h.finalFlush = nil
 	h.mu.Unlock()
 	if final != nil {
-		defer close(final)
+		defer func() {
+			h.awaitWriters(exitDrainBound) // a page behind gets the last output too
+			close(final)
+		}()
 	}
 	frame, holdUntil := h.buildFrame()
 	if frame != nil {
@@ -1949,20 +1964,18 @@ func (h *Handler) sweepAcks() {
 	if len(targets) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for ws, ack := range targets {
-		if state := h.registry.State(ws); state != nil {
-			send(ctx, ws, state, encodeAckOnly(ack))
-		}
+	all := make([]delivery, 0, len(targets))
+	for _, state := range targets {
+		all = append(all, delivery{ws: state.ws, state: state, note: missed{ack: true}, write: func() {
+			sendAck(state.ws, state)
+		}})
 	}
+	h.deliver(all)
 }
 
 // dispatchFrame encodes a frame's payloads once and fans them out to
-// every connected client as binary WebSocket frames. It is called from
-// flushLoop with h.mu NOT held — a slow client only blocks itself, not
-// readLoop / handleControl / new handleWS connections. Extracted from
-// flushLoop so that select-loop stays small and readable.
+// every connected client as binary WebSocket frames (deliver). It is called from
+// flushLoop with h.mu NOT held.
 func (h *Handler) dispatchFrame(frame *flushFrame) {
 	if len(frame.changed) > 0 || len(frame.scrollLines) > 0 {
 		h.cfg.logger.Debug("terminal: flush",
@@ -1982,33 +1995,20 @@ func (h *Handler) dispatchFrame(frame *flushFrame) {
 	// payload flagged as ED3.
 	plain := assemblePayloads(frame.clipboardPayload, nil, clearingPayload, history)
 	declared := assemblePayloads(frame.clipboardPayload, frame.supersedes(), screenPayload, history)
-	// One goroutine per client, so a wedged client stalls only itself and the
-	// pass waits at most one 5 s write window. clientState.writeMu owns
-	// sequence ordering against a resume batch. sweepAcks needs no writeMu: the
-	// client ignores an ack at or below its trimmed count.
-	var wg sync.WaitGroup
-	// delivered records the ack each client's payloads actually carried, so the
-	// bookkeeping below never records a value no frame carried.
-	var deliveredMu sync.Mutex
-	delivered := make(map[*websocket.Conn]uint64, len(frame.clients))
+	note := missed{bell: frame.bell, clipboard: frame.clipboardPayload}
+	note.frame = frame.clipboardPayload == nil || frame.screenHeight > 0 // else a clipboard event alone
+	all := make([]delivery, 0, len(frame.clients))
 	for ws, ack := range frame.clients {
-		wg.Go(func() {
-			st := frame.writers[ws]
+		st := frame.writers[ws]
+		all = append(all, delivery{ws: ws, state: st, note: note, write: func() {
 			seq := plain
 			if st != nil && st.supersedeFrames.Load() {
 				seq = declared
 			}
-			if stamped, ok := writeClientPayloads(ws, ack, st, frame.gens[ws], frame.historyFloor, &frame.announce, seq); ok {
-				deliveredMu.Lock()
-				delivered[ws] = stamped
-				deliveredMu.Unlock()
-			}
-		})
+			writeClientPayloads(ws, ack, st, frame, seq)
+		}})
 	}
-	wg.Wait()
-	// Record what each client was told, so the ack sweep does not resend it. A
-	// client with nothing written is absent: its resumeAck already told it.
-	h.registry.NoteAcksSent(delivered)
+	h.deliver(all)
 }
 
 // encodeScreens returns the frame's screen payload, and the one for a socket that
@@ -2100,62 +2100,60 @@ func durableSubset(clipboardPayload []byte, scrollPayloads [][]byte) [][]byte {
 }
 
 // writeClientPayloads writes one dispatch pass's payloads to one client under
-// the resume gate, led by announceTo's frames. It returns the ack actually
-// stamped on the written payloads (restamped on a strip) and whether anything
-// was written, so the caller's delivered bookkeeping records what the wire
-// carried. A nil state (test frames built without a registry snapshot) is
-// written ungated, with any announcement. floor is the history floor seq was
-// built under.
-func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, gen, floor uint64, ann *announcement, seq socketPayloads) (uint64, bool) {
-	payloads := seq.all
-	stripped := false
-	if st != nil {
-		// BLOCKING: a resume batch in flight delays this frame rather than
-		// dropping it. buildFrame already committed its scroll lines to the ring
-		// and consumed the one-shots, and resume replays only above haveThrough,
-		// so a skipped frame is a permanent scrollback hole. The batch's writes
-		// run under a 10s budget, which this pass's wg.Wait inherits.
+// the resume gate and records the ack they carried, so the sweep does not send
+// it again. A nil state (test frames built without a registry snapshot) is
+// written ungated, with any announcement.
+func writeClientPayloads(ws *websocket.Conn, ack uint64, st *clientState, frame *flushFrame, seq socketPayloads) {
+	var payloads [][]byte
+	if st == nil {
+		payloads = announceTo(nil, &frame.announce, seq.all)
+	} else {
+		// A resume batch in flight delays this frame rather than dropping it:
+		// buildFrame already committed its scroll lines to the ring, and a resume
+		// replays only above haveThrough.
 		st.writeMu.Lock()
 		defer st.writeMu.Unlock()
-		if st.resumeGen.Load() != gen {
-			// Built before the batch's snapshot: drop screen, modes and title,
-			// which would regress the client. Scroll lines and clipboard stay, since
-			// the batch's replay does not resend them. Bell and the ED3 flag ride
-			// the dropped screen payload and are lost for this client. Under
-			// a lower floor than the batch's, the scroll lines and supersede
-			// are superseded indices the client already dropped.
-			payloads = seq.durable
-			if floor < st.historyFloor {
-				payloads = seq.clipboard
-			}
-			stripped = true
-		} else {
-			payloads = announceTo(st, ann, payloads)
-		}
-	} else {
-		payloads = announceTo(nil, ann, payloads)
+		payloads, ack = payloadsFor(st, frame, frame.gens[ws], ack, seq)
+		st.through = max(st.through, frame.historyThrough())
 	}
 	if len(payloads) == 0 {
-		// Nothing to write (a state-only frame stripped bare): report
-		// undelivered BEFORE the restamp below, so the empty path's
-		// contract — nothing written, nothing recorded — stays observable
-		// against the captured ack.
-		return 0, false
+		return // a state-only frame stripped bare carries no ack to record
 	}
-	if stripped {
-		// The captured ack predates the resume and, after a ledger-loss resume,
-		// can exceed the client's reset outbox, falsely trimming unacked input.
-		// Under writeMu lastAckSent is exactly the latest resumeAck (no resume
-		// runs while it is held, and flushLoop never sweeps during a dispatch),
-		// which the client's monotone applyAck treats as a no-op.
-		ack = st.lastAckSent.Load()
-	}
-	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	for _, p := range payloads {
-		send(writeCtx, ws, st, withClientAck(p, ack))
+		sendWithin(ws, st, withClientAck(p, ack))
 	}
-	return ack, true
+	if st != nil {
+		noteAckSent(st, ack)
+	}
+}
+
+// payloadsFor picks what of frame's payloads st gets, led by announceTo's frames,
+// and the ack to stamp on them: ack, unless a batch was taken since gen, the
+// generation the frame was built in. The caller holds st.writeMu.
+func payloadsFor(st *clientState, frame *flushFrame, gen, ack uint64, seq socketPayloads) (payloads [][]byte, stamp uint64) {
+	if st.batchGen.Load() == gen {
+		if frame.screenHeight > 0 { // else a clipboard event alone, which tells of no floor
+			st.historyFloor = frame.historyFloor
+		}
+		return announceTo(st, &frame.announce, seq.all), ack
+	}
+	// Built before the batch's snapshot: drop screen, modes and title, which would
+	// regress the client. Scroll lines and clipboard stay, since the batch's replay
+	// does not resend them. The ED3 flag rides the dropped screen payload, and the
+	// batch told a declaring client of the erase.
+	if frame.bell {
+		st.turn.miss(missed{frame: true, bell: true})
+	}
+	payloads = seq.durable
+	if frame.historyFloor < st.historyFloor {
+		// The scroll lines and supersede are superseded indices the client dropped.
+		payloads = seq.clipboard
+	}
+	// The captured ack predates the resume and, after a ledger-loss resume, can
+	// exceed the client's reset outbox, falsely trimming unacked input. lastAckSent
+	// is the latest resumeAck, or what the same ledger received since, which the
+	// client's monotone applyAck takes either way.
+	return payloads, st.lastAckSent.Load()
 }
 
 // announceTo returns payloads led by the frames of ann that st has not been
@@ -2523,7 +2521,7 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 	// cost-free. The client orders this by construction (its bootstrap sends
 	// resume first and controls are FIFO).
 	// A read-only socket resumes without a ledger.
-	if state.session.Load() == nil && state.resumeGen.Load() == 0 {
+	if state.session.Load() == nil && !state.resumed.Load() {
 		h.cfg.logger.Debug("terminal: history control before resume; ignoring")
 		return
 	}
@@ -2777,95 +2775,26 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// screen lands after the batch.
 	state.writeMu.Lock()
 	defer state.writeMu.Unlock()
-
 	h.mu.Lock()
-	state.resumeGen.Add(1)
-	// Repaint inside the snapshot's h.mu section, so the first frame built after
-	// it is a full repaint, never a diff against a cache this client lacks.
-	h.builder.RepaintWindow()
-	committed := h.historyEnd()
-	oldest := h.scrollback.OldestIndex()
-	from := replayStart(committed, oldest, haveThrough, replayMax)
-	firstAbs, replay := h.historyFrom(from, maxReplayLines)
-	// Snapshot the current window under h.mu so it can be encoded into a
-	// full-repaint screen frame and sent relative to the replay (below; the
-	// order depends on winAlt). The base equals committed in all cases: on the
-	// main screen the window sits just past committed history; in alt the base
-	// is frozen there too.
-	winBase := committed
-	winRows := make([][]vt.WireRun, h.screen.Height)
-	for y := range h.screen.Height {
-		winRows[y] = h.screen.RenderRowWire(y)
-	}
-	winCurRow, winCurCol := h.screen.CursorPos()
-	winHeight := h.screen.Height
-	h.sentThrough = max(h.sentThrough, winBase+uint64(winHeight)) // #nosec G115 -- the screen height is positive
-	floor := h.historyFloor
-	floorComplete := oldest == floor && !h.floorTrimmed
-	winAlt := h.screen.InAltScreen
-	winCursorStyle := h.screen.CursorStyle
-	winCursorHidden := h.screen.CursorHidden
-	winCursorBlink := h.screen.CursorBlink
-	ann := h.builder.refreshAnnouncement(h.screen)
+	from := replayStart(h.historyEnd(), h.scrollback.OldestIndex(), haveThrough, replayMax)
+	b := h.batchLocked(state, from, maxReplayLines)
+	b.resume = true
 	h.mu.Unlock()
-
-	// Build the full-repaint changed list (every window row) and encode the
-	// window frame outside the lock.
-	winChanged := make([]int, winHeight)
-	for i := range winChanged {
-		winChanged[i] = i
-	}
-	windowPayload := encodeScreenMsg(winBase, winHeight, winCurRow, winCurCol, ack,
-		winChanged, winRows, winCursorStyle, winCursorHidden, winCursorBlink, false, winAlt, false)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	state.resumed.Store(true)
+	b.ack = ack
 
 	// resumeAck first, so the client trims its outbox and learns the history
 	// bounds before the replay lands. This handler always serves focus and
 	// ephemeral input, WithKeepUnfocused included.
 	flags := resumeAckFlags{LedgerLost: ledgerLost, HistoryPaging: paging, ServerFocus: true, EphemeralInput: true, ReadOnly: state.readOnly}
-	send(ctx, ws, state, encodeResumeAck(ack, h.bootEpoch, committed, oldest, flags))
+	sendWithin(ws, state, encodeResumeAck(ack, h.bootEpoch, b.end, b.oldest, flags))
 	state.lastAckSent.Store(ack)
 
 	// A resume announces every lead frame again, ahead of the window and replay.
 	state.gridTold.Store(0)
 	state.modesTold.Store(0)
 	state.titleTold.Store(0)
-	for _, f := range announceTo(state, &ann, nil) {
-		send(ctx, ws, state, withClientAck(f, ack))
-	}
-	// A client that missed a width change or an ED3 still holds lines below
-	// the floor; the supersede drops them before the replay lands. Every resume
-	// carries it: haveThrough says nothing of the lines below it, and an ED3
-	// flagged to this socket before its resume ends here, at 0 too.
-	if state.supersedeFrames.Load() {
-		send(ctx, ws, state, encodeSupersedeMsg(ack, supersedeMap{below: floor, complete: floorComplete}))
-	}
-	state.historyFloor = floor
-
-	// replayHistory sends the missing committed lines in chunks, each tagged
-	// with its absolute first index so the client applies them idempotently.
-	replayHistory := func() {
-		const replayChunk = 50
-		for i := 0; i < len(replay); i += replayChunk {
-			end := min(i+replayChunk, len(replay))
-			payload := encodeScrollMsg(ack, firstAbs+uint64(i), replay[i:end])
-			send(ctx, ws, state, payload)
-		}
-	}
-
-	// The window frame sets the client's alt flag to winAlt, and in alt the
-	// client keeps only scroll rows below its frozen main base (store.ts
-	// applyScroll). So in alt the replay lands before the flag is set, and out
-	// of alt the window goes first to clear a stale alt flag.
-	if winAlt {
-		replayHistory()
-		send(ctx, ws, state, windowPayload)
-	} else {
-		send(ctx, ws, state, windowPayload)
-		replayHistory()
-	}
+	sendBatch(ws, state, b)
 
 	// Test seam: lets resume_ordering_test hold a REAL batch open (writeMu
 	// still held, batch writes done) to drive live output against the gate
@@ -2878,9 +2807,114 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 	// the full-repaint flush (against the window repaint taken with the
 	// snapshot above) repaints the window idempotently on the first pass.
 	// The deferred writeMu.Unlock runs right after this poke; the pass it
-	// wakes blocks on the lock for at most that gap.
+	// wakes waits for the lock no longer than for any busy socket.
 	h.markDirty()
 	return false
+}
+
+// batch is the screen and the history lines a socket lacks, as one h.mu section saw them.
+type batch struct {
+	ann   announcement
+	rows  [][]vt.WireRun // the screen, every row
+	lines [][]vt.WireRun // history from first on
+
+	first  uint64
+	end    uint64 // one past the last history line there was
+	oldest uint64
+	floor  uint64 // h.historyFloor
+	ack    uint64
+
+	curRow, curCol int
+	cursorStyle    uint8
+	cursorHidden   bool
+	cursorBlink    bool
+	alt            bool
+	bell           bool
+	floorComplete  bool // the ring holds every line from floor on
+	resume         bool
+	cleared        bool // the socket has yet to hear that what is below floor is gone
+}
+
+// batchLocked snapshots the screen and at most maxLines history lines from index from on
+// for state. The caller holds state.writeMu and h.mu.
+func (h *Handler) batchLocked(state *clientState, from uint64, maxLines int) *batch {
+	b := &batch{
+		end: h.historyEnd(), oldest: h.scrollback.OldestIndex(), floor: h.historyFloor,
+		alt: h.screen.InAltScreen,
+	}
+	b.first, b.lines = h.historyFrom(from, maxLines)
+	b.floorComplete = b.oldest == b.floor && !h.floorTrimmed
+	state.batchGen.Add(1)
+	// Repaint inside the snapshot's h.mu section, so the first frame built after
+	// it is a full repaint, never a diff against a cache this client lacks.
+	h.builder.RepaintWindow()
+	b.rows = make([][]vt.WireRun, h.screen.Height)
+	for y := range b.rows {
+		b.rows[y] = h.screen.RenderRowWire(y)
+	}
+	b.curRow, b.curCol = h.screen.CursorPos()
+	b.cursorStyle, b.cursorHidden, b.cursorBlink = h.screen.CursorStyle, h.screen.CursorHidden, h.screen.CursorBlink
+	// The window sits just past the history: on the main screen by definition, and in
+	// alt its base is frozen there.
+	h.sentThrough = max(h.sentThrough, b.end+uint64(len(b.rows)))
+	b.ann = h.builder.refreshAnnouncement(h.screen)
+	return b
+}
+
+// sendWithin writes one frame within writeTimeout.
+func sendWithin(ws *websocket.Conn, state *clientState, frame []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	send(ctx, ws, state, frame)
+}
+
+// sendBatch writes b: what was announced since, what is gone, then the screen and the lines.
+// The caller holds state.writeMu.
+func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
+	for _, f := range announceTo(state, &b.ann, nil) {
+		sendWithin(ws, state, withClientAck(f, b.ack))
+	}
+	// A client that missed a width change or an ED3 still holds lines below
+	// the floor; the supersede drops them before the replay lands. Every resume
+	// carries it: haveThrough says nothing of the lines below it, and an ED3
+	// flagged to this socket before its resume ends here, at 0 too.
+	declared := state.supersedeFrames.Load()
+	if declared && (b.resume || b.cleared) {
+		sendWithin(ws, state, encodeSupersedeMsg(b.ack, supersedeMap{below: b.floor, complete: b.floorComplete}))
+	}
+	state.historyFloor = b.floor
+
+	// The window frame sets the client's alt flag to alt, and in alt the
+	// client keeps only scroll rows below its frozen main base (store.ts
+	// applyScroll), which a resumeAck and an alt frame raise. So on a resume in
+	// alt the replay lands before the flag is set. Everywhere else the window goes
+	// first: out of alt it clears a stale flag, and on a catch-up it raises the base.
+	windowFirst := !b.alt || !b.resume
+	if windowFirst {
+		sendWithin(ws, state, b.encodeWindow(declared))
+	}
+	// Each chunk is tagged with its absolute first index, so the client applies
+	// the lines idempotently.
+	const replayChunk = 50
+	for i := 0; i < len(b.lines); i += replayChunk {
+		end := min(i+replayChunk, len(b.lines))
+		sendWithin(ws, state, encodeScrollMsg(b.ack, b.first+uint64(i), b.lines[i:end]))
+	}
+	if !windowFirst {
+		sendWithin(ws, state, b.encodeWindow(declared))
+	}
+	state.through = b.first + uint64(len(b.lines))
+}
+
+// encodeWindow is b's screen as a full repaint. An undeclared socket reads on a catch-up's
+// that what is below the window is gone, as on any screen after a width change or an ED3.
+func (b *batch) encodeWindow(declared bool) []byte {
+	changed := make([]int, len(b.rows))
+	for y := range changed {
+		changed[y] = y
+	}
+	return encodeScreenMsg(b.end, len(b.rows), b.curRow, b.curCol, b.ack, changed, b.rows,
+		b.cursorStyle, b.cursorHidden, b.cursorBlink, b.bell, b.alt, b.cleared && !declared)
 }
 
 // clampResize floors the requested dimensions to a sane minimum and caps them

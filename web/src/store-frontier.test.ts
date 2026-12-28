@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "vitest";
 import { LineStore } from "./store.js";
-import type { ScrollMessage, WireRun } from "./types.js";
+import type { ScreenMessage, ScrollMessage, WireRun } from "./types.js";
 
 function row(text: string): WireRun[] {
   return [{ t: text, f: -1, b: -1, a: 0, uc: -1 }];
@@ -51,6 +51,70 @@ describe("LineStore.absentEdgesNear: the bottom frontier", () => {
     s.applyScroll(scrollMsg(0, 10));
 
     expect(s.absentEdgesNear(0, 500)).toEqual([]);
+  });
+});
+
+describe("LineStore.absentEdgesNear: the gap under a new screen", () => {
+  const HEIGHT = 40;
+  function screenMsg(base: number): ScreenMessage {
+    const rows = Array.from({ length: HEIGHT }, (_, y) => row(`S${base + y}`));
+    return { type: "screen", base, rows, changed: rows.map((_, y) => y), cursor: [0, 0] };
+  }
+  // A page that held every line up to 5000 and gets the screen 300 lines further.
+  function behind(): LineStore {
+    const s = new LineStore();
+    s.applyScroll(scrollMsg(4000, 1000));
+    s.noteResumeBounds(0);
+    s.applyScreen(screenMsg(5000));
+    s.applyScreen(screenMsg(5300));
+    return s;
+  }
+
+  it("asks for nothing while the lines above the screen are on their way", () => {
+    const s = behind();
+    expect(s.absentEdgesNear(5300, 300)).toEqual([]);
+
+    s.applyScroll(scrollMsg(5000, 50));
+    s.applyScroll(scrollMsg(5050, 50));
+    expect(s.absentEdgesNear(5300, 300)).toEqual([]);
+
+    s.applyScroll(scrollMsg(5100, 200));
+    expect(s.retainedRanges()).toEqual([{ lo: 4000, hi: 5340 }]);
+  });
+
+  it("asks for nothing when output moves the screen before all of them are there", () => {
+    const s = behind();
+    s.applyScroll(scrollMsg(5000, 50));
+    s.applyScreen(screenMsg(5320)); // rows of the screen before stay under it
+    expect(s.absentEdgesNear(5320, 300)).toEqual([]);
+  });
+
+  it("asks for nothing while a page just opened gets its replay", () => {
+    const s = new LineStore();
+    s.applyResumeAck({
+      serverEpoch: 7,
+      committed: 1530,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: -1,
+      sentReplayMax: null,
+      viewportAbs: 0,
+      following: true,
+    });
+    s.applyScreen(screenMsg(1530));
+    expect(s.absentEdgesNear(1530, 300)).toEqual([]);
+    s.applyScroll(scrollMsg(0, 50));
+    expect(s.absentEdgesNear(1530, 300)).toEqual([]);
+    s.applyScroll(scrollMsg(50, 1480));
+    expect(s.retainedRanges()).toHaveLength(1);
+    // What the page's own cap dropped is still at the server.
+    expect(s.absentEdgesNear(s.oldestIndex(), 10)).toEqual([{ lo: 0, hi: s.oldestIndex() }]);
+  });
+
+  it("offers what the server left out once it sent the lines after it", () => {
+    const s = behind();
+    s.applyScroll(scrollMsg(5200, 100));
+    expect(s.absentEdgesNear(5300, 300)).toEqual([{ lo: 5040, hi: 5200 }]);
   });
 });
 

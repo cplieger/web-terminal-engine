@@ -66,7 +66,7 @@ func everyQuery(yield func(string) bool) {
 // itself: a program that echoes its input would then be answered for ever.
 func TestDefaultAnswersAreHarmless(t *testing.T) {
 	setDefaultLogger(t, slog.DiscardHandler) // a line for each query nobody handles
-	answers := map[string]string{} // the answer, and one query that gives it
+	answers := map[string]string{}           // the answer, and one query that gives it
 	for q := range everyQuery {
 		s := New(2, 10)
 		s.Write([]byte(q))

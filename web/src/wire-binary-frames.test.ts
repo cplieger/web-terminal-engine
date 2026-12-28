@@ -261,6 +261,6 @@ describe("wire-binary: frames with no payload to deliver", () => {
     buf[9] = 1; // a u16 length of 1 …
     buf[11] = 0x78; // … and one byte of text, decodable as a title/clipboard body
     expect(decodeWireBinary(buf.buffer)).toBeNull();
-    expect(warn).toHaveBeenCalledWith("vterm: unknown wire message type", 99);
+    expect(warn).toHaveBeenCalledWith("web-terminal-engine: unknown wire message type", 99);
   });
 });

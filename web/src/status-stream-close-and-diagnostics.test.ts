@@ -65,7 +65,7 @@ describe("connectStatusStream: the malformed-frame report", () => {
 
     expect(onStatus).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith("vterm: dropped malformed status-stream frame");
+    expect(warn).toHaveBeenCalledWith("web-terminal-engine: dropped malformed status-stream frame");
 
     // And the stream keeps working, which is why the frame is only warned about.
     fake?.emit("message", JSON.stringify(sample));

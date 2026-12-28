@@ -147,7 +147,7 @@ function readMarks(c: Cursor, rows: readonly WireRun[][]): void {
  */
 export function decodeWireBinary(buf: ArrayBuffer): ServerMessage | null {
   if (buf.byteLength < 9) {
-    console.warn("vterm: dropped undersized wire frame", buf.byteLength);
+    console.warn("web-terminal-engine: dropped undersized wire frame", buf.byteLength);
     return null;
   }
   try {
@@ -156,7 +156,7 @@ export function decodeWireBinary(buf: ArrayBuffer): ServerMessage | null {
     // A RangeError means the payload is truncated or malformed: drop the frame
     // rather than end the caller's decode loop.
     if (err instanceof RangeError) {
-      console.warn("vterm: dropped malformed/truncated wire frame", buf.byteLength);
+      console.warn("web-terminal-engine: dropped malformed/truncated wire frame", buf.byteLength);
       return null;
     }
     throw err;
@@ -363,6 +363,6 @@ function decodeWireBinaryInner(buf: ArrayBuffer): ServerMessage | null {
     // here — returning null keeps it out of the onMessage path.
     return null;
   }
-  console.warn("vterm: unknown wire message type", msgType);
+  console.warn("web-terminal-engine: unknown wire message type", msgType);
   return null;
 }

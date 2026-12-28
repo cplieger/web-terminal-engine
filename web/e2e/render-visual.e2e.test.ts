@@ -364,9 +364,9 @@ test.describe("real-browser display output (geometry + painted pixels + visual c
   test("blink (SGR 5): the engine's term-blink class drives an opacity animation", async ({
     page,
   }) => {
-    // The engine ships no CSS — render.ts only ADDS the .term-blink class to a
+    // The engine ships no CSS: render.ts only ADDS the .term-blink class to a
     // blink cell (its class contract, also asserted in the all-codes dump). The
-    // keyframes are the consumer's (web-terminal-ui). We inject the standard
+    // keyframes are the consumer's. We inject the standard
     // blink CSS a consumer provides and verify end to end that the engine put the
     // class on the right element and that it actually animates opacity.
     await renderMsg(page, screenMsg([[run("M", { a: BLINK })], [run(" ".repeat(8))]], [1, 0]));

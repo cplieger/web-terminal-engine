@@ -2,6 +2,7 @@
   "name": "@cplieger/web-terminal-engine",
   "version": "0.1.0",
   "type": "module",
+  "sideEffects": false,
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:tests": "tsc -p tsconfig.test.json",
@@ -41,7 +42,7 @@
   },
   "overrides": {
     "qs": "^6.17.2",
-    "minimatch": "^11.0.24"
+    "minimatch": "^11.0.26"
   },
   "description": "Browser terminal engine: VT500 screen buffer, DOM renderer, and binary wire protocol",
   "license": "MPL-2.0",

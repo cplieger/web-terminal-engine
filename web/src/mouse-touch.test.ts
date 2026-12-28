@@ -2087,7 +2087,7 @@ describe("a fling-stopping touch beside a session switch and a link", () => {
       e.stopPropagation();
     });
     const opened: string[] = [];
-    // The host's link handler, as web-terminal-ui's pane registers it.
+    // The host's own link handler.
     term.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest(".term-link") !== null) {
         opened.push("open");

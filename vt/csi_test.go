@@ -547,31 +547,38 @@ func TestCSIPrivateMarkerRouting(t *testing.T) {
 	if !s.CursorHidden {
 		t.Error("CSI ?25l should hide cursor")
 	}
-	s.Write([]byte("\x1b[>c")) // secondary DA
-	want := "\x1b[>64;410;0c"  // VT525-class model, firmware level 410
-	if got := string(s.response); got != want {
-		t.Errorf("secondary DA = %q, want %q", got, want)
+	const want = "\x1b[>64;410;0c" // VT525-class model, firmware level 410
+	for _, q := range []string{"\x1b[>c", "\x1b[>0c"} {
+		s.Write([]byte(q))
+		if got := string(s.TakeResponse()); got != want {
+			t.Errorf("secondary DA %q = %q, want %q", q, got, want)
+		}
 	}
 }
 
 // --- Unhandled CSI logging ---
 
-// TestUnhandledCSILogs verifies an unhandled CSI final byte emits the
-// "unhandled CSI" log line.
-func TestUnhandledCSILogs(t *testing.T) {
-	// slog.SetDefault also redirects the standard log package and skips that
-	// redirect for slog's own default handler, so reinstalling the previous
-	// logger does not undo it; the writer and flags go back explicitly, slog
-	// first. Not parallel: the default logger is a process global.
+// setDefaultLogger installs h until the test ends, which so may not be parallel:
+// the default logger is a process global. slog.SetDefault also redirects the
+// standard log package and skips that redirect for slog's own default handler,
+// so reinstalling the previous logger does not undo it; the writer and flags go
+// back explicitly, slog first.
+func setDefaultLogger(t *testing.T, h slog.Handler) {
+	t.Helper()
 	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	t.Cleanup(func() {
 		slog.SetDefault(prev)
 		log.SetOutput(prevWriter)
 		log.SetFlags(prevFlags)
 	})
+	slog.SetDefault(slog.New(h))
+}
 
+// TestUnhandledCSILogs verifies an unhandled CSI final byte emits the
+// "unhandled CSI" log line.
+func TestUnhandledCSILogs(t *testing.T) {
 	var buf bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	setDefaultLogger(t, slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	s := New(5, 5)
 	s.dispatchCSI('W') // 'W' is unhandled -> default branch

@@ -259,7 +259,7 @@ export function createRenderer(
   const validCap =
     opts.maxLines !== undefined && Number.isInteger(opts.maxLines) && opts.maxLines > 0;
   if (opts.maxLines !== undefined && !validCap) {
-    console.warn(`vterm: ignoring invalid maxLines ${String(opts.maxLines)}`);
+    console.warn(`web-terminal-engine: ignoring invalid maxLines ${String(opts.maxLines)}`);
   }
   let disposed = false;
   const widthFlat = new Float32Array(WIDTH_FLAT_SIZE).fill(WIDTH_FLAT_UNSET);
@@ -1265,7 +1265,7 @@ export function createRenderer(
       // Clean pass: give a later transient error its full retry budget again.
       renderNoProgressStreak = 0;
     } catch (err) {
-      console.error("vterm: render error", err);
+      console.error("web-terminal-engine: render error", err);
       // The throw skipped flushRenderInner's own reschedule, so finish the drain
       // here, BOUNDED: reschedule while the pass made progress or the
       // no-progress streak is under the cap, then stop and let the next inbound
@@ -1279,7 +1279,9 @@ export function createRenderer(
         renderNoProgressStreak++;
         scheduleFlush();
       } else {
-        console.error("vterm: giving up render retry after repeated no-progress errors");
+        console.error(
+          "web-terminal-engine: giving up render retry after repeated no-progress errors",
+        );
       }
     }
     if (gen !== bindGen) {
@@ -1339,7 +1341,7 @@ export function createRenderer(
     }
     unnamedStallReported = true;
     console.warn(
-      `vterm: ${String(renderQueue.size)} rows queued with no scheduled frame and no named suspension`,
+      `web-terminal-engine: ${String(renderQueue.size)} rows queued with no scheduled frame and no named suspension`,
     );
   }
 

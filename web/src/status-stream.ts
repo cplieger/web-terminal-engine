@@ -295,7 +295,7 @@ export function connectStatusStream(
       }
       const status = parseStatus(raw);
       if (status === undefined) {
-        console.warn("vterm: dropped malformed status-stream frame");
+        console.warn("web-terminal-engine: dropped malformed status-stream frame");
         return; // skip a malformed frame, keep the stream
       }
       cb.onStatus(status);

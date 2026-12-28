@@ -74,6 +74,14 @@ describe("wire compatibility release metadata", () => {
     expect(WIRE_INCOMPATIBLE_CLOSE_CODE).toBe(4002);
   });
 
+  it("shows the shipped manifest in the README", () => {
+    const readme = readFileSync(join(root, "web", "README.md"), "utf8");
+    const examples = [...readme.matchAll(/```json\s([^]*?)```/g)].map((m) => String(m[1]));
+    const example = examples.find((e) => e.includes('"wireCompatibility"')) ?? "null";
+    const shipped = readFileSync(join(root, "web", "wire-compatibility.json"), "utf8");
+    expect(JSON.parse(example)).toEqual(JSON.parse(shipped));
+  });
+
   it("pins the previous published fixture revision at the supported floor", () => {
     expect(published.schemaVersion).toBe(1);
     expect(published.source.tag).toBe("v2.8.0");

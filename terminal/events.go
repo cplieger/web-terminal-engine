@@ -841,10 +841,11 @@ func (m *SessionManager) snapshot() []statusEvent {
 // (suppressing the idle reaper) and first receives an initial sync of every
 // session's current status, then a stream of changes. A subscriber that falls
 // behind its bounded buffer is dropped; the number of concurrent subscribers
-// is bounded by the fixed maxSubscribers cap. Mounted for you by
+// is bounded by the fixed maxSubscribers cap. A page the origin policy does not
+// allow (WithManagerOriginPolicy) gets 403. Mounted for you by
 // MountSessionRoutes / MountAPI; exported so consumer tests can stub it.
 func (m *SessionManager) EventsHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return m.originPolicy.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Flush through a ResponseController so the stream works behind
 		// middleware that wraps the ResponseWriter (an access log, security
 		// headers): unlike a direct w.(http.Flusher) assertion, it follows the
@@ -878,7 +879,7 @@ func (m *SessionManager) EventsHandler() http.Handler {
 		}
 		_ = rc.Flush()
 		streamEvents(r.Context(), w, rc, q)
-	})
+	}), m.errs)
 }
 
 // supportsFlush reports whether w, or any ResponseWriter it unwraps to, supports

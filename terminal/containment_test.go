@@ -104,6 +104,46 @@ func TestLiveProcsNamesEachPidOnce(t *testing.T) {
 	}
 }
 
+// A session can start under an id whose last session is still being ended, which
+// works by path. A plain folder stands in for the cgroup root.
+func TestContainmentCreateKeepsTwoSessionsOfOneNameApart(t *testing.T) {
+	t.Parallel()
+	c := &Containment{root: t.TempDir(), prefix: "wt-", log: slog.New(slog.DiscardHandler)}
+	create := func() *sessionCgroup {
+		t.Helper()
+		sc, err := c.create("tab")
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		t.Cleanup(sc.releaseFD)
+		return sc
+	}
+	ending, next, third := create(), create(), create()
+	if ending.dir != c.path("tab") {
+		t.Errorf("the first session's cgroup is %s, want the plain name %s", ending.dir, c.path("tab"))
+	}
+	if err := ending.killAll(); err != nil {
+		t.Fatalf("end the first session: %v", err)
+	}
+	for _, sc := range []*sessionCgroup{next, third} {
+		if _, err := os.Stat(filepath.Join(sc.dir, "cgroup.kill")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("ending the first session reached %s (%v)", sc.dir, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(ending.dir, "cgroup.kill")); err != nil {
+		t.Fatalf("empty the stand-in: %v", err)
+	}
+	ending.remove()
+	for _, sc := range []*sessionCgroup{next, third} {
+		if _, err := os.Stat(sc.dir); err != nil {
+			t.Errorf("removing the first session's cgroup took %s along: %v", sc.dir, err)
+		}
+	}
+	if again := create(); again.dir != ending.dir {
+		t.Errorf("a name that is free again gave %s, want %s", again.dir, ending.dir)
+	}
+}
+
 // TestSanitizeCgroupName pins the whitelist. A sanitized id becomes a directory
 // name under a root the server owns, so a traversal or an absolute path must be
 // impossible rather than unlikely; these cases are the ones that would matter.

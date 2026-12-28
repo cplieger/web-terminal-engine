@@ -275,10 +275,10 @@ func (c *Containment) sweep() {
 	}
 }
 
-// create makes the cgroup for one session. An existing directory is removed and
-// recreated rather than adopted: an adopted cgroup carries the previous
-// occupant's memory.peak and pids.peak, which would make the cost report
-// silently wrong.
+// create makes the cgroup for one session. A name that exists already is passed
+// over for a numbered one, never shared: a session ending under it works by path
+// and would end this one too, and a leftover would report its own memory.peak and
+// pids.peak as this session's.
 func (c *Containment) create(id SessionID) (*sessionCgroup, error) {
 	leaf := sanitizeCgroupName(string(id))
 	if leaf == "" {
@@ -290,16 +290,15 @@ func (c *Containment) create(id SessionID) (*sessionCgroup, error) {
 		return nil, fmt.Errorf("session id sanitizes to the reserved cgroup name %q", leaf)
 	}
 	dir := c.path(leaf)
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	for n := 2; ; n++ {
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			break
+		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, fmt.Errorf("create %s: %w", dir, err)
 		}
-		if err := removeCgroupTree(dir); err != nil {
-			return nil, fmt.Errorf("stale cgroup %s is not removable: %w", dir, err)
-		}
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("recreate %s: %w", dir, err)
-		}
+		dir = c.path(leaf + "-" + strconv.Itoa(n))
 	}
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {

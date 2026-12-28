@@ -5,6 +5,7 @@ package terminal
 // A zombie's environ reads empty, so "gone" never depends on ambient reaping.
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -65,7 +66,7 @@ func startMarked(t *testing.T, s *sessionReap, script string) *exec.Cmd {
 		// Debian's dash 0.5.12 forks even a lone `sleep 60`, so a one-pass
 		// kill races the shell's fork and orphans the sleep.
 		s.killUntilGone(s.kill)
-		if left := reapFindByMarker(s.marker); len(left) != 0 {
+		if left := s.members(); len(left) != 0 {
 			t.Errorf("marked tree still alive after cleanup: %v", left)
 		}
 		_, _ = cmd.Process.Wait()
@@ -79,7 +80,7 @@ func waitForMembers(t *testing.T, s *sessionReap, n int) []int {
 	t.Helper()
 	deadline := time.Now().Add(waitPatience)
 	for {
-		members := reapFindByMarker(s.marker)
+		members := s.members()
 		if len(members) >= n {
 			return members
 		}
@@ -126,7 +127,7 @@ func waitForEscapee(t *testing.T, s *sessionReap) []int {
 	t.Helper()
 	deadline := time.Now().Add(waitPatience)
 	for {
-		members := reapFindByMarker(s.marker)
+		members := s.members()
 		sessions := map[int]bool{}
 		for _, pid := range members {
 			if sid, _, ok := sessionAndGroupOf(pid); ok {
@@ -182,13 +183,13 @@ func TestReapTeardownReclaimsTheWholeTree(t *testing.T) {
 		t.Fatalf("kill head: %v", err)
 	}
 	_, _ = head.Process.Wait()
-	if len(reapFindByMarker(s.marker)) == 0 {
+	if len(s.members()) == 0 {
 		t.Fatal("the tree died with the head, so this test is not exercising the escape case")
 	}
 
 	s.teardown()
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left %d marked process(es) alive: %v", len(left), left)
 	}
 	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -234,7 +235,7 @@ func TestReapTeardownEscalatesToKillForASIGTERMIgnorer(t *testing.T) {
 
 	s.teardown()
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("a SIGTERM-ignoring tree survived teardown: %v", left)
 	}
 	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -262,7 +263,7 @@ func TestReapTeardownKillsChildrenForkedAfterItsScan(t *testing.T) {
 
 	s.teardown()
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left %d marked process(es) a forking survivor spawned after a scan: %v", len(left), left)
 	}
 	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -290,7 +291,7 @@ func TestReapTeardownKillsWhatASIGTERMHandlerForks(t *testing.T) {
 
 	s.teardown()
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown returned with the SIGTERM handler's child alive: %v", left)
 	}
 	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -321,7 +322,7 @@ func TestReapTeardownSIGTERMsAChildBornInTheSettleWindow(t *testing.T) {
 
 	s.teardown()
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left marked process(es): %v", left)
 	}
 	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -352,7 +353,7 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 		return s.kill(p)
 	})
 
-	if left := reapFindByMarker(s.marker); len(left) != 0 {
+	if left := s.members(); len(left) != 0 {
 		t.Fatalf("killUntilGone returned with %v alive after one failed send", left)
 	}
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
@@ -446,11 +447,11 @@ func TestReapDomainsDoNotSeeEachOther(t *testing.T) {
 	startMarked(t, a, "sleep 60")
 	waitForMembers(t, a, 1)
 
-	if found := reapFindByMarker(b.marker); len(found) != 0 {
+	if found := b.members(); len(found) != 0 {
 		t.Fatalf("domain b matched %d of domain a's processes: %v", len(found), found)
 	}
 	b.teardown()
-	if len(reapFindByMarker(a.marker)) == 0 {
+	if len(a.members()) == 0 {
 		t.Fatal("tearing down an unrelated domain killed this one's tree")
 	}
 }
@@ -811,7 +812,7 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 
 		s.teardown()
 
-		if left := reapFindByMarker(s.marker); len(left) != 0 {
+		if left := s.members(); len(left) != 0 {
 			t.Fatalf("teardown left %d marked process(es) alive: %v", len(left), left)
 		}
 		attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -846,7 +847,7 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 
 		s.teardown()
 
-		if left := reapFindByMarker(s.marker); len(left) != 0 {
+		if left := s.members(); len(left) != 0 {
 			t.Fatalf("a SIGTERM-ignoring tree survived teardown: %v", left)
 		}
 		attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
@@ -863,6 +864,43 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 			t.Errorf("kill_forced = %v, want 1: only SIGKILL could end it", attrs["kill_forced"])
 		}
 	})
+}
+
+// Without a free descriptor the clean-up can read neither /proc nor a process,
+// and silence would say that nothing was left. Serial: the limit is the whole
+// test process's.
+func TestReapSaysWhenItCouldNotLook(t *testing.T) {
+	const msg = "terminal: session reap could not look at every process"
+	clean, cleanRec := newTestReap(t)
+	clean.teardown()
+	if attrs, ok := cleanRec.find(msg); ok {
+		t.Errorf("a look at every process logged %v", attrs)
+	}
+
+	s, rec := newTestReap(t)
+	var limit unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatalf("read the descriptor limit: %v", err)
+	}
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: 0, Max: limit.Max}); err != nil {
+		t.Fatalf("lower the descriptor limit: %v", err)
+	}
+	s.teardown()
+	s.members() // a second blind look, as the later steps of an escalation take
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatalf("restore the descriptor limit: %v", err)
+	}
+
+	attrs, ok := rec.find(msg)
+	if !ok {
+		t.Fatal("a clean-up with no descriptor to look with logged nothing")
+	}
+	if err, _ := attrs["error"].(error); !errors.Is(err, unix.EMFILE) {
+		t.Errorf("error = %v, want the reason %v", attrs["error"], unix.EMFILE)
+	}
+	if n := len(rec.records); n != 1 {
+		t.Errorf("two blind looks logged %d lines, want one", n)
+	}
 }
 
 func statLine(comm string, state byte, flags, envEnd string) []byte {
@@ -939,11 +977,14 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 		return st
 	}
 
-	got := collectMembers([]int{1, 2, 3, 4, 5}, classify, 5*reapPoll)
+	got, err := collectMembers([]int{1, 2, 3, 4, 5}, classify, 5*reapPoll)
 
 	slices.Sort(got)
 	if !slices.Equal(got, []int{1, 3}) {
 		t.Errorf("collectMembers = %v, want [1 3]: the settled member and the pid that settled as one on its third read", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "1 of 5") {
+		t.Errorf("collectMembers error = %v, want it to say that 1 of 5 stayed unknown: pid 5 never settled", err)
 	}
 	for _, pid := range []int{1, 2} {
 		if calls[pid] != 1 {
@@ -961,14 +1002,14 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 func TestCollectMembersDoesNotWaitWhenNothingIsMidExec(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	got := collectMembers([]int{1, 2}, func(pid int) reapState {
+	got, err := collectMembers([]int{1, 2}, func(pid int) reapState {
 		if pid == 1 {
 			return reapMember
 		}
 		return reapOutside
 	}, waitPatience)
-	if !slices.Equal(got, []int{1}) {
-		t.Errorf("collectMembers = %v, want [1]", got)
+	if !slices.Equal(got, []int{1}) || err != nil {
+		t.Errorf("collectMembers = %v, %v, want [1] and no error", got, err)
 	}
 	if elapsed := time.Since(start); elapsed >= waitPatience/2 {
 		t.Errorf("collectMembers took %v with nothing to re-poll, want it to return without spending its %v budget", elapsed, waitPatience)

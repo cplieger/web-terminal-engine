@@ -11,10 +11,11 @@ import (
 	"github.com/cplieger/go/textsafe"
 )
 
-// OriginPolicy is the set of browser origins allowed to open a terminal
-// WebSocket, in addition to the serving origin itself.
+// OriginPolicy is the set of browser origins allowed to use a terminal's
+// WebSocket and a manager's session routes, in addition to the serving origin
+// itself.
 //
-// It is the only cross-origin gate on these sockets: net/http's
+// It is the only cross-origin gate on the sockets: net/http's
 // CrossOriginProtection skips GET, so it never sees a WebSocket handshake. A nil
 // policy means same-origin only. Immutable and safe for concurrent use.
 type OriginPolicy struct {
@@ -121,6 +122,19 @@ func (p *OriginPolicy) Allows(r *http.Request) bool {
 	}
 	_, ok := p.allowed[originKey(u)]
 	return ok
+}
+
+// guard answers a request Allows refuses with 403 before next sees it. A page
+// of another origin can send a plain POST without asking first, so the routes
+// that start, end or name a session need the check as much as the socket does.
+func (p *OriginPolicy) guard(next http.Handler, errs ErrorResponder) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !p.Allows(r) {
+			errs(w, r, http.StatusForbidden, codeCrossOriginRefused, "origin not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // acceptOptions renders the policy for coder/websocket.

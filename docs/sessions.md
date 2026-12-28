@@ -54,7 +54,7 @@ The manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdl
 
 ### Refusals
 
-Every refusal the engine writes on the session routes is the JSON error envelope, `{"code":…,"message":…,"remediation":…,"request_id":…}`. That covers the REST routes, their router's `404` (`not_found`) and `405` (`method_not_allowed`, with the `Allow` header), the status stream, and the WebSocket route's refusal of an `Origin` the policy does not allow, which answers httpserver's `cross_origin_refused`. A request to the WebSocket route that is no upgrade gets the WebSocket library's plain-text `426`. The engine's own codes are:
+Every refusal the engine writes on the session routes is the JSON error envelope, `{"code":…,"message":…,"remediation":…,"request_id":…}`. That covers the REST routes, their router's `404` (`not_found`) and `405` (`method_not_allowed`, with the `Allow` header), the status stream, and the refusal of an `Origin` the policy does not allow, which every session route answers with httpserver's `cross_origin_refused` ([Cross-origin access](security-model.md#cross-origin-access)). A request to the WebSocket route that is no upgrade gets the WebSocket library's plain-text `426`. The engine's own codes are:
 
 | Status | `code` | When |
 | --- | --- | --- |

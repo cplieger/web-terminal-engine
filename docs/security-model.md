@@ -4,13 +4,17 @@ This page covers what the engine protects on its own and what your server must a
 
 ## What your server must add
 
-The engine authenticates no one. It checks that a WebSocket comes from an allowed page origin, and nothing else. Put your own login in front of every route it serves, or keep the server on a private network. [Signing in](sign-in.md) shows how that login ends an open connection.
+The engine authenticates no one. It checks that a request comes from an allowed page origin, and nothing else. Put your own login in front of every route it serves, or keep the server on a private network. [Signing in](sign-in.md) shows how that login ends an open connection. A private network alone does not keep out a website that one of its users opens, so check the host name as well ([DNS rebinding](#dns-rebinding)).
+
+One session manager is one trust group. Whoever may use its routes can list every session, attach to it, type into it and close it. To keep two people's terminals apart, give each their own manager, mounted behind a login that lets only that person through.
 
 `WithCreateGate(mw)` wraps the whole session REST handler in your own middleware, so the middleware must pick out the create request itself. Each `POST /api/sessions` starts a process, so a rate limit on that request is worth having.
 
 ## Cross-origin access
 
-The engine allows same-origin connections only, by default. That default matters. A WebSocket handshake is a `GET`, and `net/http.CrossOriginProtection`, the standard library's CSRF middleware, lets `GET`, `HEAD` and `OPTIONS` through as safe methods. It therefore never checks the upgrade. An app-level cross-origin middleware does not protect this socket, and the engine's own check is the only gate.
+The engine allows same-origin connections only, by default, on the WebSocket, the REST routes and the status stream. A request whose `Origin` names another page gets `403` with the code `cross_origin_refused`, and starts, closes and changes nothing. A request without an `Origin` passes, because a program that is no browser sends none.
+
+That default matters. A WebSocket handshake is a `GET`, and `net/http.CrossOriginProtection`, the standard library's CSRF middleware, lets `GET`, `HEAD` and `OPTIONS` through as safe methods. It therefore never checks the upgrade. An app-level cross-origin middleware does not protect this socket, and the engine's own check is the only gate.
 
 To embed a terminal in a page served from another origin, build one policy and pass it to both the handler and the manager:
 
@@ -30,7 +34,29 @@ Each entry is a complete origin, with a scheme, a host and an optional port and 
 
 The policy has no wildcards, accepts no `Origin: null`, and cannot be switched off. A wildcard pattern would make `*` mean "allow everything". A sandboxed iframe and a `file://` page both send `null`.
 
+The policy decides who may send a request, not who may read the answer. A browser gives a page of another origin a REST answer or the status stream only when your own middleware adds the CORS headers for that origin.
+
 `(*OriginPolicy).Allows(r)` applies the same decision to your own routes. `Active()` reports whether the policy allows anything beyond same-origin, for a startup log line.
+
+## DNS rebinding
+
+The origin check compares the page's host with the `Host` the request names. A website can make the two agree: it points its own name at your server's address after its page has loaded, and the browser then sends requests to your server that look like same-origin ones. Anyone who opens that website while they can reach your server hands it a shell, a server on `localhost` or in a home network included.
+
+Only a list of the names your server is reached by stops this. The engine does not know those names, so put the check in front of the whole mux. [httpserver](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3), which the engine already requires, has one:
+
+```go
+mux := http.NewServeMux()
+mgr.MountAPI(mux)
+
+hosts, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", []string{"terminal.example.com"},
+	httpserver.WithDirectHosts(true))
+if len(refused.Setting) > 0 {
+	log.Printf("ALLOWED_HOSTS: entries %v are no host names", refused.Setting)
+}
+err := http.ListenAndServe("127.0.0.1:7681", hosts.Middleware()(mux))
+```
+
+`WithDirectHosts(true)` also admits an IP address and `localhost`, which no website can point elsewhere. Any other name gets `403` with the code `host_not_allowed`, on the WebSocket, the REST routes and the status stream alike.
 
 ## Session ids are credentials
 

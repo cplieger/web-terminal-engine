@@ -3,15 +3,18 @@ package terminal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/httpserver/v3"
 )
 
 // OriginPolicy is the terminal socket's ONLY cross-origin gate: a WebSocket
@@ -515,5 +518,158 @@ func TestOriginPolicy_zeroValueIsInactive(t *testing.T) {
 	}
 	if (&OriginPolicy{}).acceptOptions() != nil {
 		t.Error("&OriginPolicy{}.acceptOptions() returned options; an inactive policy must leave the library's same-origin check as the gate")
+	}
+}
+
+// sessionRequests is one request per session route a page can reach, each with
+// what the route does for a page it admits.
+func sessionRequests(id SessionID) map[string]struct {
+	method, path, body string
+	ok                 int
+} {
+	one := SessionsSubtreePath + string(id)
+	return map[string]struct {
+		method, path, body string
+		ok                 int
+	}{
+		"list":         {http.MethodGet, SessionsPath, "", http.StatusOK},
+		"create":       {http.MethodPost, SessionsPath, "", http.StatusCreated},
+		"layout":       {http.MethodGet, SessionsSubtreePath + "layout", "", http.StatusOK},
+		"title":        {http.MethodPut, one + "/title", `{"title":"other"}`, http.StatusNoContent},
+		"pinned title": {http.MethodPut, one + "/pinned-title", `{"title":"other"}`, http.StatusNoContent},
+		"close":        {http.MethodDelete, one, "", http.StatusNoContent},
+	}
+}
+
+// TestSessionRoutesKeepTheOriginPolicy: another origin's page cannot start,
+// close, rename or list a session. A page gets the same answer with and
+// without an app's own cross-origin check in front.
+func TestSessionRoutesKeepTheOriginPolicy(t *testing.T) {
+	policy, invalid := NewOriginPolicy("https://embed.example.com")
+	if len(invalid) > 0 {
+		t.Fatalf("NewOriginPolicy dropped %v", invalid)
+	}
+	inFront := map[string]func(http.Handler) http.Handler{
+		"engine alone": func(h http.Handler) http.Handler { return h },
+		"behind an app's check": func(h http.Handler) http.Handler {
+			return httpserver.CrossOrigin(h, nil, httpserver.CrossOriginConfig{
+				EveryWrite: true,
+				Origins:    func() []string { return []string{"https://embed.example.com", "http://term.example"} },
+			})
+		},
+	}
+	origins := map[string]struct {
+		origin string
+		admits bool
+	}{
+		"no origin":        {"", true},
+		"its own page":     {"http://term.example", true},
+		"an added origin":  {"https://embed.example.com", true},
+		"another website":  {"https://evil.example", false},
+		"a sandboxed page": {"null", false},
+	}
+	for front, wrap := range inFront {
+		for who, o := range origins {
+			if front != "engine alone" && o.origin == "" {
+				continue // httpserver refuses a write that names no origin, by its own rule
+			}
+			for route := range sessionRequests("") {
+				t.Run(front+", "+who+", "+route, func(t *testing.T) {
+					m := NewSessionManager(catFactory, WithManagerOriginPolicy(policy))
+					t.Cleanup(func() { shutdownManager(t, m) })
+					id, err := m.Create()
+					if err != nil {
+						t.Fatalf("Create: %v", err)
+					}
+					before := m.List()
+					mux := http.NewServeMux()
+					m.MountAPI(mux)
+					req := sessionRequests(id)[route]
+					r := httptest.NewRequest(req.method, "http://term.example"+req.path, strings.NewReader(req.body))
+					if o.origin != "" {
+						r.Header.Set("Origin", o.origin)
+					}
+					rec := httptest.NewRecorder()
+
+					wrap(mux).ServeHTTP(rec, r)
+
+					want := req.ok
+					if !o.admits {
+						want = http.StatusForbidden
+					}
+					if rec.Code != want {
+						t.Fatalf("%s %s = %d, want %d", req.method, req.path, rec.Code, want)
+					}
+					if o.admits {
+						return
+					}
+					var refused struct{ Code string }
+					if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil || refused.Code != string(codeCrossOriginRefused) {
+						t.Errorf("refusal body = %q (%v), want the code %s", rec.Body.String(), err, codeCrossOriginRefused)
+					}
+					if after := m.List(); !reflect.DeepEqual(after, before) {
+						t.Errorf("a refused request changed the sessions: %+v, was %+v", after, before)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestStatusStreamKeepsTheOriginPolicy: another origin's page takes none of the
+// stream's few places.
+func TestStatusStreamKeepsTheOriginPolicy(t *testing.T) {
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	r := httptest.NewRequest(http.MethodGet, "http://term.example"+SessionEventsPath, nil)
+	r.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+
+	m.EventsHandler().ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Header().Get("Content-Type"), "event-stream") {
+		t.Errorf("GET %s from another origin = %d (%s), want 403 and no stream",
+			SessionEventsPath, rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+// TestHostCheckInFrontStopsRebinding runs docs/security-model.md's recipe: a
+// page whose own name points at this server passes every origin check, so only
+// the list of names in front refuses it.
+func TestHostCheckInFrontStopsRebinding(t *testing.T) {
+	m := NewSessionManager(catFactory)
+	t.Cleanup(func() { shutdownManager(t, m) })
+	mux := http.NewServeMux()
+	m.MountAPI(mux)
+	hosts, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", []string{"terminal.example.com"},
+		httpserver.WithDirectHosts(true))
+	if len(refused.Setting) > 0 {
+		t.Fatalf("ParseHostSetting refused entries %v", refused.Setting)
+	}
+	app := hosts.Middleware()(mux)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, WSPath + "?session=0123"},
+		{http.MethodPost, SessionsPath},
+		{http.MethodGet, SessionsPath},
+		{http.MethodGet, SessionEventsPath},
+	} {
+		r := httptest.NewRequest(route.method, "http://evil.example:7681"+route.path, nil)
+		r.Header.Set("Origin", "http://evil.example:7681")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "host_not_allowed") {
+			t.Errorf("%s %s for a rebound name = %d %s, want 403 host_not_allowed", route.method, route.path, rec.Code, rec.Body)
+		}
+	}
+	for _, host := range []string{"terminal.example.com", "localhost:7681", "192.0.2.7:7681"} {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+SessionsPath, nil)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s at %s = %d, want 200", SessionsPath, host, rec.Code)
+		}
+	}
+	if got := len(m.List()); got != 0 {
+		t.Errorf("the rebound page left %d session(s), want 0", got)
 	}
 }

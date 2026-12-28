@@ -142,6 +142,8 @@ function newResumeState(id: string): ResumeState {
 const HEARTBEAT_INTERVAL_MS = 5_000;
 /** Inbound silence that must elapse before we actively probe with a ping. */
 const IDLE_BEFORE_PROBE_MS = 10_000;
+// How long beforeReconnect may take.
+const RECONNECT_ANSWER_MS = 10_000;
 /** How long an unanswered probe is tolerated before declaring the socket stale. */
 const PONG_TIMEOUT_MS = 7_000;
 
@@ -410,7 +412,8 @@ export interface ConnectionCallbacks {
    * Asked before a reconnect whenever the last try did not open: a browser does not say
    * why a server refused a WebSocket, and a sign-in that has run out is one reason.
    * `true` tries again and keeps what was typed. `false` stops as after onAccessEnded,
-   * without calling it: sign the person in, then connect(). A rejection counts as `true`.
+   * without calling it: sign the person in, then connect(). A rejection counts as
+   * `true`, and so does no answer within 10 s.
    */
   beforeReconnect?(): Promise<boolean>;
   /** Fired with each resumeAck: whether this connection may read and not type. Input is
@@ -518,9 +521,11 @@ export interface ConnectionOptions {
 export interface Connection {
   /**
    * Queue input for the active session's reliable, in-order delivery, of any
-   * size and any bytes. Returns false only once disposed. Input stays with its
-   * session across a switch; a server restart drops it, encoded or not. It
-   * goes on a socket only after that socket's resume and first size.
+   * size and any bytes. Returns false, and drops it, where nobody may type: on a
+   * read-only connection, after the end of a sign-in until connect(), and once
+   * disposed. Input stays with its session across a switch; a server restart drops
+   * it, encoded or not. It goes on a socket only after that socket's resume and first
+   * size.
    */
   sendBinary(input: Uint8Array | DeferredInput): boolean;
   /**
@@ -582,8 +587,8 @@ export interface Connection {
   inputReady(): boolean;
   /**
    * Replace whatever socket exists with a fresh one immediately, skipping the
-   * backoff: the wake path. A no-op once the session has ended (onProcessExit)
-   * or the server is incompatible.
+   * backoff: the wake path. A no-op once the session has ended (onProcessExit), the
+   * sign-in is over (onAccessEnded, beforeReconnect) or the server is incompatible.
    */
   reconnectNow(): void;
   /**
@@ -1175,8 +1180,15 @@ export function createConnection(
         connect();
         return;
       }
-      void cb
-        .beforeReconnect()
+      // A page that throws or never answers must not end the reconnects.
+      void Promise.race([
+        new Promise<boolean>((resolve) => {
+          resolve(cb.beforeReconnect?.() ?? true);
+        }),
+        new Promise<boolean>((resolve) => {
+          setTimeout(resolve, RECONNECT_ANSWER_MS, true);
+        }),
+      ])
         .catch(() => true)
         .then((again) => {
           if (connState !== waiting) {

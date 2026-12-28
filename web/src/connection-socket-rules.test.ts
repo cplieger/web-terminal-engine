@@ -1597,6 +1597,23 @@ describe("connection: a sign-in that ends", () => {
     expect(sockets).toHaveLength(5);
   });
 
+  it.each([
+    ["never answers", () => new Promise<boolean>(() => undefined)],
+    [
+      "throws",
+      () => {
+        throw new Error("the page's fault");
+      },
+    ],
+  ])("goes on when the page %s", async (_, answer) => {
+    beforeReconnect.mockImplementation(answer);
+    openSession("silent").sock.fireClose(1006);
+    await untilSockets(2);
+    latest().fireClose(1006);
+    await untilSockets(3);
+    expect(beforeReconnect).toHaveBeenCalledTimes(1);
+  });
+
   it("a connect during the question wins over its answer", async () => {
     let answer: (again: boolean) => void = () => undefined;
     beforeReconnect.mockImplementation(() => new Promise((resolve) => (answer = resolve)));

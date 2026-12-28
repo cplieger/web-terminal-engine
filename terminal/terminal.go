@@ -2271,6 +2271,7 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.reportFocus()
 
 	defer func() {
+		h.registry.input.release(state)
 		if state.accessEnded() {
 			h.cutOff(state) // the read loop can see the end before endAccess runs
 		}
@@ -2521,7 +2522,8 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 	// attached session to answer for, and ignoring it keeps pre-resume sockets
 	// cost-free. The client orders this by construction (its bootstrap sends
 	// resume first and controls are FIFO).
-	if state.session.Load() == nil {
+	// A read-only socket resumes without a ledger.
+	if state.session.Load() == nil && state.resumeGen.Load() == 0 {
 		h.cfg.logger.Debug("terminal: history control before resume; ignoring")
 		return
 	}

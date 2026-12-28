@@ -14,6 +14,7 @@ export type {
 export {
   createConnection,
   MAX_OUTBOX_BYTES,
+  ACCESS_ENDED_CLOSE_CODE,
   PROCESS_EXITED_CLOSE_CODE,
   SESSION_UNKNOWN_CLOSE_CODE,
 } from "./connection.js";

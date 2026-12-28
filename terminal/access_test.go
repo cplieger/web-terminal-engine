@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -187,6 +189,11 @@ func TestReadOnly_changesNothing(t *testing.T) {
 	text(map[string]any{"type": "ping"})
 	if got := awaitFrame(frames, typeIs(wireMsgPong), waitPatience); got == nil {
 		t.Fatal("no pong: the reader was cut off")
+	}
+
+	text(map[string]any{"type": "history", "fromAbs": 0, "maxLines": 10})
+	if awaitFrame(frames, typeIs(wireMsgScroll), waitPatience) == nil {
+		t.Error("the reader gets no page of history")
 	}
 
 	writeBinary(t, typist, []byte("typed\n"))
@@ -412,6 +419,7 @@ func TestAccessEnded_nothingWaitingIsWritten(t *testing.T) {
 	if applied, _ := r.ApplyInput(gone, []byte("late")); applied {
 		t.Error("input after the end was taken")
 	}
+	r.input.release(gone) // its connection goes too late to save anything
 	if got := drainQueue(r.input); got != "kept" {
 		t.Errorf("the program gets %q, want what the moved client typed", got)
 	}
@@ -442,5 +450,39 @@ func TestFence_wakesWhoWaitsForRoom(t *testing.T) {
 		}
 	case <-time.After(waitPatience):
 		t.Error("the other client waits on")
+	}
+}
+
+// TestInput_outlivesItsConnection pins that a connection which closes is no sign-in that
+// ends: what waited for a busy program reaches it, and the page that comes back is told so.
+func TestInput_outlivesItsConnection(t *testing.T) {
+	const frame, frames = 32 << 10, 16
+	free := filepath.Join(t.TempDir(), "free")
+	h, url, _ := accessHandler(t, []string{"/bin/sh", "-c", fmt.Sprintf(
+		"stty raw -echo; printf ready; while [ ! -e '%s' ]; do sleep 0.05; done; printf 'got <%%s>' $(head -c %d | wc -c)", free, frame*frames,
+	)}, nil)
+	a := dialWS(t, url)
+	resumeAs(t, a, "a", 0)
+	readUntil(t, a, []byte("ready"), waitPatience)
+	for range frames {
+		writeBinary(t, a, bytes.Repeat([]byte("x"), frame))
+	}
+	sendControl(t, a, map[string]any{"type": "ping"})
+	awaitPong(t, a)
+	_ = a.CloseNow()
+	if !awaitAttached(h, 0) {
+		t.Fatal("the server keeps the closed connection")
+	}
+	if err := os.WriteFile(free, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := dialWS(t, url)
+	resumeAs(t, b, "b", 0)
+	readUntil(t, b, fmt.Appendf(nil, "got <%d>", frame*frames), waitPatience)
+
+	again := dialWS(t, url)
+	resumeAs(t, again, "a", frame*frames)
+	if ack := awaitResumeAck(t, again); ack != frame*frames {
+		t.Errorf("the resume acknowledges %d bytes, want %d", ack, frame*frames)
 	}
 }

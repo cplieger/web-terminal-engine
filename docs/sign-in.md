@@ -14,7 +14,7 @@ A terminal can stay open for days, so checking the login once is not enough. A c
 2. It begins no more frames for the client.
 3. It closes the socket.
 
-A key that the program was already being given at that moment still reaches it. The session and its program run on for everybody else. The status stream at `/api/sessions/events` ends the same way.
+A key that the program was already being given at that moment still reaches it. So does what somebody typed over a connection that closed before their sign-in ended: it belongs to the session. The session and its program run on for everybody else. The status stream at `/api/sessions/events` ends the same way.
 
 Mount the middleware around the engine's routes, so that every one of them is held. Name the cause that means "signed out", so that the page can tell it from a lost connection:
 

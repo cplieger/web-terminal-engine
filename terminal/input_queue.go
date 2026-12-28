@@ -20,8 +20,8 @@ const maxQueuedBeforeReport = 64 << 10
 
 var errInputClosed = errors.New("terminal: the session takes no more input")
 
-// queuedInput is one frame, the socket it came over and its sender's ledger, nil before
-// the first resume.
+// queuedInput is one frame, the socket it came over, nil once that is gone (release), and
+// its sender's ledger, nil before the first resume.
 type queuedInput struct {
 	by      *clientState
 	from    *sessionState
@@ -127,6 +127,22 @@ func (q *inputQueue) drop(by *clientState) {
 		return true
 	})
 	q.signalLocked()
+}
+
+// release lets by's waiting frames go on without it, as its socket is gone: they are the
+// session's. Its request's context ends with the handler, so from then on it no longer
+// says whether a sign-in is over; one that is over by now leaves them to drop.
+func (q *inputQueue) release(by *clientState) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if by.accessEnded() {
+		return
+	}
+	for i := range q.frames {
+		if q.frames[i].by == by {
+			q.frames[i].by = nil
+		}
+	}
 }
 
 // takenLocked moves a frame that leaves the queue from what waits to what is counted.

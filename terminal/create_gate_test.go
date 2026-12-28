@@ -64,26 +64,53 @@ func TestCreateRate_holdsTheRouteAlone(t *testing.T) {
 	}
 }
 
-// TestCreateRate_default pins that a manager nobody configured is limited too, and that
-// 0 lifts it.
+// TestCreateRate_default pins what a manager nobody configured allows, which zero values
+// mean too, and that only the named value lifts it.
 func TestCreateRate_default(t *testing.T) {
 	for name, tc := range map[string]struct {
 		opts []ManagerOption
-		want int
+		want int // creates of 8 in a row that pass
 	}{
-		"default":  {nil, http.StatusTooManyRequests},
-		"no limit": {[]ManagerOption{WithCreateRate(0, 0)}, http.StatusCreated},
+		"no option":   {nil, 6},
+		"zero values": {[]ManagerOption{WithCreateRate(0, 0)}, 6},
+		"no limit":    {[]ManagerOption{WithCreateRate(NoCreateRate, 0)}, 8},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := gateManager(t, tc.opts...)
-			var last gateAnswer
-			for range defaultCreateBurst + 1 {
-				last = askRoute(t, m, http.MethodPost, SessionsPath)
+			passed := 0
+			for range 8 {
+				switch got := askRoute(t, m, http.MethodPost, SessionsPath); got.status {
+				case http.StatusCreated:
+					passed++
+				case http.StatusTooManyRequests:
+					if got.retryAfter != "1" {
+						t.Errorf("Retry-After = %q, want 1", got.retryAfter)
+					}
+				default:
+					t.Errorf("create = %+v", got)
+				}
 			}
-			if last.status != tc.want {
-				t.Errorf("create %d in a row = %+v, want %d", defaultCreateBurst+1, last, tc.want)
+			if passed != tc.want {
+				t.Errorf("%d of 8 creates in a row passed, want %d", passed, tc.want)
 			}
 		})
+	}
+}
+
+// TestCreateRate_refills pins that the limit is a rate and no total.
+func TestCreateRate_refills(t *testing.T) {
+	m := gateManager(t, WithCreateRate(1, 300*time.Millisecond))
+	if got := askRoute(t, m, http.MethodPost, SessionsPath); got.status != http.StatusCreated {
+		t.Fatalf("first create = %+v", got)
+	}
+	for deadline := time.Now().Add(waitPatience); ; time.Sleep(20 * time.Millisecond) {
+		got := askRoute(t, m, http.MethodPost, SessionsPath)
+		if got.status == http.StatusCreated {
+			return
+		}
+		if got.code != "session_rate_limited" || time.Now().After(deadline) {
+			t.Fatalf("a later create = %+v, want 201", got)
+		}
 	}
 }
 
@@ -115,8 +142,8 @@ func TestCreateRate_anotherRefusalSpendsNothing(t *testing.T) {
 func TestReady_holdsNewSessions(t *testing.T) {
 	restoring := gateAnswer{status: http.StatusServiceUnavailable, code: "session_restoring", message: RestoringMessage, retryAfter: "1"}
 	installing := gateAnswer{status: http.StatusServiceUnavailable, code: "session_not_ready", message: "tools installing", retryAfter: "5"}
-	slow := installing
-	slow.retryAfter = "20"
+	slow, slowRestore := installing, restoring
+	slow.retryAfter, slowRestore.retryAfter = "20", "20"
 	for name, tc := range map[string]struct {
 		why            *NotReady
 		create, layout gateAnswer
@@ -125,6 +152,7 @@ func TestReady_holdsNewSessions(t *testing.T) {
 		"installing":                  {&NotReady{Message: "tools installing"}, installing, gateAnswer{status: http.StatusOK}},
 		"installing for long":         {&NotReady{Message: "tools installing", RetryAfter: 20 * time.Second}, slow, gateAnswer{status: http.StatusOK}},
 		"a restore to come":           {&NotReady{Restoring: true}, restoring, restoring},
+		"a slow restore to come":      {&NotReady{Restoring: true, RetryAfter: 20 * time.Second}, slowRestore, slowRestore},
 		"installing before a restore": {&NotReady{Restoring: true, Message: "tools installing"}, installing, installing},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -158,5 +186,34 @@ func TestCreateGate_isAskedWithTheRestoreUnderOneLock(t *testing.T) {
 	got := askRoute(t, m, http.MethodPost, SessionsPath)
 	if got.code != "session_restoring" || len(m.List()) != 0 {
 		t.Errorf("create = %+v with %d sessions, want session_restoring and none", got, len(m.List()))
+	}
+}
+
+// TestCreateGate_aRestoreTakesInNoStranger pins the moment between the gate and the
+// insertion: a session the route was creating does not land in a set being restored.
+func TestCreateGate_aRestoreTakesInNoStranger(t *testing.T) {
+	m := gateManager(t, WithMaxSessions(1))
+	prev := createStartedHook
+	t.Cleanup(func() { createStartedHook = prev })
+	createStartedHook = func() {
+		m.mu.Lock()
+		m.restoring = true // a RestoreSessionSet that begins right now
+		m.mu.Unlock()
+	}
+	got := askRoute(t, m, http.MethodPost, SessionsPath)
+	if got.code != "session_restoring" || len(m.List()) != 0 {
+		t.Errorf("create = %+v with %d sessions, want session_restoring and none", got, len(m.List()))
+	}
+	createStartedHook = prev
+	m.mu.Lock()
+	m.restoring = false
+	m.mu.Unlock()
+	for deadline := time.Now().Add(waitPatience); ; time.Sleep(5 * time.Millisecond) {
+		if got = askRoute(t, m, http.MethodPost, SessionsPath); got.status == http.StatusCreated {
+			return // it gave its place back
+		}
+		if got.code != "session_limit" || time.Now().After(deadline) {
+			t.Fatalf("the next create = %+v, want 201", got)
+		}
 	}
 }

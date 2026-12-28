@@ -538,6 +538,11 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 		m.mu.Unlock()
 		return SessionInfo{}, ErrManagerClosed
 	}
+	// Nor does a restore that began meanwhile take in a stranger's session.
+	if from == createByRoute && m.restoring {
+		m.mu.Unlock()
+		return SessionInfo{}, errRestoring
+	}
 	inserted = true
 	m.ending = slices.DeleteFunc(m.ending, func(t *teardown) bool { return t == ending })
 	// Refresh the idle clock so the reaper cannot reap a session created while the
@@ -1451,18 +1456,6 @@ func (a *muxAnswer) Header() http.Header       { return a.header }
 func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
 func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
-// refuseWhileRestoring answers 503 while RestoreSessionSet runs, and reports whether it
-// did.
-func (m *SessionManager) refuseWhileRestoring(w http.ResponseWriter, r *http.Request) bool {
-	m.mu.Lock()
-	restoring := m.restoring
-	m.mu.Unlock()
-	if restoring {
-		m.refuseRestoring(w, r)
-	}
-	return restoring
-}
-
 func (m *SessionManager) handleList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, m.List())
 }
@@ -1487,10 +1480,18 @@ func (m *SessionManager) handleSetOrder(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *SessionManager) handleGetLayout(w http.ResponseWriter, r *http.Request) {
-	if m.refuseUnready(w, r, true) || m.refuseWhileRestoring(w, r) {
+	if m.refuseUnready(w, r, true) {
 		return
 	}
-	writeJSON(w, http.StatusOK, m.PaneLayout())
+	// In one step, or a restore that begins in between hands out half a set's layout.
+	m.mu.Lock()
+	restoring, layout := m.restoring, clonePaneLayout(m.layout)
+	m.mu.Unlock()
+	if restoring {
+		m.refuseRestoring(w, r, 0)
+		return
+	}
+	writeJSON(w, http.StatusOK, layout)
 }
 
 func (m *SessionManager) handleSetLayout(w http.ResponseWriter, r *http.Request) {

@@ -21,20 +21,28 @@ const (
 // new try beats a guess of how long an installation takes.
 const notReadyRetry = 5 * time.Second
 
-// WithCreateRate sets how fast POST /api/sessions starts sessions: burst at once, then
-// one more each every. The default is 6 and a second; a burst of 0 or less means no
-// limit. Past it the route answers 429 session_rate_limited with Retry-After. A create
-// that is refused for another reason does not count, and Create, CreateWith and a restore
-// are not limited.
+// NoCreateRate is the burst that lifts WithCreateRate's limit.
+const NoCreateRate = -1
+
+// WithCreateRate sets how fast POST /api/sessions creates sessions: burst at once, then
+// one more each every. A burst of 0 is the default, 6, and an every of 0 or less a
+// second; NoCreateRate, or any burst below 0, means no limit. Past it the route answers
+// 429 session_rate_limited with Retry-After. A create that is refused for another reason
+// does not count, and Create, CreateWith and a restore are not limited.
 func WithCreateRate(burst int, every time.Duration) ManagerOption {
-	return func(c *managerConfig) { c.createBurst, c.createEvery = max(burst, 0), every }
+	return func(c *managerConfig) {
+		c.createBurst, c.createEvery = cmp.Or(burst, defaultCreateBurst), defaultCreateEvery
+		if every > 0 {
+			c.createEvery = every
+		}
+	}
 }
 
 // NotReady says why no session may start yet (WithReady).
 type NotReady struct {
 	// Message is what the page shows while it waits, such as "tools installing".
 	Message string
-	// RetryAfter is when to ask again; 0 means 5 seconds.
+	// RetryAfter is when to ask again; 0 means 5 seconds, or 1 for a bare Restoring.
 	RetryAfter time.Duration
 	// Restoring says that the host has yet to call RestoreSessionSet: GET
 	// /api/sessions/layout waits too, or a page would take the sessions there are for all.
@@ -96,7 +104,7 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 		return false
 	}
 	if why.Restoring && why.Message == "" {
-		m.refuseRestoring(w, r)
+		m.refuseRestoring(w, r, why.RetryAfter)
 		return true
 	}
 	setRetryAfter(w, cmp.Or(why.RetryAfter, notReadyRetry))
@@ -104,10 +112,11 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 	return true
 }
 
-// refuseRestoring answers a request that has to wait for the restore. The body's message
-// is what web-terminal-ui shows on its loading overlay.
-func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request) {
-	setRetryAfter(w, time.Second)
+// refuseRestoring answers a request that has to wait for the restore, a second unless
+// retry says otherwise. The body's message is what web-terminal-ui shows on its loading
+// overlay.
+func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request, retry time.Duration) {
+	setRetryAfter(w, cmp.Or(retry, time.Second))
 	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)
 }
 
@@ -115,7 +124,7 @@ func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request)
 func (m *SessionManager) refuseCreate(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errRestoring):
-		m.refuseRestoring(w, r)
+		m.refuseRestoring(w, r, 0)
 	case errors.Is(err, ErrSessionLimit):
 		m.logger.Warn("session: create refused at the limit", "max_sessions", m.maxSessions)
 		m.errs(w, r, http.StatusConflict, codeSessionLimit,

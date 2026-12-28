@@ -31,7 +31,7 @@ A handler stops in one of two ways:
 
 Each `POST /api/sessions` starts a process, at its first client's size (below). The manager holds one gate before it:
 
-- `WithCreateRate(burst, every)` limits how fast the route starts sessions: 6 at once and one more a second, unless you say otherwise. A burst of 0 means no limit. `Create`, `CreateWith` and a restore are not limited.
+- `WithCreateRate(burst, every)` limits how fast the route creates sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
 - `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise.
 - `WithReady(check)` holds the route while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read waits then too.
 

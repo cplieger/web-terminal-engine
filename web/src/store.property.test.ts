@@ -335,10 +335,9 @@ describe("LineStore paging invariants (property)", () => {
                   // from the viewport it chose rather than pinning one branch.
                   following: viewport >= s.highestIndex(),
                 });
-                // A jump is only PREDICTED when the ack declares paging and the
-                // replay really starts above what this socket reported.
-                const jumped =
-                  op.paging && op.jump && s.getWindow().height === 0 && s.browseCacheSize() > 0;
+                // A jump is only PREDICTED when the replay really starts above what
+                // this socket reported.
+                const jumped = op.jump && s.getWindow().height === 0 && s.browseCacheSize() > 0;
                 midJump = midJump || jumped;
                 if (jumped) {
                   // The batch that follows a jump lands ABOVE the hole — the

@@ -657,36 +657,40 @@ describe("LineStore.applyResumeAck: the cap flip", () => {
   });
 
   it("trims the tail the retired window no longer protects", () => {
-    // A predicted jump retires the window descriptor, which lowers the
-    // retention bound from `max(cap, height)` to the cap for the rest of the
-    // transition. The ack's own cap pass is what brings the tail back inside
-    // it; without it the store keeps a screenful more than its budget until the
-    // next applied line.
+    // A predicted jump retires the window descriptor, which lowers the retention bound
+    // from `max(cap, height)` to the cap for the rest of the transition. The ack's own
+    // cap pass brings the tail back inside it; without it the store keeps a screenful
+    // more than its budget until the next applied line.
     const s = new LineStore();
-    s.applyScreen(screenMsg(400, 1600)); // a 1600-row window at 400
-    s.applyScroll(scrollMsg(0, 400, "H")); // 400 lines of history below it
-    expect(heldKeys(s)).toHaveLength(2000);
+    s.applyScreen(screenMsg(400, 3000)); // a 3000-row window at 400
 
-    s.applyResumeAck(ack({ committed: 9000, serverOldest: 5000, sentHaveThrough: 300 }));
+    s.applyResumeAck(ack({ committed: 2900, serverOldest: 1000, sentHaveThrough: 399 }));
 
     expect(s.getWindow().height).toBe(0);
-    expect(heldKeys(s)).toHaveLength(1808);
-    expect(s.getLine(400)).toBeUndefined();
-    expect(s.getLine(592)).toBeDefined();
+    expect(heldKeys(s).length).toBeLessThanOrEqual(s.tailCap());
+    expect(s.getLine(3399)).toBeDefined();
   });
 
-  it("leaves the window intact when the claim falls below everything held", () => {
-    // The post-ED3 shape: `oldest === win.base` and the boundary claims
-    // `base - 1`. The stranded band is empty, so there is no jump — and
-    // retiring the descriptor anyway would drop the live screen's eviction
-    // protection and its geometry for the rest of the transition.
+  it("drops the old screen even when nothing the client claimed is held", () => {
+    // The post-ED3 shape: `oldest === win.base` and the boundary claims `base - 1`. The
+    // server forgot what became of these rows, so their text may be wrong.
     const s = new LineStore();
     s.applyScreen(screenMsg(700, 50));
 
     s.applyResumeAck(ack({ committed: 9000, serverOldest: 3000, sentHaveThrough: 699 }));
 
+    expect(heldKeys(s)).toEqual([]);
+    expect(s.getWindow().height).toBe(0);
+  });
+
+  it("keeps the window when the replay begins right after the claim", () => {
+    const s = new LineStore();
+    s.applyScreen(screenMsg(700, 50));
+
+    s.applyResumeAck(ack({ committed: 710, serverOldest: 3, sentHaveThrough: 699 }));
+
     expect(s.getWindow().base).toBe(700);
-    expect(s.getWindow().height).toBe(50);
+    expect(heldKeys(s)).toHaveLength(50);
   });
 });
 

@@ -804,9 +804,8 @@ export class LineStore {
       reclassified = this.confirmPaging();
     }
     // (4) The replay jump, predicted from what this socket SENT, not the current
-    // `highest` (a frame between send and ack moves it). Only under paging: else
-    // the band stays tail, since no fetch could restore it.
-    if (ack.paging && ack.committed !== null && ack.serverOldest !== null) {
+    // `highest` (a frame between send and ack moves it).
+    if (ack.committed !== null && ack.serverOldest !== null) {
       const jumped = this.predictReplayJump(
         ack.committed,
         ack.serverOldest,
@@ -865,9 +864,13 @@ export class LineStore {
   }
 
   /**
-   * Predict where the replay starts; if above the sent `haveThrough`, reclassify
-   * every held key at or below it as browse cache before the batch applies, and
-   * retire the window descriptor so the batch's window frame cannot claim the band.
+   * Predict where the replay starts. If that is above the sent `haveThrough`, no frame
+   * brings what lies between, so the unconfirmed rows there go: they hold what the old
+   * screen drew, and the program may have changed them before they scrolled off. Under
+   * paging every held key at or below `haveThrough` becomes browse cache before the
+   * batch applies; else that band stays tail, as no fetch could restore it. The window
+   * descriptor retires, so the batch's window frame cannot claim either. Returns whether
+   * anything changed, so that the budgets are held again.
    */
   private predictReplayJump(
     committed: number,
@@ -875,21 +878,34 @@ export class LineStore {
     sentHaveThrough: number,
     sentReplayMax: number | null,
   ): boolean {
-    const base = sentHaveThrough + 1;
     const predicted = replayStart(committed, serverOldest, sentHaveThrough, sentReplayMax);
-    if (predicted <= base || this.oldest < 0 || sentHaveThrough < this.oldest) {
-      // No jump, or nothing claimed is still held (a post-ED3 store claims
-      // `win.base - 1`, below `oldest`): the band is empty.
+    if (predicted <= sentHaveThrough + 1) {
       return false;
     }
     // From the key set: a client far behind costs its residency, not the gap's width.
     const stranded: number[] = [];
-    for (const abs of this.lines.keys()) {
+    let dropped = false;
+    for (const abs of [...this.lines.keys()]) {
       if (abs <= sentHaveThrough) {
         stranded.push(abs);
+      } else if (abs >= this.unconfirmedFrom && abs < predicted) {
+        this.forget(abs);
+        dropped = true;
       }
     }
-    this.classifyAsBrowse(stranded);
+    // The replay begins at `predicted` and confirms from there: with the floor in the
+    // gap, every later resume would ask for the whole replay again.
+    this.unconfirmedFrom = Math.max(this.unconfirmedFrom, predicted);
+    if (dropped) {
+      this.recomputeBounds();
+    }
+    const cached = this.paging && stranded.length > 0;
+    if (cached) {
+      this.classifyAsBrowse(stranded);
+    }
+    if (!cached && !dropped) {
+      return false;
+    }
     this.win = emptyWindow();
     this.windowDirty = true;
     return true;

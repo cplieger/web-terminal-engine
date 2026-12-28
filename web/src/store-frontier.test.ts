@@ -82,6 +82,35 @@ describe("LineStore.absentEdgesNear: the gap under a new screen", () => {
     expect(s.retainedRanges()).toEqual([{ lo: 4000, hi: 5340 }]);
   });
 
+  it("asks for nothing when output moves the screen before all of them are there", () => {
+    const s = behind();
+    s.applyScroll(scrollMsg(5000, 50));
+    s.applyScreen(screenMsg(5320)); // rows of the screen before stay under it
+    expect(s.absentEdgesNear(5320, 300)).toEqual([]);
+  });
+
+  it("asks for nothing while a page just opened gets its replay", () => {
+    const s = new LineStore();
+    s.applyResumeAck({
+      serverEpoch: 7,
+      committed: 1530,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: -1,
+      sentReplayMax: null,
+      viewportAbs: 0,
+      following: true,
+    });
+    s.applyScreen(screenMsg(1530));
+    expect(s.absentEdgesNear(1530, 300)).toEqual([]);
+    s.applyScroll(scrollMsg(0, 50));
+    expect(s.absentEdgesNear(1530, 300)).toEqual([]);
+    s.applyScroll(scrollMsg(50, 1480));
+    expect(s.retainedRanges()).toHaveLength(1);
+    // What the page's own cap dropped is still at the server.
+    expect(s.absentEdgesNear(s.oldestIndex(), 10)).toEqual([{ lo: 0, hi: s.oldestIndex() }]);
+  });
+
   it("offers what the server left out once it sent the lines after it", () => {
     const s = behind();
     s.applyScroll(scrollMsg(5200, 100));

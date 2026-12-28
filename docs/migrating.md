@@ -8,10 +8,9 @@ Each section below names one change a consumer has to act on, newest first, and 
 
 This applies to the Go module. `POST /api/sessions` creates at most 6 sessions at once and one more a second, and answers `429` with the code `session_rate_limited` past that.
 
-1. If your page is `@cplieger/web-terminal-ui`, take its version that knows the two new codes first. An older one stops waiting at `session_not_ready`.
-2. If you passed `WithCreateGate` a rate limit of your own, delete it. Pass `WithCreateRate(burst, every)` if you want other numbers than the default.
-3. If a middleware of yours answered `503` until your server was ready or its restore had run, replace it with `WithReady`. The code is `session_not_ready` then, or `session_restoring`.
-4. A client that shows its own words for the codes gets two new ones, `session_rate_limited` and `session_not_ready`. It waits for as long as `Retry-After` says after both.
+1. If you passed `WithCreateGate` a rate limit of your own, delete it. Pass `WithCreateRate(burst, every)` if you want other numbers than the default.
+2. If a middleware of yours answered `503` until your server was ready or its restore had run, replace it with `WithReady`. The code is `session_not_ready` then, or `session_restoring`.
+3. A client that shows its own words for the codes gets two new ones, `session_rate_limited` and `session_not_ready`. It waits for as long as `Retry-After` says after both.
 
 ## Color queries and answers in DCS form need `AllowScreenReport`
 

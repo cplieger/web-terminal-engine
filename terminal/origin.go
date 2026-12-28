@@ -124,17 +124,28 @@ func (p *OriginPolicy) Allows(r *http.Request) bool {
 	return ok
 }
 
-// guard answers a request Allows refuses with 403 before next sees it. A page
-// of another origin can send a plain POST without asking first, so the routes
-// that start, end or name a session need the check as much as the socket does.
+// guard answers a request of a page p does not allow with 403 before next sees it. A
+// page of another origin can send a plain POST without asking first, and hold the status
+// stream open, which has few places, from an image or a frame.
 func (p *OriginPolicy) guard(next http.Handler, errs ErrorResponder) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !p.Allows(r) {
+		if !p.Allows(r) || fromForeignElement(r) {
 			errs(w, r, http.StatusForbidden, codeCrossOriginRefused, "origin not allowed")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// fromForeignElement reports a request that names no Origin and that the browser says
+// another page's element made. Fetch attaches no Origin to a GET outside CORS mode, such
+// as an image's, a script's or a frame's. A handshake always has one.
+func fromForeignElement(r *http.Request) bool {
+	if r.Header.Get("Origin") != "" {
+		return false
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "cross-site" || site == "same-site"
 }
 
 // acceptOptions renders the policy for coder/websocket.

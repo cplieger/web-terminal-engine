@@ -12,7 +12,9 @@ Each `POST /api/sessions` starts a process. The manager limits how many there ar
 
 ## Cross-origin access
 
-The engine allows same-origin connections only, by default, on the WebSocket, the REST routes and the status stream. A request whose `Origin` names another page gets `403` with the code `cross_origin_refused`, and starts, closes and changes nothing. A request without an `Origin` passes, because a program that is no browser sends none.
+The engine allows same-origin connections only, by default, on the WebSocket, the REST routes and the status stream. A request whose `Origin` names another page gets `403` with the code `cross_origin_refused`, and starts, closes and changes nothing. A request without an `Origin` passes, because a program that is no browser sends none. A browser sends none either when another website shows one of these addresses as an image or in a frame. It then says so in `Sec-Fetch-Site`, and the REST routes and the status stream refuse it.
+
+Browsers send `Sec-Fetch-Site` only to an `https` address and to your own computer, such as `localhost`. On plain `http` at any other address, a website that someone has open can hold all ten places of the status stream with frames, and your page then shows no status until that website is closed. It cannot read the stream. Serve the terminal over `https` to prevent it.
 
 That default matters. A WebSocket handshake is a `GET`, and `net/http.CrossOriginProtection`, the standard library's CSRF middleware, lets `GET`, `HEAD` and `OPTIONS` through as safe methods. It therefore never checks the upgrade. An app-level cross-origin middleware does not protect this socket, and the engine's own check is the only gate.
 
@@ -40,7 +42,7 @@ The policy decides who may send a request, not who may read the answer. A browse
 
 ## DNS rebinding
 
-The origin check compares the page's host with the `Host` the request names. A website can make the two agree: it points its own name at your server's address after its page has loaded, and the browser then sends requests to your server that look like same-origin ones. If your server asks for no login, someone who opens that website can hand it a shell, also on a server that only `localhost` or a home network reaches. A login keeps the website out, because the browser sends your cookie or password to your own name only.
+The origin check compares the page's host with the `Host` the request names. A website can make the two agree: it points its own name at your server's address after its page has loaded, and the browser then sends requests to your server that look like same-origin ones. If your server asks for no login, someone who opens that website can hand it a shell, also on a server that only `localhost` or a home network reaches. A login keeps the website out, because the browser sends your cookie or password to your own name only. So does `https`, because your certificate does not carry the website's name.
 
 A list of the names your server is reached by stops this for every server. The engine does not know those names, so put the check in front of the whole mux. [httpserver](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3), which the engine already requires, has one:
 

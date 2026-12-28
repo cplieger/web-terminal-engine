@@ -617,19 +617,45 @@ func TestSessionRoutesKeepTheOriginPolicy(t *testing.T) {
 }
 
 // TestStatusStreamKeepsTheOriginPolicy: another origin's page takes none of the
-// stream's few places.
+// stream's few places, neither with an EventSource, which names its Origin, nor with an
+// image or a frame, for which a browser sends none (Fetch, "HTTP-network-or-cache fetch")
+// but says in Sec-Fetch-Site where the page stands.
 func TestStatusStreamKeepsTheOriginPolicy(t *testing.T) {
-	m := NewSessionManager(catFactory)
+	policy, _ := NewOriginPolicy("https://embed.example.com")
+	m := NewSessionManager(catFactory, WithManagerOriginPolicy(policy))
 	t.Cleanup(func() { shutdownManager(t, m) })
-	r := httptest.NewRequest(http.MethodGet, "http://term.example"+SessionEventsPath, nil)
-	r.Header.Set("Origin", "https://evil.example")
-	rec := httptest.NewRecorder()
+	for _, tc := range []struct {
+		name, origin, site string
+		streams            bool
+	}{
+		{"another website's EventSource", "https://evil.example", "cross-site", false},
+		{"another website's image", "", "cross-site", false},
+		{"a frame on a sibling host", "", "same-site", false},
+		{"its own page", "", "same-origin", true},
+		{"an address typed by hand", "", "none", true},
+		{"a program", "", "", true},
+		{"an added origin's EventSource", "https://embed.example.com", "cross-site", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Already ended, so a stream that opens returns after its first events.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://term.example"+SessionEventsPath, nil)
+			for name, value := range map[string]string{"Origin": tc.origin, "Sec-Fetch-Site": tc.site} {
+				if value != "" {
+					r.Header.Set(name, value)
+				}
+			}
+			rec := httptest.NewRecorder()
 
-	m.EventsHandler().ServeHTTP(rec, r)
+			m.EventsHandler().ServeHTTP(rec, r)
 
-	if rec.Code != http.StatusForbidden || strings.Contains(rec.Header().Get("Content-Type"), "event-stream") {
-		t.Errorf("GET %s from another origin = %d (%s), want 403 and no stream",
-			SessionEventsPath, rec.Code, rec.Header().Get("Content-Type"))
+			streams := strings.Contains(rec.Header().Get("Content-Type"), "event-stream")
+			if streams != tc.streams || (rec.Code == http.StatusForbidden) == tc.streams {
+				t.Errorf("GET %s = %d (%s), want a stream: %v, else 403",
+					SessionEventsPath, rec.Code, rec.Header().Get("Content-Type"), tc.streams)
+			}
+		})
 	}
 }
 

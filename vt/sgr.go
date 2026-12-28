@@ -108,7 +108,8 @@ func (s *Screen) applySGR() {
 // - Colon subparam: 38:2:R:G:B or 38:5:N (single group with subparams)
 // - Semicolon legacy: 38;2;R;G;B or 38;5;N (multiple groups)
 // - Mixed: 38;2:R:G:B or 38;5:N (the mode's group holds the components)
-// A color with components missing leaves c as it was. Returns the index of the
+// A color with components missing leaves c as it was, but for the blue of the
+// colon form, which defaults to zero. Returns the index of the
 // last group the color owns, so an attribute after it still applies.
 func (s *Screen) parseExtColorGroup(i int, c *Color) int {
 	g := s.paramGroup(i)

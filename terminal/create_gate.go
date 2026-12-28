@@ -1,0 +1,135 @@
+package terminal
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// The create route's rate without WithCreateRate: a person opens several tabs at once,
+// and a page or a script gone wrong starts one a second.
+const (
+	defaultCreateBurst = 6
+	defaultCreateEvery = time.Second
+)
+
+// notReadyRetry is the Retry-After of a NotReady that names none: short, since a cheap
+// new try beats a guess of how long an installation takes.
+const notReadyRetry = 5 * time.Second
+
+// WithCreateRate sets how fast POST /api/sessions starts sessions: burst at once, then
+// one more each every. The default is 6 and a second; a burst of 0 or less means no
+// limit. Past it the route answers 429 session_rate_limited with Retry-After. A create
+// that is refused for another reason does not count, and Create, CreateWith and a restore
+// are not limited.
+func WithCreateRate(burst int, every time.Duration) ManagerOption {
+	return func(c *managerConfig) { c.createBurst, c.createEvery = max(burst, 0), every }
+}
+
+// NotReady says why no session may start yet (WithReady).
+type NotReady struct {
+	// Message is what the page shows while it waits, such as "tools installing".
+	Message string
+	// RetryAfter is when to ask again; 0 means 5 seconds.
+	RetryAfter time.Duration
+	// Restoring says that the host has yet to call RestoreSessionSet: GET
+	// /api/sessions/layout waits too, or a page would take the sessions there are for all.
+	// Without a Message the answer is the one of a running restore.
+	Restoring bool
+}
+
+// WithReady asks check before each POST /api/sessions. While it answers non-nil the route
+// answers 503 with the reason and starts nothing; every other route goes on, so the
+// sessions there are stay in reach. check runs on each request and must not block.
+func WithReady(check func() *NotReady) ManagerOption {
+	return func(c *managerConfig) { c.ready = check }
+}
+
+// createSource says who creates a session; the gate holds only the route's.
+type createSource int
+
+const (
+	createByHost createSource = iota
+	createByRoute
+	createByRestore
+)
+
+// The gate's refusals of a create by the route that no caller of the Go API meets.
+var (
+	errRestoring  = errors.New("terminal: the saved sessions are being restored")
+	errCreateRate = errors.New("terminal: sessions are created too fast")
+)
+
+// gateLocked is the one gate before a new session. Under m.mu, so a restore that begins
+// meanwhile or a create beside this one cannot pass it by.
+func (m *SessionManager) gateLocked(from createSource) error {
+	if m.closed {
+		return ErrManagerClosed
+	}
+	if from == createByRestore {
+		return nil
+	}
+	if from == createByRoute && m.restoring {
+		return errRestoring
+	}
+	if m.maxSessions > 0 && len(m.sessions)+len(m.ending) >= m.maxSessions {
+		return ErrSessionLimit
+	}
+	if from == createByRoute && m.creates != nil && !m.creates.Take(time.Now()) {
+		return errCreateRate
+	}
+	return nil
+}
+
+// refuseUnready answers 503 while the host is not ready, and reports whether it did. The
+// layout read waits only for a restore.
+func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, layoutRead bool) bool {
+	if m.ready == nil {
+		return false
+	}
+	why := m.ready()
+	if why == nil || (layoutRead && !why.Restoring) {
+		return false
+	}
+	if why.Restoring && why.Message == "" {
+		m.refuseRestoring(w, r)
+		return true
+	}
+	setRetryAfter(w, cmp.Or(why.RetryAfter, notReadyRetry))
+	m.errs(w, r, http.StatusServiceUnavailable, codeSessionNotReady, cmp.Or(why.Message, "the server cannot start a session yet"))
+	return true
+}
+
+// refuseRestoring answers a request that has to wait for the restore. The body's message
+// is what web-terminal-ui shows on its loading overlay.
+func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request) {
+	setRetryAfter(w, time.Second)
+	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)
+}
+
+// refuseCreate answers a create by the route that failed with err.
+func (m *SessionManager) refuseCreate(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errRestoring):
+		m.refuseRestoring(w, r)
+	case errors.Is(err, ErrSessionLimit):
+		m.logger.Warn("session: create refused at the limit", "max_sessions", m.maxSessions)
+		m.errs(w, r, http.StatusConflict, codeSessionLimit,
+			fmt.Sprintf("the server keeps at most %d sessions open", m.maxSessions))
+	case errors.Is(err, errCreateRate):
+		setRetryAfter(w, m.createEvery)
+		m.errs(w, r, http.StatusTooManyRequests, codeSessionRateLimited, "sessions are created too fast")
+	default:
+		// The route's create starts no process, so ErrManagerClosed is what is left.
+		m.errs(w, r, http.StatusServiceUnavailable, codeSessionShuttingDown, "server shutting down")
+	}
+}
+
+// setRetryAfter states d in whole seconds, at least one.
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(d.Seconds())))))
+}

@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/ratelimit"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -168,7 +169,10 @@ type managerConfig struct {
 	save         func(context.Context, SessionSet) error
 	saveResume   func(SessionInfo) string
 	pending      *SessionSet
+	ready        func() *NotReady
 	idleWindow   time.Duration
+	createEvery  time.Duration
+	createBurst  int
 	maxSessions  int
 }
 
@@ -332,6 +336,9 @@ type SessionManager struct {
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	subsMu        sync.Mutex
+	ready         func() *NotReady  // WithReady
+	creates       *ratelimit.Bucket // WithCreateRate; nil is no limit
+	createEvery   time.Duration
 	idleWindow    time.Duration
 	maxSessions   int // WithMaxSessions; 0 is no limit
 	activeClients int
@@ -356,7 +363,10 @@ type SessionManager struct {
 // the status classifier, and the logger; concurrent SSE subscribers are bounded
 // internally to a fixed cap (maxSubscribers).
 func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOption) *SessionManager {
-	cfg := managerConfig{logger: slog.Default(), maxSessions: DefaultMaxSessions}
+	cfg := managerConfig{
+		logger: slog.Default(), maxSessions: DefaultMaxSessions,
+		createBurst: defaultCreateBurst, createEvery: defaultCreateEvery,
+	}
 	for _, o := range opts {
 		if o != nil {
 			o(&cfg)
@@ -382,7 +392,12 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		layout:       defaultPaneLayout(),
 		idleWindow:   cfg.idleWindow,
 		maxSessions:  cfg.maxSessions,
+		ready:        cfg.ready,
+		createEvery:  cfg.createEvery,
 		saver:        newSessionSaver(&cfg),
+	}
+	if cfg.createBurst > 0 {
+		m.creates = ratelimit.NewBucket(cfg.createEvery, cfg.createBurst)
 	}
 	if m.saver != nil {
 		if cfg.pending != nil {
@@ -415,7 +430,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 // and returns its id. It returns ErrSessionLimit at the limit and ErrManagerClosed
 // after Shutdown.
 func (m *SessionManager) Create() (SessionID, error) {
-	info, err := m.createWith(CreateSpec{}, false, nil)
+	info, err := m.createWith(CreateSpec{}, createByHost, nil)
 	return info.ID, err
 }
 
@@ -454,7 +469,7 @@ func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 	if spec.Defer {
 		return SessionInfo{}, errDeferOutsideRestore
 	}
-	return m.createWith(spec, false, nil)
+	return m.createWith(spec, createByHost, nil)
 }
 
 // createStartedHook runs between the start and the insert; a test seam for a
@@ -462,19 +477,16 @@ func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 var createStartedHook = func() {}
 
 // buildHandler runs build, or the manager's factory when nil, for a new id under m.mu, or
-// refuses with ErrManagerClosed or, unless restoring, ErrSessionLimit. The caller ends t,
+// refuses as gateLocked does. The caller ends t,
 // or takes it out of m.ending as it inserts the session: a Shutdown waits for a create it
 // did not see, and the limit counts it. The unlock is deferred so a factory that panics
 // does not leave the manager locked for every later call.
-func (m *SessionManager) buildHandler(build func(SessionID) *Handler, restoring bool) (id SessionID, h *Handler, t *teardown, err error) {
+func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from createSource) (id SessionID, h *Handler, t *teardown, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
-		return "", nil, nil, ErrManagerClosed
-	}
 	m.ending = slices.DeleteFunc(m.ending, (*teardown).finished)
-	if !restoring && m.maxSessions > 0 && len(m.sessions)+len(m.ending) >= m.maxSessions {
-		return "", nil, nil, ErrSessionLimit
+	if err := m.gateLocked(from); err != nil {
+		return "", nil, nil, err
 	}
 	if build == nil {
 		build = m.factory
@@ -493,12 +505,11 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler, restoring 
 
 // createWith returns the inserted session's creation time, initial position and
 // resolved title, so the create response can place and label the new tab. A Go
-// create starts at once at 80x24; a deferred REST create starts on its first
-// client's first resize or at the Handler.deferStart fallback. onInsert is a
-// restore's: it runs under m.mu as the session is inserted, and the session limit
-// does not hold for its creates.
-func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
-	id, h, ending, err := m.buildHandler(spec.Build, onInsert != nil)
+// create starts at once at 80x24; the route's starts on its first client's first
+// resize or at the Handler.deferStart fallback. onInsert is a restore's: it runs
+// under m.mu as the session is inserted.
+func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
+	id, h, ending, err := m.buildHandler(spec.Build, from)
 	if err != nil {
 		return SessionInfo{}, err
 	}
@@ -512,7 +523,7 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert fun
 	// Start outside the lock: spawning a process should not block other
 	// manager operations. A duplicate id is astronomically unlikely (128-bit
 	// random) so we do not re-check under the lock after start.
-	if !deferred {
+	if from != createByRoute {
 		if err := h.StartEager(); err != nil {
 			return SessionInfo{}, err
 		}
@@ -562,7 +573,7 @@ func (m *SessionManager) createWith(spec CreateSpec, deferred bool, onInsert fun
 	}
 	m.mu.Unlock()
 	m.saver.changed()
-	if deferred {
+	if from == createByRoute {
 		h.deferStart()
 	}
 
@@ -1391,19 +1402,12 @@ func (m *SessionManager) RESTHandler() http.Handler {
 }
 
 func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {
-	if m.refuseWhileRestoring(w, r) {
+	if m.refuseUnready(w, r, false) {
 		return
 	}
-	info, err := m.createWith(CreateSpec{}, true, nil)
-	if errors.Is(err, ErrSessionLimit) {
-		m.logger.Warn("session: create refused at the limit", "max_sessions", m.maxSessions)
-		m.errs(w, r, http.StatusConflict, codeSessionLimit,
-			fmt.Sprintf("the server keeps at most %d sessions open", m.maxSessions))
-		return
-	}
-	// A deferred create starts no process, so ErrManagerClosed is what is left.
+	info, err := m.createWith(CreateSpec{}, createByRoute, nil)
 	if err != nil {
-		m.errs(w, r, http.StatusServiceUnavailable, codeSessionShuttingDown, "server shutting down")
+		m.refuseCreate(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, info)
@@ -1447,19 +1451,16 @@ func (a *muxAnswer) Header() http.Header       { return a.header }
 func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
 func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
-// refuseWhileRestoring answers 503 RestoringMessage with Retry-After: 1 while
-// RestoreSessionSet runs, and reports whether it did. The body's message is
-// what web-terminal-ui shows on its loading overlay.
+// refuseWhileRestoring answers 503 while RestoreSessionSet runs, and reports whether it
+// did.
 func (m *SessionManager) refuseWhileRestoring(w http.ResponseWriter, r *http.Request) bool {
 	m.mu.Lock()
 	restoring := m.restoring
 	m.mu.Unlock()
-	if !restoring {
-		return false
+	if restoring {
+		m.refuseRestoring(w, r)
 	}
-	w.Header().Set("Retry-After", "1")
-	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)
-	return true
+	return restoring
 }
 
 func (m *SessionManager) handleList(w http.ResponseWriter, _ *http.Request) {
@@ -1486,7 +1487,7 @@ func (m *SessionManager) handleSetOrder(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *SessionManager) handleGetLayout(w http.ResponseWriter, r *http.Request) {
-	if m.refuseWhileRestoring(w, r) {
+	if m.refuseUnready(w, r, true) || m.refuseWhileRestoring(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, m.PaneLayout())

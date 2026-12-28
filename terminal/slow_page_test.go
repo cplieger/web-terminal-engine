@@ -1,0 +1,359 @@
+package terminal
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// pipeListener serves connections that hold nothing back: a write waits until the
+// other side reads, as on a line whose buffers are full.
+type pipeListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error { return nil }
+
+func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe"} }
+
+// slowProbe is a handler without a process and its running scheduler, for pages on lines
+// without a buffer.
+type slowProbe struct {
+	h *Handler
+	l *pipeListener
+	// accepted hands over each server side.
+	accepted chan *websocket.Conn
+}
+
+func newSlowProbe(t *testing.T, opts ...Option) *slowProbe {
+	t.Helper()
+	h := NewHandler([]string{"true"}, append([]Option{WithLogger(nil)}, opts...)...)
+	h.started.Store(true)
+	h.sizeEstablished = true
+	h.screen.Resize(4, 20)
+	p := &slowProbe{
+		h: h, accepted: make(chan *websocket.Conn),
+		l: &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})},
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("Accept: %v", err)
+			return
+		}
+		p.accepted <- ws
+		<-p.l.done
+		_ = ws.CloseNow()
+	})}
+	go func() { _ = srv.Serve(p.l) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	go h.flushLoop(ctx)
+	t.Cleanup(func() {
+		cancel()
+		close(p.l.done)
+		_ = srv.Close()
+	})
+	return p
+}
+
+// attach opens a page that reads nothing until its frames are pumped.
+func (p *slowProbe) attach(t *testing.T, declared bool) *slowPageModel {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			near, far := net.Pipe()
+			p.l.conns <- far
+			return near, nil
+		},
+	}}
+	dialed := make(chan *websocket.Conn, 1)
+	go func() {
+		//nolint:bodyclose // library contract: Body is nil on success
+		c, _, err := websocket.Dial(context.Background(), "ws://term.example/", &websocket.DialOptions{HTTPClient: client})
+		if err != nil {
+			t.Errorf("Dial: %v", err)
+		}
+		dialed <- c
+	}()
+	sws := <-p.accepted
+	m := &slowPageModel{ws: <-dialed, lines: map[uint64]string{}, declared: declared}
+	if m.ws == nil {
+		t.FailNow()
+	}
+	m.ws.SetReadLimit(-1)
+	t.Cleanup(func() { _ = m.ws.CloseNow() })
+	m.state = newClientState(sws)
+	m.state.supersedeFrames.Store(declared)
+	p.h.registry.Add(m.state)
+	return m
+}
+
+// slowPageModel is what a page holds after the frames it has read.
+type slowPageModel struct {
+	ws        *websocket.Conn
+	state     *clientState
+	frames    <-chan []byte
+	lines     map[uint64]string
+	window    []string
+	clipboard []string
+	titles    []string
+	base      uint64
+	bells     int
+	declared  bool
+}
+
+func (m *slowPageModel) read(t *testing.T) { m.frames = framePump(t, m.ws) }
+
+// apply takes one frame as docs/wire-protocol.md tells a page to.
+func (m *slowPageModel) apply(t *testing.T, msg []byte) {
+	t.Helper()
+	switch msg[0] {
+	case wireMsgClipboard:
+		m.clipboard = append(m.clipboard, string(msg[11:])) // after the length
+		return
+	case wireMsgTitle:
+		m.titles = append(m.titles, string(msg[11:]))
+		return
+	}
+	f := decodeWire(t, msg)
+	switch f.kind {
+	case wireMsgScreen:
+		if f.ed3 {
+			m.dropBelow(f.index)
+		}
+		m.base = f.index
+		if len(m.window) != f.height {
+			m.window = make([]string, f.height)
+		}
+		for y, text := range f.rows {
+			m.window[y] = text
+		}
+		if msg[26]&2 != 0 {
+			m.bells++
+		}
+	case wireMsgScroll:
+		for i, text := range f.rows {
+			m.lines[f.index+uint64(i)] = text
+		}
+	case wireMsgSupersede:
+		m.dropBelow(f.index)
+	}
+}
+
+func (m *slowPageModel) dropBelow(index uint64) {
+	maps.DeleteFunc(m.lines, func(i uint64, _ string) bool { return i < index })
+}
+
+// settle applies every frame until none comes for a second.
+func (m *slowPageModel) settle(t *testing.T) {
+	t.Helper()
+	for {
+		select {
+		case msg, ok := <-m.frames:
+			if !ok {
+				return
+			}
+			m.apply(t, msg)
+		case <-time.After(time.Second):
+			return
+		}
+	}
+}
+
+func (p *slowProbe) print(from, to int) {
+	var b strings.Builder
+	for i := from; i < to; i++ {
+		fmt.Fprintf(&b, "line %d\r\n", i)
+	}
+	p.h.handlePTYData([]byte(b.String()))
+}
+
+// checkLines fails unless m holds line i at index i for every line below n, and the
+// screen after them.
+func (m *slowPageModel) checkLines(t *testing.T, n int) {
+	t.Helper()
+	for i := range n {
+		want := fmt.Sprintf("line %d", i)
+		if got := strings.TrimRight(m.lines[uint64(i)], " "); got != want {
+			t.Fatalf("history line %d = %q, want %q (%d held)", i, got, want, len(m.lines))
+		}
+	}
+	if m.base != uint64(n) {
+		t.Errorf("screen base = %d, want %d, right after the history", m.base, n)
+	}
+}
+
+// One page that stops reading, such as a phone that lost its network, keeps no frame from
+// the other pages of the same terminal.
+func TestSlowPageHoldsUpNoOtherPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		stuck, fast := p.attach(t, true), p.attach(t, true)
+		fast.read(t)
+		p.print(0, 1)
+		began := time.Now()
+		for i := 1; i <= 10; i++ {
+			p.print(i, i+1)
+			want := fmt.Sprintf("line %d", i)
+			if awaitFrame(fast.frames, func(msg []byte) bool { return bytes.Contains(msg, []byte(want)) }, 20*time.Second) == nil {
+				t.Fatalf("%q never reached the page that reads", want)
+			}
+		}
+		if took := time.Since(began); took > time.Second {
+			t.Errorf("ten lines took %v while another page did not read, want under a second", took)
+		}
+		stuck.read(t)
+		stuck.settle(t)
+	})
+}
+
+// What a page missed while it was slow reaches it once it reads again: every line in its
+// place, the screen, the newest copy, a bell and the title.
+func TestSlowPageCatchesUp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lines    int // in 20 passes while the page does not read
+		declared bool
+	}{
+		{"a few lines", 60, true},
+		{"more lines than one batch holds", 2*maxReplayLines + 500, true},
+		{"a page that decodes no supersede frame", 60, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newSlowProbe(t)
+				slow, fast := p.attach(t, tc.declared), p.attach(t, true)
+				fast.read(t)
+				p.print(0, 3)
+				step := tc.lines / 20
+				for i := range 20 {
+					p.print(3+i*step, 3+(i+1)*step)
+					time.Sleep(20 * time.Millisecond)
+				}
+				copied := base64.StdEncoding.EncodeToString([]byte("copied"))
+				p.h.handlePTYData([]byte("\x1b]52;c;" + copied + "\x07\x07\x1b]2;the title\x07$ "))
+				time.Sleep(20 * time.Millisecond)
+
+				slow.read(t)
+				slow.settle(t)
+				fast.settle(t)
+
+				n := 3 + 20*step - 3 // the screen holds the last three lines and the prompt
+				slow.checkLines(t, n)
+				fast.checkLines(t, n)
+				if !slices.Equal(slow.window, fast.window) || !strings.HasPrefix(slow.window[3], "$") {
+					t.Errorf("screen of the slow page = %q, of the other %q", slow.window, fast.window)
+				}
+				if !slices.Equal(slow.clipboard, []string{"copied"}) {
+					t.Errorf("copies on the slow page = %q, want the one", slow.clipboard)
+				}
+				if slow.bells != 1 || !slices.Contains(slow.titles, "the title") {
+					t.Errorf("slow page heard %d bells and the titles %q, want one bell and the title", slow.bells, slow.titles)
+				}
+			})
+		})
+	}
+}
+
+// A width change numbers the history anew. A page that missed it drops what it holds and
+// gets the lines under their new numbers.
+func TestSlowPageCatchesUpAcrossAWidthChange(t *testing.T) {
+	for _, declared := range []bool{true, false} {
+		t.Run(fmt.Sprintf("supersede frames %v", declared), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newSlowProbe(t)
+				slow, fast := p.attach(t, declared), p.attach(t, true)
+				fast.read(t)
+				p.print(0, 30)
+				time.Sleep(20 * time.Millisecond)
+				p.h.mu.Lock()
+				p.h.resizeScreenLocked(4, 8)
+				p.h.builder.RepaintWindow()
+				p.h.mu.Unlock()
+				p.print(30, 40)
+				time.Sleep(20 * time.Millisecond)
+
+				slow.read(t)
+				slow.settle(t)
+				fast.settle(t)
+
+				if !maps.Equal(slow.lines, fast.lines) || slow.base != fast.base {
+					t.Errorf("slow page holds %v before screen %d,\nthe other %v before %d", slow.lines, slow.base, fast.lines, fast.base)
+				}
+				if !slices.Equal(slow.window, fast.window) {
+					t.Errorf("screen of the slow page = %q, of the other %q", slow.window, fast.window)
+				}
+			})
+		})
+	}
+}
+
+// A page so far behind that the history has dropped lines it never got is closed with a
+// code after which it reconnects, instead of a hole nobody tells it of.
+func TestSlowPageTooFarBehindReconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t, WithScrollbackCapacity(50))
+		slow := p.attach(t, true)
+		p.print(0, 10)
+		for i := range 10 {
+			time.Sleep(20 * time.Millisecond)
+			p.print(10+i*30, 10+(i+1)*30)
+		}
+		time.Sleep(20 * time.Millisecond)
+		for {
+			if _, _, err := slow.ws.Read(t.Context()); err != nil {
+				if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
+					t.Errorf("socket ended with %v (%v), want %v", got, err, websocket.StatusTryAgainLater)
+				}
+				return
+			}
+		}
+	})
+}
+
+// The last output of a program reaches a page that is behind before the exit is told.
+func TestLastOutputWaitsForAPageThatIsBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow := p.attach(t, true)
+		p.print(0, 10)
+		time.Sleep(20 * time.Millisecond)
+		p.print(10, 20)
+		flushed := make(chan struct{})
+		began := time.Now()
+		go func() {
+			p.h.flushFinalOutput(t.Context())
+			close(flushed)
+		}()
+		time.Sleep(300 * time.Millisecond)
+		slow.read(t)
+		<-flushed
+		if took := time.Since(began); took < 300*time.Millisecond || took >= exitDrainBound {
+			t.Errorf("the last output waited %v, want until the page read it at 300ms", took)
+		}
+		slow.settle(t)
+		slow.checkLines(t, 17)
+	})
+}

@@ -22,7 +22,7 @@ import (
 // These tests pin the resume/live-flush write-ordering contract (the
 // reconnect-during-output race): clientState.writeMu serializes handleResume's
 // snapshot+batch with dispatchFrame's per-client payload loop; a frame built
-// before a resume snapshot is stripped by the resumeGen check to its durable
+// before a resume snapshot is stripped by the batchGen check to its durable
 // payloads (scroll chunks and clipboard, which the batch does not re-deliver);
 // and the batch calls RepaintWindow with its snapshot, so the next frame built
 // is a full repaint that supersedes anything stripped.
@@ -180,7 +180,7 @@ func TestDispatchFrame_DefersSocketWritesBehindResumeBatch(t *testing.T) {
 		return &flushFrame{
 			clients:  map[*websocket.Conn]uint64{sws: 0},
 			writers:  map[*websocket.Conn]*clientState{sws: state},
-			gens:     map[*websocket.Conn]uint64{sws: state.resumeGen.Load()},
+			gens:     map[*websocket.Conn]uint64{sws: state.batchGen.Load()},
 			announce: testAnnouncement(),
 		}
 	}
@@ -191,44 +191,19 @@ func TestDispatchFrame_DefersSocketWritesBehindResumeBatch(t *testing.T) {
 		t.Fatal("baseline dispatch: modes frame never arrived")
 	}
 
-	// A held write lock (handleResume's batch in flight) makes the dispatcher
+	// A held write lock (handleResume's batch in flight) makes the socket's writer
 	// WAIT: the frame's payloads are not regenerable (scroll lines already
 	// committed, one-shots consumed), so it is delayed behind the batch and
-	// delivered afterwards — never dropped, never interleaved into it.
+	// delivered afterwards, never dropped and never interleaved into it.
 	state.writeMu.Lock()
-	done := make(chan struct{})
-	go func() {
-		h.dispatchFrame(mkFrame())
-		close(done)
-	}()
-	// Nothing may arrive while the lock is held, and the dispatch pass must
-	// still be waiting (delay-not-drop: a completed pass here would mean the
-	// frame was thrown away).
-	deadline := time.After(400 * time.Millisecond)
-	for held := true; held; {
-		select {
-		case msg, ok := <-frames:
-			if ok {
-				state.writeMu.Unlock()
-				t.Fatalf("frame (type %d) delivered while the resume write lock was held", msg[0])
-			}
-			held = false
-		case <-done:
-			state.writeMu.Unlock()
-			t.Fatal("dispatch completed while the lock was held: the frame was dropped, not deferred")
-		case <-deadline:
-			held = false
-		}
+	h.dispatchFrame(mkFrame())
+	if msg := nextFrame(frames, 400*time.Millisecond); msg != nil {
+		state.writeMu.Unlock()
+		t.Fatalf("frame (type %d) delivered while the resume write lock was held", msg[0])
 	}
 	state.writeMu.Unlock()
-	// Batch over: the deferred frame delivers.
 	if awaitFrame(frames, typeIs(wireMsgModes), 2*time.Second) == nil {
 		t.Fatal("deferred frame never delivered after the resume write lock released")
-	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("dispatch pass never completed after the lock released")
 	}
 }
 
@@ -270,7 +245,7 @@ func newDispatchProbe(t *testing.T) *dispatchProbe {
 		return &flushFrame{
 			clients:  map[*websocket.Conn]uint64{sws: 0},
 			writers:  map[*websocket.Conn]*clientState{sws: state},
-			gens:     map[*websocket.Conn]uint64{sws: state.resumeGen.Load()},
+			gens:     map[*websocket.Conn]uint64{sws: state.batchGen.Load()},
 			announce: testAnnouncement(),
 		}
 	}
@@ -283,8 +258,8 @@ func newDispatchProbe(t *testing.T) *dispatchProbe {
 // fixture models the only state the gate actually sees: a captured generation
 // one BELOW current, never above.
 func (p *dispatchProbe) staleGen() uint64 {
-	gen := p.state.resumeGen.Load()
-	p.state.resumeGen.Add(1)
+	gen := p.state.batchGen.Load()
+	p.state.batchGen.Add(1)
 	return gen
 }
 
@@ -441,7 +416,7 @@ func TestDispatchFrame_StaleFrameDropsStateKeepsDurable(t *testing.T) {
 		// The complement of the strip: a frame whose generation MATCHES carries
 		// its own captured ack — the ledger's fresh received count at snapshot
 		// time — NOT lastAckSent. Stamping lastAckSent here would freeze the
-		// client's ack for as long as frames keep flowing (NoteAcksSent records
+		// client's ack for as long as frames keep flowing (noteAckSent records
 		// what was stamped, so the value never advances) and its outbox would
 		// stop trimming until the first no-frame pass swept it.
 		p := newDispatchProbe(t)

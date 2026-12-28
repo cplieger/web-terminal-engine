@@ -634,12 +634,12 @@ func TestResolveSession_takesWaitingInputBack(t *testing.T) {
 	}
 }
 
-// TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent pins the ack
+// TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAckSent pins the ack
 // sweep's bookkeeping: a session whose received count advanced past lastAckSent
 // is a target exactly once (optimistic record), a session already covered by a
-// dispatched content frame (NoteAcksSent) is skipped, and a session-less
+// dispatched content frame (noteAckSent) is skipped, and a session-less
 // client is never a target.
-func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T) {
+func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAckSent(t *testing.T) {
 	r := newClientRegistry(slog.Default())
 	ws := &websocket.Conn{}
 	state := r.Add(newClientState(ws))
@@ -655,25 +655,25 @@ func TestAckSweepTargets_recordsOptimisticallyAndHonorsNoteAcksSent(t *testing.T
 		t.Errorf("second AckSweepTargets = %v, want empty (optimistic record must stick)", again)
 	}
 
-	// A content frame carried the next value: NoteAcksSent must suppress the sweep.
+	// A content frame carried the next value: noteAckSent must suppress the sweep.
 	applyN(t, r, state, 4) // received now 9
-	r.NoteAcksSent(map[*websocket.Conn]uint64{ws: 9})
+	noteAckSent(state, 9)
 	if after := r.AckSweepTargets(); len(after) != 0 {
-		t.Errorf("AckSweepTargets after NoteAcksSent(9) = %v, want empty", after)
+		t.Errorf("AckSweepTargets after noteAckSent(9) = %v, want empty", after)
 	}
 
-	// NoteAcksSent is MONOTONIC: a durable-stripped write finishing after a
+	// noteAckSent is MONOTONIC: a durable-stripped write finishing after a
 	// resume batch reports an ack at or below the batch's resumeAck, and
 	// recording it must not regress lastAckSent ("the highest ack this
 	// socket was told") — a regression would make the next sweep re-send a
 	// value the client already has AND mask the dedupe the field exists
 	// for. Backward resyncs are handleResume's unconditional Store alone.
-	r.NoteAcksSent(map[*websocket.Conn]uint64{ws: 4})
+	noteAckSent(state, 4)
 	if got := state.lastAckSent.Load(); got != 9 {
-		t.Errorf("lastAckSent after NoteAcksSent(4) = %d, want 9 (monotonic: an older delivered ack must not regress it)", got)
+		t.Errorf("lastAckSent after noteAckSent(4) = %d, want 9 (monotonic: an older delivered ack must not regress it)", got)
 	}
 	if after := r.AckSweepTargets(); len(after) != 0 {
-		t.Errorf("AckSweepTargets after the stale NoteAcksSent(4) = %v, want empty (received is still 9)", after)
+		t.Errorf("AckSweepTargets after the stale noteAckSent(4) = %v, want empty (received is still 9)", after)
 	}
 }
 

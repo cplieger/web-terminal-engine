@@ -40,9 +40,9 @@ The policy decides who may send a request, not who may read the answer. A browse
 
 ## DNS rebinding
 
-The origin check compares the page's host with the `Host` the request names. A website can make the two agree: it points its own name at your server's address after its page has loaded, and the browser then sends requests to your server that look like same-origin ones. Anyone who opens that website while they can reach your server hands it a shell, a server on `localhost` or in a home network included.
+The origin check compares the page's host with the `Host` the request names. A website can make the two agree: it points its own name at your server's address after its page has loaded, and the browser then sends requests to your server that look like same-origin ones. If your server asks for no login, someone who opens that website can hand it a shell, also on a server that only `localhost` or a home network reaches. A login keeps the website out, because the browser sends your cookie or password to your own name only.
 
-Only a list of the names your server is reached by stops this. The engine does not know those names, so put the check in front of the whole mux. [httpserver](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3), which the engine already requires, has one:
+A list of the names your server is reached by stops this for every server. The engine does not know those names, so put the check in front of the whole mux. [httpserver](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3), which the engine already requires, has one:
 
 ```go
 mux := http.NewServeMux()

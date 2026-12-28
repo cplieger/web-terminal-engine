@@ -11,6 +11,14 @@ The Go module's REST routes and status stream now answer a request from a page o
 1. If a page of another origin calls these routes, add that origin to the policy you pass to `WithManagerOriginPolicy`.
 2. If a proxy in front of your server changes the `Host` header, let it pass the original one on. The WebSocket already needs that.
 
+## The manager limits how fast sessions are created
+
+This applies to the Go module. `POST /api/sessions` creates at most 6 sessions at once and one more a second, and answers `429` with the code `session_rate_limited` past that.
+
+1. If you passed `WithCreateGate` a rate limit of your own, delete it. Pass `WithCreateRate(burst, every)` if you want other numbers than the default.
+2. If a middleware of yours answered `503` until your server was ready or its restore had run, replace it with `WithReady`. The code is `session_not_ready` then, or `session_restoring`.
+3. A client that shows its own words for the codes gets two new ones, `session_rate_limited` and `session_not_ready`. It waits for as long as `Retry-After` says after both.
+
 ## Color queries and answers in DCS form need `AllowScreenReport`
 
 A `vt.Screen` now answers color queries (OSC 4, 5 and 10 to 19 with `?`), XTVERSION, XTGETTCAP, DECRQSS, the secondary and tertiary device attributes and the two macro reports only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) says why. Setting a color works as before. Sessions of the `terminal` package get `COLORFGBG` in their environment, `15;0` for a dark theme and `0;15` for a light one, so that programs can still choose a theme. The answer to a bare OSC 7501 query now ends with BEL instead of `ESC \`.

@@ -8,7 +8,7 @@ The engine authenticates no one. It checks that a request comes from an allowed 
 
 One session manager is one trust group. Whoever may use its routes can list every session, attach to it, type into it and close it. To keep two people's terminals apart, give each their own manager, mounted behind a login that lets only that person through.
 
-`WithCreateGate(mw)` wraps the whole session REST handler in your own middleware, so the middleware must pick out the create request itself. Each `POST /api/sessions` starts a process, so a rate limit on that request is worth having.
+Each `POST /api/sessions` starts a process. The manager limits how many there are and how fast they start, as [Sessions](sessions.md) describes. `WithCreateGate(mw)` wraps the whole session REST handler in your own middleware, so a middleware for creates alone must pick out the create request itself.
 
 ## Cross-origin access
 

@@ -134,6 +134,7 @@ func TestShutdown_blockedTokenCallback(t *testing.T) {
 	resume := func(SessionInfo) string {
 		if g := gate.Load(); g != nil {
 			<-*g
+			return "changed" // a set unlike the last saved one, so the save is not skipped
 		}
 		return "token"
 	}
@@ -167,7 +168,11 @@ func TestShutdown_blockedTokenCallback(t *testing.T) {
 		<-l.calls
 	}
 	release()
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-m.saver.done:
+	case <-time.After(waitPatience):
+		t.Fatal("the save worker did not end once the callback returned")
+	}
 	select {
 	case c := <-l.calls:
 		t.Fatalf("a save started %v after Shutdown returned", c.at.Sub(returned))

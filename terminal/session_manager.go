@@ -215,7 +215,9 @@ func WithManagerLogger(l *slog.Logger) ManagerOption {
 }
 
 // WithManagerOriginPolicy widens the browser origins allowed to reach the
-// manager's WebSocket route beyond same-origin. Pass the same policy the
+// manager's WebSocket, REST and status-stream routes beyond same-origin. It
+// sends no CORS header, so a page of an added origin reads a REST answer only
+// when the consumer's own middleware sends one. Pass the same policy the
 // per-session handlers get via WithOriginPolicy: the manager owns the
 // unknown-session upgrade (the one that answers close code 4004), so a policy
 // set on only one of the two leaves a widened origin working for a live session
@@ -1399,9 +1401,10 @@ func (m *SessionManager) WebSocketHandler() http.Handler {
 // /api/sessions/{id}/seen (raise the session's seen floor). Its patterns are
 // absolute, so it works only on the SessionsPath and SessionsSubtreePath
 // mounts, which MountSessionRoutes and MountAPI perform and whose docs own the
-// route set. Every response, those the inner mux synthesizes included, states
-// Cache-Control: no-store (see noStore). Exported so
-// consumer tests can stub it.
+// route set. A request from a page the origin policy does not allow
+// (WithManagerOriginPolicy) gets 403. Every response, those the inner mux
+// synthesizes included, states Cache-Control: no-store (see noStore). Exported
+// so consumer tests can stub it.
 func (m *SessionManager) RESTHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sessions", m.handleCreate)
@@ -1414,7 +1417,7 @@ func (m *SessionManager) RESTHandler() http.Handler {
 	mux.HandleFunc("PUT /api/sessions/{id}/pinned-title", m.handleSetPinnedTitle)
 	mux.HandleFunc("DELETE /api/sessions/{id}/pinned-title", m.handleClearPinnedTitle)
 	mux.HandleFunc("PUT /api/sessions/{id}/seen", m.handleSetSeen)
-	return noStore(m.muxRefusals(mux))
+	return noStore(m.originPolicy.guard(m.muxRefusals(mux), m.errs))
 }
 
 func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,13 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## The session routes refuse pages of other origins
+
+The Go module's REST routes and status stream now answer a request from a page of another origin with `403` and the code `cross_origin_refused`, as the WebSocket always did. [Cross-origin access](security-model.md#cross-origin-access) says which requests pass. A page that could open the terminal's WebSocket passes here too, and so does a program that is no browser.
+
+1. If a page of another origin calls these routes, add that origin to the policy you pass to `WithManagerOriginPolicy`.
+2. If a proxy in front of your server changes the `Host` header, let it pass the original one on. The WebSocket already needs that.
+
 ## The manager limits how fast sessions are created
 
 This applies to the Go module. `POST /api/sessions` creates at most 6 sessions at once and one more a second, and answers `429` with the code `session_rate_limited` past that.

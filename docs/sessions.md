@@ -133,17 +133,17 @@ The engine implements the [Program Status Protocol](https://www.superlogical.com
 
 The engine keeps up to 64 records per session, one per `id`. The status comes from the root record, the one with no `id`. A `blocked` record wins over it, because a worker waiting for the user is what the status exists to show: a `blocked` root first, otherwise the most recently reported `blocked` child. With no root record and nothing blocked, the status is `idle`. Which reports make a new occurrence of the status is stated once, under `statusSeq` in [Status event fields](#status-event-fields).
 
-A report with no state or an unknown one is discarded whole. The engine reads the others pair by pair, and each pair meets the first of these rules that applies:
+The engine reads a report pair by pair, and each pair meets the first of these rules that applies:
 
 1. A key over 16 bytes discards the report, even with no `=`.
 2. Any other pair with no `=` is skipped.
 3. A value over its key's limit discards the report.
-4. An `id` pair becomes the report's `id`, even one with a byte outside the protocol's value set. The report is discarded unless its last `id` pair holds a well-formed id, so a malformed `id` never sends it to the root record.
+4. An `id` pair becomes the report's `id`, even one with a byte outside the protocol's value set.
 5. Any other value outside the value set is skipped.
 6. A `msg` or `title` discards the report when it is not base64, when its text is over the key's decoded size, or when the text holds a character the key refuses. A `msg` refuses a control character. A `title` refuses any character a tab title drops, as [Titles](#titles) lists.
 7. An unknown key is skipped.
 
-A skipped pair leaves the value an earlier pair gave that key, and a repeated key keeps its last value. An unrecognised `kind`, `progress` or `app` counts as absent. The engine validates `msg` and `title` but does not store them.
+A skipped pair leaves the value an earlier pair gave that key, and a repeated key keeps its last value. The engine then discards the whole report when its state is missing or unknown, or when its `id` is not well formed, so a malformed `id` never sends a report to the root record. An unrecognised `kind`, `progress` or `app` counts as absent. The engine validates `msg` and `title` but does not store them.
 
 A program that asks with `OSC 7501 ; ?` gets the reply `OSC 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth`. The engine never writes anything from a report back.
 
@@ -253,7 +253,7 @@ The engine queues input that arrives before the process starts, and writes it in
 
 A session ends before its process starts when that start fails or the queue passes 64 KiB. Every client socket then closes with 4001 and the reason `start_failed` or `input_overflow`, and a `WithOnProcessExit` callback receives the error.
 
-A session manager keeps such a session listed with status `ended` and that reason as `endReason`, and a later attach closes with 4001 and the same reason. The session stays listed until `DELETE /api/sessions/{id}`, the idle reaper or `Shutdown` removes it, and the status stream sends its removal only then. The idle reaper leaves it alone while a client is connected, because its row tells that client's user what happened. An ended session holds no process, so the row is all it keeps.
+A session manager keeps such a session listed with status `ended` and that reason as `endReason`, and a later attach closes with 4001 and the same reason. The session stays listed until `DELETE /api/sessions/{id}`, the idle reaper or `Shutdown` removes it, and the status stream sends its removal only then. An ended session holds no process, so the row that tells a user what happened is all it keeps. The idle reaper removes it together with every other session, once no browser has had a terminal socket or a status stream open for the idle window.
 
 A session closed before its process starts never starts one.
 

@@ -298,8 +298,7 @@ func WithTheme(t Theme) Option {
 }
 
 // DefaultTheme is the built-in dark color scheme (light-grey text on a black
-// background), used when no WithTheme option is given. A page that draws other
-// colors passes its own through WithTheme, so programs are told what it shows.
+// background), used when no WithTheme option is given.
 func DefaultTheme() Theme {
 	return Theme{
 		Foreground: RGB(0xdd, 0xde, 0xe1),

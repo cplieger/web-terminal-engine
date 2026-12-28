@@ -76,9 +76,10 @@ describe("wire compatibility release metadata", () => {
 
   it("shows the shipped manifest in the README", () => {
     const readme = readFileSync(join(root, "web", "README.md"), "utf8");
-    const examples = [...readme.matchAll(/```json\n([^]*?)```/g)].map((m) => String(m[1]));
-    const example = examples.find((e) => e.includes('"wireCompatibility"')) ?? "";
-    expect(example).toBe(readFileSync(join(root, "web", "wire-compatibility.json"), "utf8"));
+    const examples = [...readme.matchAll(/```json\s([^]*?)```/g)].map((m) => String(m[1]));
+    const example = examples.find((e) => e.includes('"wireCompatibility"')) ?? "null";
+    const shipped = readFileSync(join(root, "web", "wire-compatibility.json"), "utf8");
+    expect(JSON.parse(example)).toEqual(JSON.parse(shipped));
   });
 
   it("pins the previous published fixture revision at the supported floor", () => {

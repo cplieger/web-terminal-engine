@@ -51,23 +51,19 @@ func reapFindByMarker(marker string) ([]int, error) {
 			pids = append(pids, pid)
 		}
 	}
-	members, unread := reapMembersAmong(pids, marker)
-	if unread > 0 {
-		return members, fmt.Errorf("%d of %d processes stayed unknown", unread, len(pids))
-	}
-	return members, nil
+	return reapMembersAmong(pids, marker)
 }
 
-// reapMembersAmong returns those of pids that carry marker now, and how many of
-// them stayed unsettled.
-func reapMembersAmong(pids []int, marker string) (members []int, unread int) {
+// reapMembersAmong returns those of pids that carry marker now. The error says
+// how many stayed unsettled.
+func reapMembersAmong(pids []int, marker string) ([]int, error) {
 	want, scratch := []byte(reapMarkerEnv+"="+marker), make([]byte, reapEnvMaxBytes)
 	return collectMembers(pids, func(pid int) reapState {
 		return reapMembership(pid, want, scratch)
 	}, containGrace)
 }
 
-func collectMembers(pids []int, classify func(int) reapState, budget time.Duration) (members []int, unread int) {
+func collectMembers(pids []int, classify func(int) reapState, budget time.Duration) ([]int, error) {
 	var out, unsettled []int
 	for _, pid := range pids {
 		switch classify(pid) {
@@ -93,7 +89,10 @@ func collectMembers(pids []int, classify func(int) reapState, budget time.Durati
 		}
 		unsettled = next
 	}
-	return out, len(unsettled)
+	if len(unsettled) > 0 {
+		return out, fmt.Errorf("%d of %d processes stayed unknown", len(unsettled), len(pids))
+	}
+	return out, nil
 }
 
 // reapState is one pid's standing against a domain's marker.

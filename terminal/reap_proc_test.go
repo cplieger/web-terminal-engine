@@ -977,14 +977,14 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 		return st
 	}
 
-	got, unread := collectMembers([]int{1, 2, 3, 4, 5}, classify, 5*reapPoll)
+	got, err := collectMembers([]int{1, 2, 3, 4, 5}, classify, 5*reapPoll)
 
 	slices.Sort(got)
 	if !slices.Equal(got, []int{1, 3}) {
 		t.Errorf("collectMembers = %v, want [1 3]: the settled member and the pid that settled as one on its third read", got)
 	}
-	if unread != 1 {
-		t.Errorf("collectMembers left %d unread, want 1: pid 5 never settled", unread)
+	if err == nil || !strings.Contains(err.Error(), "1 of 5") {
+		t.Errorf("collectMembers error = %v, want it to say that 1 of 5 stayed unknown: pid 5 never settled", err)
 	}
 	for _, pid := range []int{1, 2} {
 		if calls[pid] != 1 {
@@ -1002,14 +1002,14 @@ func TestCollectMembersRepollsOnlyPidsMidExec(t *testing.T) {
 func TestCollectMembersDoesNotWaitWhenNothingIsMidExec(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	got, unread := collectMembers([]int{1, 2}, func(pid int) reapState {
+	got, err := collectMembers([]int{1, 2}, func(pid int) reapState {
 		if pid == 1 {
 			return reapMember
 		}
 		return reapOutside
 	}, waitPatience)
-	if !slices.Equal(got, []int{1}) || unread != 0 {
-		t.Errorf("collectMembers = %v with %d unread, want [1] and none", got, unread)
+	if !slices.Equal(got, []int{1}) || err != nil {
+		t.Errorf("collectMembers = %v, %v, want [1] and no error", got, err)
 	}
 	if elapsed := time.Since(start); elapsed >= waitPatience/2 {
 		t.Errorf("collectMembers took %v with nothing to re-poll, want it to return without spending its %v budget", elapsed, waitPatience)

@@ -29,7 +29,13 @@ A handler stops in one of two ways:
 
 `MountSessionRoutes(mux, SessionHandlers{WS, REST, Events}, ...MountOption)` mounts exactly the route constants `WSPath`, `SessionsPath`, `SessionsSubtreePath` and `SessionEventsPath`. The REST handler needs both `SessionsPath` and `SessionsSubtreePath`. These paths match the defaults the TypeScript client exports as `WS_PATH`, `SESSIONS_PATH` and `SESSION_EVENTS_PATH`. `(*SessionManager).MountAPI(mux, opts...)` does the same for one manager.
 
-Each `POST /api/sessions` starts a process, at its first client's size (below). `WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for example a rate limit that picks out session creation.
+Each `POST /api/sessions` starts a process, at its first client's size (below). The manager holds one gate before it:
+
+- `WithCreateRate(burst, every)` limits how fast the route creates sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
+- `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise.
+- `WithReady(check)` holds the route while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read waits then too.
+
+`WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for a rule of your own on who may create.
 
 `AttachLog(logger, clientIP)` is middleware that logs each WebSocket attach attempt to `WSPath`. Mount it outside your own gates, as [Recording attach attempts](security-model.md#recording-attach-attempts) describes.
 
@@ -66,12 +72,14 @@ Every refusal the engine writes on the session routes is the JSON error envelope
 | `400` | `session_layout_invalid` | The layout breaks a consistency rule; the message names it. |
 | `503` | `session_restoring` | `RestoreSessionSet` is running. It comes with `Retry-After: 1`. |
 | `503` | `session_shutting_down` | The manager has shut down. |
+| `429` | `session_rate_limited` | Sessions are created faster than `WithCreateRate` allows. It comes with `Retry-After`. |
+| `503` | `session_not_ready` | The server's `WithReady` check holds new sessions. The message says why, and `Retry-After` when to ask again. |
 | `409` | `session_limit` | The server keeps as many sessions as it may, 50 unless `WithMaxSessions` says otherwise. One whose program has ended counts until it is closed. A restore brings back every saved session, also beyond the limit. |
 | `503` | `session_close_unsaved` | `DELETE /api/sessions/{id}` closed the session, but no save of the set without it succeeded within five seconds, as [Restoring sessions](session-restore.md#saving-the-set) describes. Unlike the other refusals it follows a change. |
 | `503` | `session_events_full` | The status stream has its 10 subscribers, a fixed cap. |
 | `500` | `session_events_unsupported` | A middleware in front of the status stream cannot flush. |
 
-`terminal.CodeSpecs()` returns these codes with their status and remediation as a `map[errcode.Code]errcode.Spec`, for an application's error catalog (lift it into an httpwire catalog with `httpwire.PlainSpecs`). The npm package's `error-codes.json` lists every code in this section with its status, for a client to test that its own words cover them. `WithErrors(responder)` makes the manager write every refusal through your `terminal.ErrorResponder`, which a catalog's responder converts to, for the session handlers it builds too. Without it, the manager writes the envelope itself with the remediations above. `terminal.ErrorCodeRestoring` is the restore refusal's code, for a host that holds its routes before the restore starts.
+`terminal.CodeSpecs()` returns these codes with their status and remediation as a `map[errcode.Code]errcode.Spec`, for an application's error catalog (lift it into an httpwire catalog with `httpwire.PlainSpecs`). The npm package's `error-codes.json` lists every code in this section with its status, for a client to test that its own words cover them. `WithErrors(responder)` makes the manager write every refusal through your `terminal.ErrorResponder`, which a catalog's responder converts to, for the session handlers it builds too. Without it, the manager writes the envelope itself with the remediations above. `terminal.ErrorCodeRestoring` is the restore refusal's code.
 
 ### Display order
 

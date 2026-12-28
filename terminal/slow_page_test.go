@@ -122,9 +122,16 @@ type slowPageModel struct {
 	base      uint64
 	bells     int
 	declared  bool
+	alt       bool
 }
 
 func (m *slowPageModel) read(t *testing.T) { m.frames = framePump(t, m.ws) }
+
+// The flags of a screen frame these tests read (docs/wire-protocol.md, "Screen frame").
+const (
+	screenFlagBell = 2
+	screenFlagAlt  = 8
+)
 
 // apply takes one frame as docs/wire-protocol.md tells a page to.
 func (m *slowPageModel) apply(t *testing.T, msg []byte) {
@@ -143,19 +150,22 @@ func (m *slowPageModel) apply(t *testing.T, msg []byte) {
 		if f.ed3 {
 			m.dropBelow(f.index)
 		}
-		m.base = f.index
+		m.base, m.alt = f.index, msg[26]&screenFlagAlt != 0
 		if len(m.window) != f.height {
 			m.window = make([]string, f.height)
 		}
 		for y, text := range f.rows {
 			m.window[y] = text
 		}
-		if msg[26]&2 != 0 {
+		if msg[26]&screenFlagBell != 0 {
 			m.bells++
 		}
 	case wireMsgScroll:
 		for i, text := range f.rows {
-			m.lines[f.index+uint64(i)] = text
+			// While the alternate screen is up, only lines below the last base count.
+			if at := f.index + uint64(i); !m.alt || at < m.base {
+				m.lines[at] = text
+			}
 		}
 	case wireMsgSupersede:
 		m.dropBelow(f.index)
@@ -280,11 +290,17 @@ func TestSlowPageCatchesUp(t *testing.T) {
 // A width change numbers the history anew. A page that missed it drops what it holds and
 // gets the lines under their new numbers.
 func TestSlowPageCatchesUpAcrossAWidthChange(t *testing.T) {
-	for _, declared := range []bool{true, false} {
-		t.Run(fmt.Sprintf("supersede frames %v", declared), func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		declared bool
+		then     string // written after the width change
+	}{
+		"at a prompt": {true, "\r\nmore\r\nlines\r\n"},
+		"on a page that decodes no supersede frame": {false, "\r\nmore\r\nlines\r\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newSlowProbe(t)
-				slow, fast := p.attach(t, declared), p.attach(t, true)
+				slow, fast := p.attach(t, tc.declared), p.attach(t, true)
 				fast.read(t)
 				p.print(0, 30)
 				time.Sleep(20 * time.Millisecond)
@@ -292,7 +308,7 @@ func TestSlowPageCatchesUpAcrossAWidthChange(t *testing.T) {
 				p.h.resizeScreenLocked(4, 8)
 				p.h.builder.RepaintWindow()
 				p.h.mu.Unlock()
-				p.print(30, 40)
+				p.h.handlePTYData([]byte(tc.then))
 				time.Sleep(20 * time.Millisecond)
 
 				slow.read(t)
@@ -308,6 +324,37 @@ func TestSlowPageCatchesUpAcrossAWidthChange(t *testing.T) {
 			})
 		})
 	}
+}
+
+// In a full-screen program a page keeps only lines below the base it knows, so the screen,
+// which brings the new base, goes ahead of lines that a width change numbered anew.
+func TestSlowPageCatchesUpInAFullScreenProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newSlowProbe(t)
+		slow, fast := p.attach(t, true), p.attach(t, true)
+		slow.read(t)
+		fast.read(t)
+		p.print(0, 30)
+		p.h.handlePTYData([]byte("\x1b[?1049h\x1b[Hfull screen"))
+		slow.settle(t)
+		slow.state.turn.take(missed{}) // as if a write to it were under way
+		p.h.mu.Lock()
+		p.h.resizeScreenLocked(4, 6)
+		p.h.builder.RepaintWindow()
+		p.h.mu.Unlock()
+		p.h.markDirty()
+		time.Sleep(20 * time.Millisecond)
+
+		for m, again := slow.state.turn.giveBack(); again; m, again = slow.state.turn.giveBack() {
+			p.h.makeUp(slow.state.ws, slow.state, &m)
+		}
+		slow.settle(t)
+		fast.settle(t)
+
+		if len(slow.lines) == 0 || !maps.Equal(slow.lines, fast.lines) {
+			t.Errorf("slow page holds %v,\nthe other %v", slow.lines, fast.lines)
+		}
+	})
 }
 
 // A page so far behind that the history has dropped lines it never got is closed with a

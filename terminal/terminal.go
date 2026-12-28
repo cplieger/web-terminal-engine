@@ -2899,9 +2899,11 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 
 	// The window frame sets the client's alt flag to alt, and in alt the
 	// client keeps only scroll rows below its frozen main base (store.ts
-	// applyScroll). So in alt the replay lands before the flag is set, and out
-	// of alt the window goes first to clear a stale alt flag.
-	if b.window && !b.alt {
+	// applyScroll), which a resumeAck and an alt frame raise. So on a resume in
+	// alt the replay lands before the flag is set. Everywhere else the window goes
+	// first: out of alt it clears a stale flag, and on a catch-up it raises the base.
+	windowFirst := !b.alt || !b.resume
+	if b.window && windowFirst {
 		sendWithin(ws, state, b.encodeWindow(declared))
 	}
 	// Each chunk is tagged with its absolute first index, so the client applies
@@ -2911,7 +2913,7 @@ func sendBatch(ws *websocket.Conn, state *clientState, b *batch) {
 		end := min(i+replayChunk, len(b.lines))
 		sendWithin(ws, state, encodeScrollMsg(b.ack, b.first+uint64(i), b.lines[i:end]))
 	}
-	if b.window && b.alt {
+	if b.window && !windowFirst {
 		sendWithin(ws, state, b.encodeWindow(declared))
 	}
 	state.through = b.first + uint64(len(b.lines))

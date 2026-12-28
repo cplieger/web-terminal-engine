@@ -37,6 +37,12 @@ The server answers with a resumeAck frame ([resumeAck (2)](#resumeack-2)), then,
 
 Each socket may resume 10 times in a row, then once every 2 seconds. The server drops a resume past that limit without an answer, so it looks like a lost message, and the socket stays open.
 
+## A client that falls behind
+
+Every client has a writer of its own, so one on a slow line holds up no other. While a write to it is still under way, the server skips the frames in between. Then it sends what the client lacks: the scroll frames since the last line it was sent, a full screen frame and, after a width change or an ED3, a supersede frame. These are ordinary frames, so a client needs no code for it. A bell and the newest clipboard event of the skipped frames come along.
+
+A client so far behind that the server's history has already dropped lines it never got is closed with code 1013. It reconnects and resumes, and the resumeAck tells it where the history starts now.
+
 ## Byte layout
 
 Every server-to-client frame starts with the same header. Integers are fixed-width, and frames carry no length-prefixed dictionary keys and no repeated string identifiers, so they stay small over slow links. This section describes what the encoder and decoder do. Where it disagrees with them, this section is wrong.

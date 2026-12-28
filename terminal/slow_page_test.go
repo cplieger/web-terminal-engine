@@ -33,9 +33,9 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 	}
 }
 
-func (l *pipeListener) Close() error { return nil }
+func (*pipeListener) Close() error { return nil }
 
-func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe"} }
+func (*pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe"} }
 
 // slowProbe is a handler without a process and its running scheduler, for pages on lines
 // without a buffer.

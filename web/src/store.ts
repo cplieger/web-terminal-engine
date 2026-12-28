@@ -342,6 +342,17 @@ export class LineStore {
   private unconfirmedFrom = Number.POSITIVE_INFINITY;
 
   /**
+   * The held rows whose text a screen frame drew and no durable frame has confirmed. A
+   * committed row can stand above one, when a frame arrives before the resume's replay,
+   * so the floor alone does not tell them apart.
+   */
+  private drawn = new Set<number>();
+
+  /** Where the replay announced by the last resumeAck begins, until it arrives; -1 for
+   *  none (predictReplayJump). */
+  private replayFrom = -1;
+
+  /**
    * The highest index this client asks the server not to re-send: send it as
    * `haveThrough`, never `highestIndex()`, whose window rows hold what the app
    * drew and would surface a stale screen as scrollback. Always `<= highestIndex()`.
@@ -462,6 +473,11 @@ export class LineStore {
         this.applyLine(msg.base + y, row);
       }
     }
+    for (let y = 0; y < msg.rows.length; y++) {
+      if (this.lines.has(msg.base + y)) {
+        this.drawn.add(msg.base + y);
+      }
+    }
     this.truncateBelowWindow();
     // A height shrink with identical rows applies no line, yet lowers the bound.
     this.enforceCap();
@@ -548,8 +564,15 @@ export class LineStore {
       return;
     }
     const end = firstIndex + count;
+    for (let abs = firstIndex; abs < end; abs++) {
+      this.drawn.delete(abs);
+    }
     if (firstIndex > this.unconfirmedFrom) {
-      if (this.oldest >= 0 && this.unconfirmedFrom < this.oldest) {
+      if (firstIndex === this.replayFrom) {
+        // The replay is here, and what lay below it is gone (predictReplayJump).
+        this.replayFrom = -1;
+        this.unconfirmedFrom = end;
+      } else if (this.oldest >= 0 && this.unconfirmedFrom < this.oldest) {
         this.unconfirmedFrom = Math.max(end, this.oldest);
       }
       return; // otherwise a gap below stays provisional
@@ -682,6 +705,7 @@ export class LineStore {
         continue;
       }
       this.applyLine(abs, row, true);
+      this.drawn.delete(abs);
       if (this.lines.has(abs)) {
         applied.push(abs);
       }
@@ -865,12 +889,13 @@ export class LineStore {
 
   /**
    * Predict where the replay starts. If that is above the sent `haveThrough`, no frame
-   * brings what lies between, so the unconfirmed rows there go: they hold what the old
-   * screen drew, and the program may have changed them before they scrolled off. Under
-   * paging every held key at or below `haveThrough` becomes browse cache before the
-   * batch applies; else that band stays tail, as no fetch could restore it. The window
-   * descriptor retires, so the batch's window frame cannot claim either. Returns whether
-   * anything changed, so that the budgets are held again.
+   * brings what lies between, so the rows there that only a screen frame drew go: the
+   * program may have changed them before they scrolled off. The provisional floor stays
+   * below the gap until the replay arrives, so a socket that dies first claims nothing it
+   * does not hold. Under paging every held key at or below `haveThrough` becomes browse
+   * cache before the batch applies; else that band stays tail, as no fetch could restore
+   * it. The window descriptor retires, so the batch's window frame cannot claim either.
+   * Returns whether anything moved into the cache.
    */
   private predictReplayJump(
     committed: number,
@@ -878,37 +903,35 @@ export class LineStore {
     sentHaveThrough: number,
     sentReplayMax: number | null,
   ): boolean {
+    this.replayFrom = -1;
     const predicted = replayStart(committed, serverOldest, sentHaveThrough, sentReplayMax);
     if (predicted <= sentHaveThrough + 1) {
       return false;
     }
+    this.replayFrom = predicted;
     // From the key set: a client far behind costs its residency, not the gap's width.
     const stranded: number[] = [];
-    let dropped = false;
-    for (const abs of [...this.lines.keys()]) {
+    for (const abs of this.lines.keys()) {
       if (abs <= sentHaveThrough) {
         stranded.push(abs);
-      } else if (abs >= this.unconfirmedFrom && abs < predicted) {
-        this.forget(abs);
-        dropped = true;
       }
     }
-    // The replay begins at `predicted` and confirms from there: with the floor in the
-    // gap, every later resume would ask for the whole replay again.
-    this.unconfirmedFrom = Math.max(this.unconfirmedFrom, predicted);
-    if (dropped) {
+    const stale = [...this.drawn].filter((abs) => abs > sentHaveThrough && abs < predicted);
+    for (const abs of stale) {
+      this.forget(abs);
+    }
+    if (stale.length > 0) {
       this.recomputeBounds();
     }
     const cached = this.paging && stranded.length > 0;
     if (cached) {
       this.classifyAsBrowse(stranded);
     }
-    if (!cached && !dropped) {
-      return false;
+    if (cached || stale.length > 0) {
+      this.win = emptyWindow();
+      this.windowDirty = true;
     }
-    this.win = emptyWindow();
-    this.windowDirty = true;
-    return true;
+    return cached;
   }
 
   /** Raise the paging floor: the server proved nothing at or below `end` survives. */
@@ -942,6 +965,7 @@ export class LineStore {
     const held = this.lines.delete(abs);
     if (held) {
       this.rangesMemo = null;
+      this.drawn.delete(abs);
       if (!this.undrawn.delete(abs)) {
         this.evicted.add(abs);
       }
@@ -978,6 +1002,8 @@ export class LineStore {
     this.historyStart = 0;
     this.supersededBelow = -1;
     this.unconfirmedFrom = Number.POSITIVE_INFINITY;
+    this.drawn.clear();
+    this.replayFrom = -1;
     this.serverOldest = -1;
     this.win = emptyWindow();
     this.alt = false;
@@ -1124,6 +1150,11 @@ export class LineStore {
     const savedFloor: unknown = rec["unconfirmedFrom"];
     if (typeof savedFloor === "number" && Number.isInteger(savedFloor) && savedFloor >= 0) {
       store.unconfirmedFrom = savedFloor;
+      for (const [abs] of kept) {
+        if (abs >= savedFloor) {
+          store.drawn.add(abs);
+        }
+      }
     }
     if (rec["historyStart"] === oldest) {
       store.historyStart = oldest;

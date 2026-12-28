@@ -661,14 +661,16 @@ describe("LineStore.applyResumeAck: the cap flip", () => {
     // from `max(cap, height)` to the cap for the rest of the transition. The ack's own
     // cap pass brings the tail back inside it; without it the store keeps a screenful
     // more than its budget until the next applied line.
-    const s = new LineStore();
-    s.applyScreen(screenMsg(400, 3000)); // a 3000-row window at 400
+    const s = new LineStore(600);
+    s.applyScreen(screenMsg(100, 1000)); // the tallest screen a server sends
+    s.noteSolicited(0, 100);
+    s.applyHistoryScroll(scrollMsg(0, 100, "H"), 50); // a page the reader fetched
 
-    s.applyResumeAck(ack({ committed: 2900, serverOldest: 1000, sentHaveThrough: 399 }));
+    s.applyResumeAck(ack({ committed: 1100, serverOldest: 300, sentHaveThrough: 99 }));
 
     expect(s.getWindow().height).toBe(0);
-    expect(heldKeys(s).length).toBeLessThanOrEqual(s.tailCap());
-    expect(s.getLine(3399)).toBeDefined();
+    expect(heldKeys(s).length - s.browseCacheSize()).toBeLessThanOrEqual(600);
+    expect(s.getLine(1099)).toBeDefined();
   });
 
   it("drops the old screen even when nothing the client claimed is held", () => {

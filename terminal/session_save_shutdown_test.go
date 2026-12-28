@@ -134,6 +134,7 @@ func TestShutdown_blockedTokenCallback(t *testing.T) {
 	resume := func(SessionInfo) string {
 		if g := gate.Load(); g != nil {
 			<-*g
+			return "changed" // a set unlike the last saved one, so the save is not skipped
 		}
 		return "token"
 	}

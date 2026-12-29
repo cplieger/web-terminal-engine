@@ -55,9 +55,9 @@ type SessionSetEntry struct {
 	// drops it unread from another user's set; whether to resume it is the
 	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
-	// ID is the terminal's public id, which the restored one keeps. "" in a set
-	// saved before there were ids; ParseSessionSet also clears one that is broken or
-	// stands twice. RestoreSessionSet then makes a new one.
+	// ID is the terminal's public id, which the restored one keeps. ParseSessionSet
+	// gives an entry one that has none, a broken one or an earlier entry's: always the
+	// same for the same bytes, so a second start from them names the terminals alike.
 	ID          TerminalID `json:"id,omitempty"`
 	Alias       string     `json:"alias"`
 	PinnedTitle string     `json:"pinnedTitle,omitempty"`
@@ -305,10 +305,11 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 		pinned := sanitizeTitle(string(e.PinnedTitle), maxPinnedTitleRunes)
 		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: pinned, Resume: string(e.Resume), Exited: e.Exited}
 		// An id never costs a stored set its tabs either.
-		if raw, _ := scalarJSONString(e.ID); TerminalID(raw).Valid() && !ids[TerminalID(raw)] {
-			out[i].ID = TerminalID(raw)
-			ids[out[i].ID] = true
+		raw, _ := scalarJSONString(e.ID)
+		if out[i].ID = TerminalID(raw); !out[i].ID.Valid() || ids[out[i].ID] {
+			out[i].ID = derivedTerminalID(i, out[i].Alias)
 		}
+		ids[out[i].ID] = true
 		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
 			continue
 		}
@@ -511,14 +512,9 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.restore = progress
 	}
 	m.mu.Unlock()
-	var gen uint64 // the last change, once a new id has to reach the disk first
 	defer func() {
 		m.mu.Lock()
 		m.restoring = false
-		m.mu.Unlock()
-		// The list goes out with ids that a crash right after it cannot change.
-		m.saver.awaitSaved(ctx, gen)
-		m.mu.Lock()
 		m.waitLocked(false, m.list.hostWaiting)
 		m.mu.Unlock()
 	}()
@@ -536,10 +532,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.restore = nil
 	}
 	m.mu.Unlock()
-	saving := m.saver.changed()
-	if slices.ContainsFunc(res.Restored, func(r RestoredSession) bool { return r.Info.Terminal != set.Sessions[r.Index].ID }) {
-		gen = saving
-	}
+	m.saver.changed()
 	m.logger.Info("session restore: done",
 		"restored", len(res.Restored), "skipped", res.Skipped, "deferred", res.Deferred, "failed", res.Failed)
 	return res, stop

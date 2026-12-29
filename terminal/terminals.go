@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -15,7 +17,7 @@ import (
 // it (NewTerminalID); it never changes, is never given to another terminal, and is
 // saved with the session set, so a terminal that a restart brings back keeps it. It
 // is public: unlike a SessionID, nothing attaches with it.
-type TerminalID string
+type TerminalID string //nolint:revive // an ID alone would read as a SessionID
 
 // terminalIDLen is 80 random bits in aliasEncoding.
 const terminalIDLen = 16
@@ -25,6 +27,12 @@ func NewTerminalID() TerminalID {
 	var b [terminalIDLen * 5 / 8]byte
 	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
 	return TerminalID(aliasEncoding.EncodeToString(b[:]))
+}
+
+// derivedTerminalID is the id of a stored entry that has none.
+func derivedTerminalID(index int, alias string) TerminalID {
+	sum := sha256.Sum256(fmt.Appendf(nil, "terminal %d %s", index, alias))
+	return TerminalID(aliasEncoding.EncodeToString(sum[:terminalIDLen*5/8]))
 }
 
 // Valid reports whether id has NewTerminalID's form, 16 characters of [a-z2-7]. An
@@ -104,13 +112,13 @@ type TerminalsChange struct {
 
 // TerminalNotice is a message of the program (OSC 9), sent once and never again. Its
 // text is the program's own, for those who may read the screen.
-type TerminalNotice struct {
+type TerminalNotice struct { //nolint:revive // beside Terminal
 	ID   TerminalID `json:"id"`
 	Text string     `json:"text"`
 }
 
 // TerminalSound is what the program asked to be played (DECPS), sent once.
-type TerminalSound struct {
+type TerminalSound struct { //nolint:revive // beside Terminal
 	ID    TerminalID      `json:"id"`
 	Notes []soundNoteJSON `json:"notes"`
 }
@@ -385,7 +393,7 @@ func (m *SessionManager) askReady() (notReady string, restoring bool) {
 // returns the first living one otherwise. An id closed a short while ago gives
 // ErrTerminalUnknown. While the host is not ready, or when terminals are opened too
 // fast, it is refused with a RetryError; at the limit with ErrSessionLimit.
-func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, Stand, error) {
+func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (opened TerminalID, stand Stand, err error) {
 	if !id.Valid() {
 		return "", Stand{}, ErrTerminalID
 	}
@@ -397,34 +405,22 @@ func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone
 		var there *session
 		var wait <-chan struct{}
 		_, err := m.createWith(CreateSpec{}, createByRoute, nil, func() (TerminalID, error) {
-			there, wait = m.openedLocked(id, ifNone)
-			switch {
-			case !m.list.complete():
+			if !m.list.complete() {
 				return "", ErrTerminalsRestoring
-			case there != nil || wait != nil:
-				return "", errOpened
-			case m.list.closed.has(id, time.Now()):
-				return "", ErrTerminalUnknown
-			case unready != nil:
-				return "", &RetryError{
-					Err: ErrTerminalNotReady, After: cmp.Or(unready.RetryAfter, notReadyRetry),
-					Message: cmp.Or(unready.Message, notReadyMessage),
-				}
 			}
-			return id, nil
+			there, wait = m.openedLocked(id, ifNone)
+			if there != nil || wait != nil {
+				return "", errOpened
+			}
+			return id, m.admitLocked(id, unready)
 		})
 		switch {
 		case err == nil:
-			_, stand, err := m.standOf(id)
-			return id, stand, err
-		case errors.Is(err, errCreateRate):
-			return "", Stand{}, &RetryError{Err: ErrTerminalRate, After: m.createEvery}
-		case errors.Is(err, errRestoring):
-			return "", Stand{}, ErrTerminalsRestoring
+			return id, m.stand(), nil
 		case !errors.Is(err, errOpened):
-			return "", Stand{}, err
+			return "", Stand{}, m.openRefusal(err)
 		case there != nil:
-			return m.standOf(there.terminal)
+			return there.terminal, m.stand(), nil
 		}
 		select {
 		case <-wait:
@@ -434,12 +430,38 @@ func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone
 	}
 }
 
+// admitLocked says why no terminal may be opened under id, nil when one may; the
+// gate every create passes comes after it. Caller holds m.mu.
+func (m *SessionManager) admitLocked(id TerminalID, unready *NotReady) error {
+	switch {
+	case m.list.closed.has(id, time.Now()):
+		return ErrTerminalUnknown
+	case unready != nil:
+		return &RetryError{
+			Err: ErrTerminalNotReady, Message: cmp.Or(unready.Message, notReadyMessage),
+			After: cmp.Or(unready.RetryAfter, notReadyRetry),
+		}
+	}
+	return nil
+}
+
+// openRefusal is the gate's refusal in the words of a call for a terminal.
+func (m *SessionManager) openRefusal(err error) error {
+	switch {
+	case errors.Is(err, errCreateRate):
+		return &RetryError{Err: ErrTerminalRate, After: m.createEvery}
+	case errors.Is(err, errRestoring):
+		return ErrTerminalsRestoring
+	}
+	return err
+}
+
 // errOpened ends an open that found its terminal, or another call opening it.
 var errOpened = errors.New("terminal: opened already")
 
 // openedLocked returns the terminal an open under id gives without opening one, or
 // the end of the call it has to wait for. Caller holds m.mu.
-func (m *SessionManager) openedLocked(id TerminalID, ifNone bool) (*session, <-chan struct{}) {
+func (m *SessionManager) openedLocked(id TerminalID, ifNone bool) (there *session, wait <-chan struct{}) {
 	if s := m.byTerminalLocked(id); s != nil {
 		return s, nil
 	}
@@ -500,11 +522,10 @@ func (m *SessionManager) byTerminalLocked(id TerminalID) *session {
 	return nil
 }
 
-// standOf is an open's answer for a terminal that is there.
-func (m *SessionManager) standOf(id TerminalID) (TerminalID, Stand, error) {
+func (m *SessionManager) stand() Stand {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return id, m.list.stand(), nil
+	return m.list.stand()
 }
 
 // CloseTerminal ends a terminal. saved reports whether the saved set is without it,
@@ -529,8 +550,7 @@ func (m *SessionManager) CloseTerminal(ctx context.Context, id TerminalID) (stan
 		m.mu.Unlock()
 		if s != nil {
 			if ok, gen := m.closeSession(s.id); ok {
-				_, stand, _ = m.standOf(id)
-				return stand, m.saver.awaitSaved(ctx, gen), nil
+				return m.stand(), m.saver.awaitSaved(ctx, gen), nil
 			}
 			continue // another call closed it in between
 		}

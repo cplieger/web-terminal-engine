@@ -401,29 +401,19 @@ func TestRestoreSessionSet_terminalsKeepTheirIDs(t *testing.T) {
 	t.Parallel()
 	kept := NewTerminalID()
 	set := storedTerminals(t, kept)
-	var mu sync.Mutex
-	var saved []SessionSet
-	m := terminalsManager(t, WithPendingRestore(&set), WithSessionSetSave(func(_ context.Context, s SessionSet) error {
-		mu.Lock()
-		defer mu.Unlock()
-		saved = append(saved, s)
-		return nil
-	}, nil))
+	again := storedTerminals(t, kept)
+	want := make([]TerminalID, len(set.Sessions))
+	for i, e := range set.Sessions {
+		want[i] = e.ID
+		if !e.ID.Valid() || again.Sessions[i].ID != e.ID {
+			t.Errorf("entry %d has the id %q and %q, want one valid id at every reading", i, e.ID, again.Sessions[i].ID)
+		}
+	}
+	if want[0] != kept || len(slices.Compact(slices.Sorted(slices.Values(want)))) != len(want) {
+		t.Errorf("the ids are %v, want different ones and %s first", want, kept)
+	}
+	m := terminalsManager(t, WithPendingRestore(&set), WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil))
 	p := followed(t, m)
-	onDisk := make(chan []TerminalID, 1)
-	stop := m.FollowTerminals(func(ev TerminalsEvent) {
-		if ev.List == nil {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		var ids []TerminalID
-		for _, e := range saved[len(saved)-1].Sessions {
-			ids = append(ids, e.ID)
-		}
-		onDisk <- ids
-	})
-	defer stop()
 
 	for what, call := range map[string]func() error{
 		"the list": func() error { _, err := m.Terminals(); return err },
@@ -441,12 +431,11 @@ func TestRestoreSessionSet_terminalsKeepTheirIDs(t *testing.T) {
 		t.Fatalf("RestoreSessionSet: %v", err)
 	}
 
-	ids := terminalIDs(p.shown())
-	if len(ids) != 5 || ids[0] != kept || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != 5 {
-		t.Fatalf("the restored ids are %v, want five different ones and %s first", ids, kept)
+	if ids := terminalIDs(p.shown()); !slices.Equal(ids, want) {
+		t.Errorf("the restored ids are %v, want the file's %v", ids, want)
 	}
-	if got := <-onDisk; !slices.Equal(got, ids) {
-		t.Errorf("when the list went out the file held %v, want %v", got, ids)
+	if got := m.CaptureSessionSet(nil).Sessions; len(got) != len(want) || got[0].ID != kept || got[4].ID != want[4] {
+		t.Errorf("the next file holds %+v, want the same ids", got)
 	}
 	if first := p.events[0]; first.Waiting == nil || len(p.events) < 2 || p.events[1].List == nil {
 		t.Errorf("a page got %+v, want that it waits and then the whole list", p.events)

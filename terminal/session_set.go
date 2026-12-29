@@ -493,7 +493,8 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		return RestoreResult{}, ErrRestoreDone
 	}
 	m.restoring = true
-	m.waitLocked(true, m.list.hostWaiting)
+	m.list.restoreBegan = true
+	m.waitLocked(true, false)
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
@@ -502,7 +503,8 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 			// Shared, so this restore publishes the records the last save
 			// of the same entries holds (fitSessionSet may have trimmed
 			// one), and a save still in flight records here and reaches
-			// the sessions replacing them. old created none: its next is 0.
+			// the sessions replacing them. old passed none, but a terminal
+			// closed since then counts as created (restoreProgress.forget).
 			progress.stored, progress.created = old.stored, old.created
 		}
 		m.restore = progress
@@ -511,7 +513,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	defer func() {
 		m.mu.Lock()
 		m.restoring = false
-		m.waitLocked(false, m.list.hostWaiting)
+		m.waitLocked(false, false)
 		m.mu.Unlock()
 	}()
 
@@ -543,7 +545,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			return res, stop
 		}
 		planned := entryForPlan(entry, trusted)
-		if planned.Exited && planned.ProgramResume == nil {
+		if m.overEntry(progress, i, &planned) {
 			m.passRestoreEntry(progress, i)
 			res.Skipped++
 			continue

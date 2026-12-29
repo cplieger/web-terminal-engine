@@ -166,8 +166,9 @@ type terminalList struct {
 	messages []TerminalMessage
 	last     uint64
 	// waiting holds the list back: a pending or running restore, or a host that has
-	// not been asked yet or says it still has to restore.
-	waiting, hostWaiting bool
+	// not been asked yet or says it still has to restore. What it says counts until
+	// the restore began: a sweep may have asked just before.
+	waiting, hostWaiting, restoreBegan bool
 }
 
 func newTerminalList(waiting, hostWaiting bool) terminalList {
@@ -232,6 +233,9 @@ func (m *SessionManager) OnTerminals(f func(list, messages bool)) (stop func()) 
 			list, messages := w.list, w.messages
 			w.list, w.messages = false, false
 			m.mu.Unlock()
+			if !list && !messages {
+				continue // told with the call before
+			}
 			callback("on_terminals", func() { f(list, messages) }, func(attrs ...any) { m.logger.Error(callbackPanicked, attrs...) })
 		}
 	}()
@@ -379,13 +383,18 @@ func (m *SessionManager) TerminalMessages() (TerminalMessages, error) {
 }
 
 // askReady asks the host why no terminal can be opened yet, nil when one can. No lock
-// is held: ready is the host's code. One that panics counts as not ready.
+// is held: ready is the host's code. One that panics counts as not ready, and one line
+// has to do for it, since every sweep asks again.
 func (m *SessionManager) askReady() *NotReady {
 	if m.ready == nil {
 		return nil
 	}
 	why := &NotReady{}
-	callback("ready", func() { why = m.ready() }, func(attrs ...any) { m.logger.Error(callbackPanicked, attrs...) })
+	callback("ready", func() { why = m.ready() }, func(attrs ...any) {
+		if !m.readyPanicked.Swap(true) {
+			m.logger.Error(callbackPanicked, attrs...)
+		}
+	})
 	if why == nil {
 		return nil
 	}
@@ -400,7 +409,7 @@ func (m *SessionManager) readyLocked(why *NotReady) {
 	if why != nil {
 		m.notReady = why.Message
 	}
-	m.waitLocked(m.list.waiting, why != nil && why.Restoring)
+	m.waitLocked(m.list.waiting, why != nil && why.Restoring && !m.list.restoreBegan)
 }
 
 // closedTerminals remembers ids for a while after their terminal is gone, so that a
@@ -426,6 +435,9 @@ func (c *closedTerminals) add(id TerminalID, gen uint64, now time.Time) {
 	if c.at == nil {
 		c.at = map[TerminalID]closedTerminal{}
 	}
+	for len(c.order) > 0 && now.Sub(c.at[c.order[0]].when) > closedFor {
+		c.dropOldest()
+	}
 	t, ok := c.at[id]
 	if !ok {
 		t.when = now
@@ -433,10 +445,14 @@ func (c *closedTerminals) add(id TerminalID, gen uint64, now time.Time) {
 	}
 	t.gen = max(t.gen, gen)
 	c.at[id] = t
-	for len(c.order) > maxClosed || now.Sub(c.at[c.order[0]].when) > closedFor {
-		delete(c.at, c.order[0])
-		c.order = slices.Delete(c.order, 0, 1)
+	if len(c.order) > maxClosed {
+		c.dropOldest()
 	}
+}
+
+func (c *closedTerminals) dropOldest() {
+	delete(c.at, c.order[0])
+	c.order = slices.Delete(c.order, 0, 1)
 }
 
 func (c *closedTerminals) get(id TerminalID, now time.Time) (gen uint64, ok bool) {
@@ -575,7 +591,10 @@ func (m *SessionManager) CloseTerminal(ctx context.Context, id TerminalID) (save
 		return false, ErrTerminalID
 	}
 	for ctx.Err() == nil {
-		gen, wait, err := m.closeTerminal(id)
+		end, gen, wait, err := m.closeTerminal(id)
+		if end != nil {
+			end()
+		}
 		switch {
 		case err != nil && !errors.Is(err, ErrTerminalUnknown):
 			return false, err
@@ -594,32 +613,33 @@ func (m *SessionManager) CloseTerminal(ctx context.Context, id TerminalID) (save
 	return false, ctx.Err()
 }
 
-// closeTerminal is one try: it ends the terminal, or says that it is gone, or gives
-// the end of the open it has to wait for. gen is the save without the terminal.
-func (m *SessionManager) closeTerminal(id TerminalID) (gen uint64, wait <-chan struct{}, err error) {
+// closeTerminal is one try: it takes the terminal out, whose processes the caller then
+// ends with end, or says that it is gone, or gives the end of the open it has to wait
+// for. gen is the save without the terminal.
+func (m *SessionManager) closeTerminal(id TerminalID) (end func(), gen uint64, wait <-chan struct{}, err error) {
 	m.mu.Lock()
-	if err = m.listedLocked(); err != nil {
-		m.mu.Unlock()
-		return 0, nil, err
+	defer m.mu.Unlock()
+	if err := m.listedLocked(); err != nil {
+		return nil, 0, nil, err
 	}
 	s, wait := m.openedLocked(id, false)
-	if s == nil {
-		if wait == nil {
-			if m.restore.forget(id) {
-				gen = m.saver.changed()
-			}
-			now := time.Now()
-			m.list.closed.add(id, gen, now)
-			gen, _ = m.list.closed.get(id, now)
-			err = ErrTerminalUnknown
-		}
-		m.mu.Unlock()
-		return gen, wait, err
+	switch {
+	case s != nil:
+		ending, removed := m.removeLocked(s)
+		return func() { m.endRemoved(s, ending) }, removed, nil, nil
+	case wait != nil:
+		return nil, 0, wait, nil
 	}
-	ending, gen := m.removeLocked(s)
-	m.mu.Unlock()
-	m.endRemoved(s, ending)
-	return gen, nil, nil
+	now := time.Now()
+	gen, known := m.list.closed.get(id, now)
+	switch {
+	case m.restore.forget(id):
+		gen = m.saver.changed()
+	case !known:
+		gen = m.saver.newest() // an older one may hold the terminal
+	}
+	m.list.closed.add(id, gen, now)
+	return nil, gen, nil, ErrTerminalUnknown
 }
 
 // change runs f on the terminal under the lock and gives the list what it changed.

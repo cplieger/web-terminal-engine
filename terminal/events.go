@@ -497,12 +497,13 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 		it.progressValue == tr.lastProgressValue && it.order == tr.lastOrder &&
 		it.activity.State == tr.lastActivity && it.activity.Count == tr.lastActivityCount &&
 		tr.seenSeq == tr.lastSeenSeq && !notifNew && !fresh
+	// Also when a name hides it: whoever takes the name away reads this title at once.
+	tr.lastOSCTitle = it.oscTitle
 	if unchanged && len(it.sound) == 0 {
 		return statusEvent{}, false
 	}
 	tr.numberOccurrence(status, fresh)
 	tr.lastSeenSeq = tr.seenSeq
-	tr.lastOSCTitle = it.oscTitle
 	tr.lastStatus = status
 	tr.lastEndReason = it.endReason
 	tr.lastTitle = title

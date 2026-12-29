@@ -31,9 +31,9 @@ A handler stops in one of two ways:
 
 Each `POST /api/sessions` starts a process, at its first client's size (below). The manager holds one gate before it:
 
-- `WithCreateRate(burst, every)` limits how fast the route creates sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
+- `WithCreateRate(burst, every)` limits how fast the route and `OpenTerminal` create sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
 - `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise.
-- `WithReady(check)` holds the route while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read waits then too.
+- `WithReady(check)` holds the route and `OpenTerminal` while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. The engine also asks it four times a second, so it has to be cheap. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read and `Terminals` wait then too.
 
 `WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for a rule of your own on who may create.
 
@@ -119,7 +119,7 @@ A host with an API of its own can use these calls of the manager in place of the
 | `MoveTerminal(id, before)` | Puts it in front of another terminal, or last. It moves one terminal, so two moves on two devices both count. |
 | `TerminalMessages()` | Returns the messages and sounds of the last minute, each with a number. |
 
-When a call returns, `Terminals` has its change. Each call returns `ErrTerminalsRestoring` until the stored set is back, because an id that is not there yet may be there a moment later. An id closed in the last 10 minutes gives `ErrTerminalUnknown`, so a late repeat of an open does not bring a closed terminal back.
+When a call returns, `Terminals` has its change. Each call but `TerminalMessages` returns `ErrTerminalsRestoring` until the stored set is back, because an id that is not there yet may be there a moment later. The manager has to know that a restore is coming: pass the set as `WithPendingRestore` beside `WithSessionSetSave`, or set `Restoring` in your `WithReady` check. Otherwise the list is empty until you call `RestoreSessionSet`, and a page may open a terminal of its own. An id closed in the last 10 minutes gives `ErrTerminalUnknown`, so a late repeat of an open does not bring a closed terminal back.
 
 `OnTerminals(f)` calls `f` each time the list or the messages changed. Read them again then and send them whole, or tell your pages that they changed and let them read. A page that missed something needs no repair, because the next read has everything. Changes that come while `f` runs give one more call.
 

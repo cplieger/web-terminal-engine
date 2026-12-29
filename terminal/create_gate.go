@@ -48,14 +48,17 @@ type NotReady struct {
 	// RetryAfter is when to ask again; 0 means 5 seconds, or 1 for a bare Restoring.
 	RetryAfter time.Duration
 	// Restoring says that the host has yet to call RestoreSessionSet: GET
-	// /api/sessions/layout waits too, or a page would take the sessions there are for all.
+	// /api/sessions/layout and Terminals wait too, or a page would take the sessions there
+	// are for all.
 	// Without a Message the answer is the one of a running restore.
 	Restoring bool
 }
 
-// WithReady asks check before each POST /api/sessions. While it answers non-nil the route
-// answers 503 with the reason and starts nothing; every other route goes on, so the
-// sessions there are stay in reach. check runs on each request and must not block.
+// WithReady asks check before each POST /api/sessions and each OpenTerminal. While it
+// answers non-nil they start nothing and answer with the reason, the route with 503;
+// everything else goes on, so the sessions there are stay in reach. The status sweep asks
+// it too, four times a second, so that the list says when it is over: check has to be
+// cheap, and one that blocks holds up the status of every session.
 func WithReady(check func() *NotReady) ManagerOption {
 	return func(c *managerConfig) { c.ready = check }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -498,6 +499,12 @@ func TestClosedTerminalsAreForgotten(t *testing.T) {
 	if len(c.at) != 2 || len(c.order) != 2 {
 		t.Errorf("%d ids are kept, want 2: the first one is too old", len(c.at))
 	}
+	var alone closedTerminals
+	alone.add(first, 3, start)
+	alone.add(first, 5, start.Add(closedFor+time.Second)) // a phone that slept closes it again
+	if gen, ok := alone.get(first, start.Add(2*closedFor)); !ok || gen != 5 || len(alone.order) != 1 {
+		t.Errorf("an id closed again after its time: gen %d, remembered %v, %d kept; want it anew", gen, ok, len(alone.order))
+	}
 	for range 2 * maxClosed {
 		c.add(NewTerminalID(), 0, start.Add(closedFor))
 	}
@@ -523,6 +530,9 @@ func TestCloseTerminal_saysWhetherItIsSaved(t *testing.T) {
 		if saved, err := m.CloseTerminal(t.Context(), id); err != nil || saved {
 			t.Errorf("%s with a full disk = saved %v, %v, want not saved", call, saved, err)
 		}
+	}
+	if saved, err := m.CloseTerminal(t.Context(), NewTerminalID()); err != nil || saved {
+		t.Errorf("a close of one the server does not remember = saved %v, %v, want not saved: the file may hold it", saved, err)
 	}
 	l.fail.Store(false)
 	saveAckBound = waitPatience
@@ -588,7 +598,8 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 	t.Parallel()
 	var why atomic.Pointer[NotReady]
 	var broken atomic.Bool
-	m := terminalsManager(t, WithReady(func() *NotReady {
+	logs := &lockedBuffer{}
+	m := terminalsManager(t, WithManagerLogger(slog.New(slog.NewTextHandler(logs, nil))), WithReady(func() *NotReady {
 		if broken.Load() {
 			panic("the host's own fault")
 		}
@@ -616,6 +627,10 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 	refused("installing", 7*time.Second)
 	broken.Store(true)
 	refused(notReadyMessage, notReadyRetry)
+	m.diffStatuses()
+	if n := strings.Count(logs.String(), callbackPanicked); n != 1 {
+		t.Errorf("%d lines tell of the panic, want 1 for all sweeps", n)
+	}
 	broken.Store(false)
 	why.Store(nil)
 	shows("")
@@ -775,6 +790,55 @@ func TestRestoreSessionSet_theOnesLeftForTheNextStart(t *testing.T) {
 	}
 }
 
+// A restore that was stopped before its first entry may run again. A terminal closed in
+// between stays closed.
+func TestRestoreSessionSet_aTerminalClosedBetweenTwoRuns(t *testing.T) {
+	t.Parallel()
+	set := storedTerminals(t, `{"alias":"a"}`, `{"alias":"b"}`)
+	ids := storedIDs(set)
+	m := terminalsManager(t, WithPendingRestore(&set), WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil))
+	restore := func(ctx context.Context) error {
+		_, err := m.RestoreSessionSet(ctx, &set, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) { return CreateSpec{}, true })
+		return err
+	}
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := restore(over); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a restore whose time is over = %v", err)
+	}
+	if saved, err := m.CloseTerminal(t.Context(), ids[0]); !errors.Is(err, ErrTerminalUnknown) || !saved {
+		t.Fatalf("CloseTerminal = saved %v, %v, want saved and %v", saved, err, ErrTerminalUnknown)
+	}
+	if err := restore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := m.Terminals(); err != nil || !slices.Equal(terminalIDs(list), ids[1:]) {
+		t.Errorf("after the second run there are %v (%v), want %v", terminalIDs(list), err, ids[1:])
+	}
+}
+
+// The host says "still to restore" until it has called the restore, and a sweep may have
+// asked it just before. The list does not go back to waiting for that.
+func TestTerminals_theHostHasYetToRestore(t *testing.T) {
+	t.Parallel()
+	m := terminalsManager(t, WithReady(func() *NotReady { return &NotReady{Restoring: true} }))
+	m.stopSweep()
+	m.diffStatuses()
+	if _, err := m.Terminals(); !errors.Is(err, ErrTerminalsRestoring) {
+		t.Errorf("before the restore Terminals = %v, want %v", err, ErrTerminalsRestoring)
+	}
+	set := SessionSet{Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "a"}}}
+	if _, err := m.RestoreSessionSet(t.Context(), &set, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) { return CreateSpec{}, true }); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if list, err := m.Terminals(); err != nil || len(list.Terminals) != 1 {
+			t.Errorf("after the restore Terminals = %+v, %v, want the one", list, err)
+		}
+		m.diffStatuses()
+	}
+}
+
 // While a saved terminal waits for the next start, the saved set keeps its place and
 // still takes the order a person gives the others.
 func TestMoveTerminal_isSavedBesideAWaitingOne(t *testing.T) {
@@ -795,6 +859,34 @@ func TestMoveTerminal_isSavedBesideAWaitingOne(t *testing.T) {
 	set, _ = l.last()
 	if got, want := storedIDs(set), []TerminalID{ids[1], ids[0], ids[2]}; !slices.Equal(got, want) {
 		t.Errorf("the saved set holds %v, want %v", got, want)
+	}
+}
+
+// A name hides the program's title. Whoever takes it away reads the title of now.
+func TestNameTerminal_theTitleBehindItIsToday(t *testing.T) {
+	t.Parallel()
+	m := terminalsManager(t)
+	m.stopSweep()
+	id := openTerminal(t, m)
+	h := terminalHandler(t, m, id)
+	h.handlePTYData([]byte("\x1b]2;old\x07"))
+	m.diffStatuses()
+	for _, step := range []struct{ name, want string }{{"", "old"}, {"mine", "mine"}} {
+		if err := m.NameTerminal(id, step.name); err != nil {
+			t.Fatal(err)
+		}
+		if got := terminalsNow(t, m)[0].Title; got != step.want {
+			t.Errorf("named %q the terminal is called %q, want %q", step.name, got, step.want)
+		}
+	}
+	m.diffStatuses()
+	h.handlePTYData([]byte("\x1b]2;new\x07"))
+	m.diffStatuses()
+	if err := m.NameTerminal(id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := terminalsNow(t, m)[0].Title; got != "new" {
+		t.Errorf("without its name the terminal is called %q, want %q", got, "new")
 	}
 }
 

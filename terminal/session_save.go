@@ -118,6 +118,15 @@ func (s *sessionSaver) changed() uint64 {
 	return gen
 }
 
+// newest returns the gen of the last change, 0 without a saver: a save covering it holds
+// what there is now.
+func (s *sessionSaver) newest() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.gen.Load()
+}
+
 // removedSession records a session's removal as changed does; once a save
 // covering it returns nil, r reports no record. Called under the lock that
 // removed the session, so a capture covering the gen cannot hold it.
@@ -442,6 +451,17 @@ func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint6
 		deferred: make([]bool, len(entries)), trusted: trusted, layout: layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}
+}
+
+// overEntry reports whether entry i, planned, has nothing to bring back: it ended and
+// left no record, or was closed before the restore reached it.
+func (m *SessionManager) overEntry(p *restoreProgress, i int, planned *SessionSetEntry) bool {
+	if planned.Exited && planned.ProgramResume == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return p.created[i] != nil
 }
 
 // passRestoreEntry records that the restore passed entry i without a session.

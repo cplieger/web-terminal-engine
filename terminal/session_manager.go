@@ -316,6 +316,7 @@ type SessionManager struct {
 	classifier   func(string) (string, bool)
 	// activityPanicked is set once activity's first panic is logged.
 	activityPanicked atomic.Bool
+	readyPanicked    atomic.Bool // the same for ready
 	// activity is the consumer's source (nil when unset). Set once in
 	// NewSessionManager and never mutated, which is what makes the lock-free read
 	// in diffStatuses phase 2 safe.
@@ -636,7 +637,6 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	if onInsert != nil {
 		onInsert(id, h)
 	}
-	m.openedBuildingLocked(b)
 	m.mu.Unlock()
 	m.saver.changed()
 	if from == createByRoute {

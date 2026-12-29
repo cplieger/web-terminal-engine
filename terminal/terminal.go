@@ -33,9 +33,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/jsonx/v2"
-	"github.com/cplieger/go/ratelimit"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/jsonx"
+	"github.com/cplieger/go/core/ratelimit"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 	"github.com/creack/pty"
 )

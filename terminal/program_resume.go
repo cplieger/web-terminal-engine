@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/go/core/jsonx"
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 

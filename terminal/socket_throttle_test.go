@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/ratelimit"
+	"github.com/cplieger/go/core/ratelimit"
 )
 
 // Each socket throttle has its own burst and refill period, starts full, and

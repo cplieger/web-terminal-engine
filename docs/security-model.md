@@ -55,7 +55,7 @@ hosts, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", []string{"termina
 if len(refused.Setting) > 0 {
 	log.Printf("ALLOWED_HOSTS: entries %v are no host names", refused.Setting)
 }
-err := http.ListenAndServe("127.0.0.1:7681", hosts.Middleware()(mux))
+err := http.ListenAndServe("127.0.0.1:7681", hosts.Middleware(httpserver.WriteError)(mux))
 ```
 
 `WithDirectHosts(true)` also admits an IP address and `localhost`, which no website can point elsewhere. Any other name gets `403` with the code `host_not_allowed`, on the WebSocket, the REST routes and the status stream alike.

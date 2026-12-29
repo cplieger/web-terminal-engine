@@ -672,7 +672,7 @@ func TestHostCheckInFrontStopsRebinding(t *testing.T) {
 	if len(refused.Setting) > 0 {
 		t.Fatalf("ParseHostSetting refused entries %v", refused.Setting)
 	}
-	app := hosts.Middleware()(mux)
+	app := hosts.Middleware(httpserver.WriteError)(mux)
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, WSPath + "?session=0123"},
 		{http.MethodPost, SessionsPath},

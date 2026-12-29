@@ -254,7 +254,7 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 }
 
 // Calls that come while the first one is between its first step and its insert wait
-// for it: a repeat and an ifNone get its terminal, a close ends it. Serial: the hook
+// for it: a repeat and an ifNone get its terminal. Serial: the hook
 // is the package's.
 func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 	m := terminalsManager(t)

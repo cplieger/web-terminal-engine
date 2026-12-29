@@ -201,8 +201,8 @@ func WithMaxSessions(n int) ManagerOption {
 	return func(c *managerConfig) { c.maxSessions = max(n, 0) }
 }
 
-// WithIdleReaper enables the ownership-keyed idle reaper: when no client (WS or
-// status stream) has been connected to the manager for d, all sessions are
+// WithIdleReaper enables the ownership-keyed idle reaper: when no client (WS,
+// status stream or PageOpen) has been connected to the manager for d, all sessions are
 // reaped (the operator's browser closed without deleting them). Zero (the
 // default) disables reaping. This is keyed on client presence, not on a
 // per-session socket, so a backgrounded tab with no live socket is not reaped
@@ -1855,6 +1855,14 @@ func (m *SessionManager) clientConnected() {
 	m.mu.Lock()
 	m.activeClients++
 	m.mu.Unlock()
+}
+
+// PageOpen counts a page that shows the terminals as a client until end is called, so
+// that the idle reaper (WithIdleReaper) takes none from it. The WebSocket and the
+// status stream count themselves.
+func (m *SessionManager) PageOpen() (end func()) {
+	m.clientConnected()
+	return sync.OnceFunc(m.clientDisconnected)
 }
 
 // clientDisconnected records a client leaving; when the last one leaves, the

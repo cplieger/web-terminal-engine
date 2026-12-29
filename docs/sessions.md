@@ -104,6 +104,29 @@ A client reads the layout once at load, and the status stream does not carry lay
 
 While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layout` answer 503 with `Retry-After: 1` and the code `session_restoring`, whose message is `RestoringMessage`. The list, the status stream and every `PUT` route keep working. A client that waits for the layout read to succeed and lists afterwards sees the whole restored set.
 
+## Terminals with a lasting id
+
+A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is public: nothing attaches with it.
+
+| Call | What it does |
+| --- | --- |
+| `Terminals()` | Returns the whole list in the order every page shows, and why no terminal can be opened yet, if so. |
+| `OpenTerminal(ctx, id, ifNone)` | Opens a terminal under `id`. A repeat gives the same terminal, also while the first call is under way. With `ifNone` it opens one only when none lives, and returns the first living one otherwise. |
+| `CloseTerminal(ctx, id)` | Ends the terminal. `saved` says whether the stored set is without it. |
+| `NameTerminal(id, name)` | Sets the name a person gave it. An empty name gives the automatic title back. |
+| `HintTerminal(id, hint)` | Sets a client's guess at a title, the third source under [Titles](#titles). |
+| `SeenTerminal(id, program, seq)` | Says that somebody has seen the terminal up to `StatusSeq`. For a program that is no longer there it changes nothing. |
+| `MoveTerminal(id, before)` | Puts it in front of another terminal, or last. It moves one terminal, so two moves on two devices both count. |
+| `TerminalMessages()` | Returns the messages and sounds of the last minute, each with a number. |
+
+When a call returns, `Terminals` has its change. Each call returns `ErrTerminalsRestoring` until the stored set is back, because an id that is not there yet may be there a moment later. An id closed in the last 10 minutes gives `ErrTerminalUnknown`, so a late repeat of an open does not bring a closed terminal back.
+
+`OnTerminals(f)` calls `f` each time the list or the messages changed. Read them again then and send them whole, or tell your pages that they changed and let them read. A page that missed something needs no repair, because the next read has everything. Changes that come while `f` runs give one more call.
+
+A message (`OSC 9`) or a sound (`DECPS`) is said once and belongs to no state, so it has a list of its own. Every message has the number after the one before it, and `Last` is the newest. A page remembers `Last` at its first read and shows only what comes after it. `Run` changes when the server starts, and the numbers begin again with it.
+
+`PageOpen()` counts a page as a client until you call the function it returns. Call it for a page that shows the list and holds no WebSocket, or the idle reaper ends its terminals.
+
 ## Saving and restoring the session set
 
 Sessions end when the server stops. [Restoring sessions](session-restore.md) covers how a host saves the session set and brings it back after a restart. A session built with `WithProgramResume(true)` also keeps the command its program reports over `OSC 7577`, which a host can save with the set and resume. [Program resume](program-resume.md) covers the reports, the records and their lifetime.

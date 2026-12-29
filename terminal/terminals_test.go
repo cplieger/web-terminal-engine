@@ -798,6 +798,29 @@ func TestMoveTerminal_isSavedBesideAWaitingOne(t *testing.T) {
 	}
 }
 
+// Two pages show the terminals and hold no socket: both have to go before the idle time
+// counts, and one that ends twice does not take the other's place.
+func TestPageOpen_keepsTheTerminals(t *testing.T) {
+	t.Parallel()
+	m := terminalsManager(t, WithIdleReaper(time.Hour))
+	openTerminal(t, m)
+	idle := func() int {
+		m.forceIdleSince(time.Now().Add(-2 * time.Hour))
+		m.maybeReap()
+		return len(terminalsNow(t, m))
+	}
+	first, second := m.PageOpen(), m.PageOpen()
+	first()
+	first()
+	if n := idle(); n != 1 {
+		t.Errorf("%d terminals are left while a page is open, want 1", n)
+	}
+	second()
+	if n := idle(); n != 0 {
+		t.Errorf("%d terminals are left when no page has been open for the idle time, want none", n)
+	}
+}
+
 // Only what a reader of the tabs may see stands in a row, its texts are bounded, and
 // an end is shown with its reason, from the sweep that saw it.
 func TestTerminal_row(t *testing.T) {

@@ -94,75 +94,30 @@ type Terminal struct {
 	ReportsActivity bool
 }
 
-// Stand says which state of the list a change stands in. Every change raises Rev by
-// one, under one lock; Run is made anew when the server starts, and Rev with it.
-type Stand struct {
-	Run string
-	Rev uint64
-}
-
 // Terminals is the whole list at one moment, in the order every page shows.
 type Terminals struct {
-	Stand
 	// NotReady says why no terminal can be opened yet (WithReady), "" when one can.
 	NotReady  string
 	Terminals []Terminal
 }
 
-// TerminalsChange is what the step to its Rev changed.
-type TerminalsChange struct {
-	Stand
-	Changed []Terminal // each whole
-	Gone    []TerminalID
-	// Order is all of them in their new order, nil when neither it nor the set changed.
-	Order []TerminalID
-	// NotReady is Terminals.NotReady from now on, nil when that did not change.
-	NotReady *string
+// TerminalMessage is what a program said once: a message (OSC 9) or a sound (DECPS).
+// It is for those who may read the screen, since the text is the program's own.
+type TerminalMessage struct { //nolint:revive // beside Terminal
+	At     time.Time
+	ID     TerminalID
+	Text   string         // "" for a sound
+	Notes  []vt.SoundNote // nil for a message
+	Number uint64         // one more than that of the message before
 }
 
-// TerminalNotice is a message of the program (OSC 9), sent once and never again. Its
-// text is the program's own, for those who may read the screen.
-type TerminalNotice struct { //nolint:revive // beside Terminal
-	ID   TerminalID
-	Text string
-}
-
-// TerminalSound is what the program asked to be played (DECPS), sent once.
-type TerminalSound struct { //nolint:revive // beside Terminal
-	ID    TerminalID
-	Notes []vt.SoundNote
-}
-
-// TerminalsEvent is one step of a TerminalsFeed; exactly one of its parts is set.
-type TerminalsEvent struct {
-	List   *Terminals // replaces all that came before
-	Change *TerminalsChange
-	Notice *TerminalNotice
-	Sound  *TerminalSound
-	// Waiting says that saved terminals come back, so the list is not complete yet. A
-	// List follows.
-	Waiting bool
-}
-
-// clone is ev with memory of its own.
-func (ev *TerminalsEvent) clone() TerminalsEvent {
-	out := TerminalsEvent{Waiting: ev.Waiting}
-	if l := ev.List; l != nil {
-		own := *l
-		own.Terminals = slices.Clone(l.Terminals)
-		out.List = &own
-	}
-	if c := ev.Change; c != nil {
-		own := *c
-		own.Changed, own.Gone, own.Order = slices.Clone(c.Changed), slices.Clone(c.Gone), slices.Clone(c.Order)
-		own.NotReady = clonePtr(c.NotReady)
-		out.Change = &own
-	}
-	if s := ev.Sound; s != nil {
-		out.Sound = &TerminalSound{ID: s.ID, Notes: slices.Clone(s.Notes)}
-	}
-	out.Notice = clonePtr(ev.Notice)
-	return out
+// TerminalMessages is what the programs said in the last minute, oldest first. A page
+// that knows the number of the last one it showed finds what is new to it.
+type TerminalMessages struct { //nolint:revive // beside Terminals
+	// Run is made anew when the server starts, and the numbers begin anew with it.
+	Run      string
+	Messages []TerminalMessage
+	Last     uint64 // the newest number of the run, also when its message is no longer kept
 }
 
 // The refusals of a call for one terminal.
@@ -200,15 +155,16 @@ func (e *RetryError) Error() string {
 
 func (e *RetryError) Unwrap() error { return e.Err }
 
-// terminalList is the list as it was last given out. Guarded by the manager's mu.
+// terminalList is what the pages can read of the terminals. Guarded by the manager's
+// mu.
 type terminalList struct {
-	rows     map[TerminalID]Terminal
-	feeds    map[*TerminalsFeed]struct{}
+	watchers map[*terminalsWatcher]struct{}
 	closed   closedTerminals
 	run      string
 	notReady string
-	order    []TerminalID
-	rev      uint64
+	rows     []Terminal
+	messages []TerminalMessage
+	last     uint64
 	// waiting holds the list back: a pending or running restore, or a host that has
 	// not been asked yet or says it still has to restore.
 	waiting, hostWaiting bool
@@ -216,28 +172,12 @@ type terminalList struct {
 
 func newTerminalList(waiting, hostWaiting bool) terminalList {
 	return terminalList{
-		run: string(NewTerminalID()), rows: map[TerminalID]Terminal{},
-		feeds: map[*TerminalsFeed]struct{}{}, waiting: waiting, hostWaiting: hostWaiting,
+		run: string(NewTerminalID()), watchers: map[*terminalsWatcher]struct{}{},
+		waiting: waiting, hostWaiting: hostWaiting,
 	}
 }
 
 func (l *terminalList) complete() bool { return !l.waiting && !l.hostWaiting }
-
-func (l *terminalList) stand() Stand { return Stand{Run: l.run, Rev: l.rev} }
-
-func (l *terminalList) whole() Terminals {
-	rows := make([]Terminal, len(l.order))
-	for i, id := range l.order {
-		rows[i] = l.rows[id]
-	}
-	return Terminals{Stand: l.stand(), NotReady: l.notReady, Terminals: rows}
-}
-
-func (l *terminalList) send(ev *TerminalsEvent) {
-	for f := range l.feeds {
-		f.offer(ev)
-	}
-}
 
 // listedLocked refuses a call for the list while it has none to give. Caller holds
 // m.mu.
@@ -258,156 +198,93 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 	if err := m.listedLocked(); err != nil {
 		return Terminals{}, err
 	}
-	return m.list.whole(), nil
+	return Terminals{NotReady: m.list.notReady, Terminals: slices.Clone(m.list.rows)}, nil
 }
 
-// feedEvents is how many steps a TerminalsFeed keeps for a reader that is behind.
-const feedEvents = 256
-
-// TerminalsFeed gives its reader the list and then every step, in order and without a
-// gap. A reader that falls behind loses steps and gets the whole list again instead;
-// messages and sounds of that time are lost to it. One goroutine reads it.
-type TerminalsFeed struct { //nolint:revive // beside Terminals
-	m    *SessionManager
-	wake chan struct{} // one slot
-	// events and behind are guarded by the manager's mu. behind asks for the whole
-	// list, as at the start.
-	events []TerminalsEvent
-	behind bool
+// terminalsWatcher is one OnTerminals. Its fields are guarded by the manager's mu,
+// and wake closes when it leaves the manager's set.
+type terminalsWatcher struct {
+	wake           chan struct{} // one slot
+	list, messages bool
 }
 
-// FollowTerminals starts a feed. Stop ends it.
-func (m *SessionManager) FollowTerminals() *TerminalsFeed {
-	f := &TerminalsFeed{m: m, wake: make(chan struct{}, 1), behind: true}
+// OnTerminals calls f after the list changed (Terminals), the messages
+// (TerminalMessages), or both, once everybody can read it. What changes while f runs
+// gives one more call. f runs on a goroutine of its own, so it holds up nobody, and a
+// panic in it is logged and ends nothing.
+//
+// stop ends it: what changed until then is told, and stop returns when the last call
+// of f has. f does not call it. Shutdown ends it in the same way and waits for none;
+// what it takes down is no change, since the terminals are not gone for good.
+func (m *SessionManager) OnTerminals(f func(list, messages bool)) (stop func()) {
+	w := &terminalsWatcher{wake: make(chan struct{}, 1)}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.list.feeds[f] = struct{}{}
-	return f
-}
-
-// Stop ends the feed's part in the list; a Next that waits goes on waiting for its ctx.
-func (f *TerminalsFeed) Stop() {
-	f.m.mu.Lock()
-	defer f.m.mu.Unlock()
-	delete(f.m.list.feeds, f)
-	f.events = nil
-}
-
-// Next waits for the next step. It returns ErrManagerClosed after Shutdown: the
-// terminals are not gone then, so no step says so.
-func (f *TerminalsFeed) Next(ctx context.Context) (TerminalsEvent, error) {
-	for {
-		if ev, ok, err := f.take(); ok || err != nil {
-			return ev, err
+	m.list.watchers[w] = struct{}{}
+	if m.closed {
+		m.unwatchLocked(w)
+	}
+	m.mu.Unlock()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for range w.wake {
+			m.mu.Lock()
+			list, messages := w.list, w.messages
+			w.list, w.messages = false, false
+			m.mu.Unlock()
+			callback("on_terminals", func() { f(list, messages) }, func(attrs ...any) { m.logger.Error(callbackPanicked, attrs...) })
 		}
+	}()
+	return func() {
+		m.mu.Lock()
+		m.unwatchLocked(w)
+		m.mu.Unlock()
+		<-ended
+	}
+}
+
+func (m *SessionManager) unwatchLocked(w *terminalsWatcher) {
+	if _, ok := m.list.watchers[w]; ok {
+		delete(m.list.watchers, w)
+		close(w.wake)
+	}
+}
+
+// movedLocked tells the watchers. Caller holds m.mu.
+func (m *SessionManager) movedLocked(list, messages bool) {
+	for w := range m.list.watchers {
+		w.list, w.messages = w.list || list, w.messages || messages
 		select {
-		case <-f.wake:
-		case <-ctx.Done():
-			return TerminalsEvent{}, ctx.Err()
+		case w.wake <- struct{}{}:
+		default:
 		}
 	}
 }
 
-func (f *TerminalsFeed) take() (ev TerminalsEvent, ok bool, err error) {
-	f.m.mu.Lock()
-	defer f.m.mu.Unlock()
-	switch l := &f.m.list; {
-	case f.m.closed:
-		return TerminalsEvent{}, false, ErrManagerClosed
-	case f.behind && !l.complete():
-		f.behind = false
-		return TerminalsEvent{Waiting: true}, true, nil
-	case f.behind:
-		f.behind = false
-		return TerminalsEvent{List: new(l.whole())}, true, nil
-	case len(f.events) == 0:
-		return TerminalsEvent{}, false, nil
-	}
-	ev = f.events[0]
-	f.events = slices.Delete(f.events, 0, 1)
-	return ev, true, nil
-}
-
-// offer queues ev without waiting. Caller holds the manager's mu.
-func (f *TerminalsFeed) offer(ev *TerminalsEvent) {
-	switch {
-	case f.behind:
-	case len(f.events) >= feedEvents:
-		f.events, f.behind = nil, true
-	default:
-		f.events = append(f.events, ev.clone())
-	}
-	f.signal()
-}
-
-func (f *TerminalsFeed) signal() {
-	select {
-	case f.wake <- struct{}{}:
-	default:
-	}
-}
-
-// publishLocked gives out what changed since the last time as one step. Every
-// change of the list calls it in the same hold of m.mu, so the steps go out in the
-// order of their numbers. Caller holds m.mu.
+// publishLocked makes the terminals of now the list. Every change of one calls it in
+// the same hold of m.mu, so whoever was answered reads the change. Caller holds m.mu.
 func (m *SessionManager) publishLocked() {
 	if m.listedLocked() != nil {
-		return // after a Shutdown too: its empty set is no terminal's end
+		return
 	}
-	if step := m.commitLocked(); step != nil {
-		m.list.send(&TerminalsEvent{Change: step})
+	rows := make([]Terminal, len(m.order))
+	for i, id := range m.order {
+		rows[i] = m.terminalLocked(m.sessions[id])
 	}
+	if m.notReady == m.list.notReady && slices.Equal(rows, m.list.rows) {
+		return
+	}
+	m.list.rows, m.list.notReady = rows, m.notReady
+	m.movedLocked(true, false)
 }
 
-// commitLocked makes today's terminals the list and returns the step to it, nil when
-// nothing changed. Caller holds m.mu.
-func (m *SessionManager) commitLocked() *TerminalsChange {
-	l := &m.list
-	step := &TerminalsChange{}
-	order := make([]TerminalID, 0, len(m.order))
-	rows := make(map[TerminalID]Terminal, len(m.order))
-	for _, id := range m.order {
-		s := m.sessions[id]
-		row := m.terminalLocked(s)
-		rows[s.terminal] = row
-		order = append(order, s.terminal)
-		if old, ok := l.rows[s.terminal]; !ok || row != old {
-			step.Changed = append(step.Changed, row)
-		}
-	}
-	for _, id := range l.order {
-		if _, ok := rows[id]; !ok {
-			step.Gone = append(step.Gone, id)
-		}
-	}
-	if !slices.Equal(order, l.order) {
-		step.Order = order
-	}
-	if m.notReady != l.notReady {
-		step.NotReady = new(m.notReady)
-	}
-	if step.Changed == nil && step.Gone == nil && step.Order == nil && step.NotReady == nil {
-		return nil
-	}
-	l.rows, l.order, l.notReady = rows, order, m.notReady
-	l.rev++
-	step.Stand = l.stand()
-	return step
-}
-
-// waitLocked holds the list back or lets it go. Going back to waiting says so, and
-// the end of it gives out the whole list. Caller holds m.mu.
+// waitLocked holds the list back or lets it go. Caller holds m.mu.
 func (m *SessionManager) waitLocked(waiting, hostWaiting bool) {
-	l := &m.list
-	was := l.complete()
-	l.waiting, l.hostWaiting = waiting, hostWaiting
-	switch now := l.complete(); {
-	case m.closed:
-	case was && !now:
-		l.send(&TerminalsEvent{Waiting: true})
-	case now && !was:
-		m.commitLocked()
-		l.send(&TerminalsEvent{List: new(l.whole())})
+	was := m.list.complete()
+	m.list.waiting, m.list.hostWaiting = waiting, hostWaiting
+	if m.list.complete() != was {
+		m.publishLocked()
+		m.movedLocked(true, false)
 	}
 }
 
@@ -424,8 +301,7 @@ func (m *SessionManager) terminalLocked(s *session) Terminal {
 	}
 }
 
-// maxRowRunes bounds each text of a row, so the whole list stays small enough for one
-// frame. A name is never longer.
+// maxRowRunes bounds each text of a row. A name is never longer.
 const maxRowRunes = maxPinnedTitleRunes
 
 func rowText(s string) string {
@@ -439,12 +315,15 @@ func rowText(s string) string {
 	return s
 }
 
-// sendOnceLocked gives the messages and sounds of a sweep to the feeds, after the
-// step with the status they belong to. Caller holds m.mu.
-func (m *SessionManager) sendOnceLocked(events []statusEvent) {
-	if m.listedLocked() != nil {
-		return
-	}
+const (
+	messagesFor = time.Minute
+	maxMessages = 100
+)
+
+// sayLocked keeps what the programs said in a sweep, after the list has the state it
+// belongs to. Caller holds m.mu.
+func (m *SessionManager) sayLocked(events []statusEvent, now time.Time) {
+	before := m.list.last
 	for i := range events {
 		ev := &events[i]
 		s := m.sessions[ev.ID]
@@ -452,16 +331,51 @@ func (m *SessionManager) sendOnceLocked(events []statusEvent) {
 			continue
 		}
 		if ev.Notification != "" {
-			m.list.send(&TerminalsEvent{Notice: &TerminalNotice{ID: s.terminal, Text: ev.Notification}})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Text: ev.Notification})
 		}
 		if len(ev.Sound) > 0 {
 			notes := make([]vt.SoundNote, len(ev.Sound))
 			for k, n := range ev.Sound {
 				notes[k] = vt.SoundNote{Volume: n.Volume, Duration: n.Duration, Note: n.Note}
 			}
-			m.list.send(&TerminalsEvent{Sound: &TerminalSound{ID: s.terminal, Notes: notes}})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Notes: notes})
 		}
 	}
+	if m.list.last != before {
+		m.movedLocked(false, true)
+	}
+}
+
+func (l *terminalList) say(msg *TerminalMessage) {
+	l.last++
+	msg.Number = l.last
+	l.messages = append(l.fresh(msg.At), *msg)
+	if over := len(l.messages) - maxMessages; over > 0 {
+		l.messages = slices.Delete(l.messages, 0, over)
+	}
+}
+
+// fresh returns the messages that are not too old at now.
+func (l *terminalList) fresh(now time.Time) []TerminalMessage {
+	i := slices.IndexFunc(l.messages, func(m TerminalMessage) bool { return now.Sub(m.At) <= messagesFor })
+	if i < 0 {
+		return nil
+	}
+	return l.messages[i:]
+}
+
+// TerminalMessages returns what the programs said in the last minute.
+func (m *SessionManager) TerminalMessages() (TerminalMessages, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return TerminalMessages{}, ErrManagerClosed
+	}
+	kept := slices.Clone(m.list.fresh(time.Now()))
+	for i := range kept {
+		kept[i].Notes = slices.Clone(kept[i].Notes)
+	}
+	return TerminalMessages{Run: m.list.run, Messages: kept, Last: m.list.last}, nil
 }
 
 // askReady asks the host why no terminal can be opened yet, nil when one can. No lock
@@ -536,46 +450,45 @@ func (c *closedTerminals) get(id TerminalID, now time.Time) (gen uint64, ok bool
 // returns the first living one otherwise. An id closed a short while ago gives
 // ErrTerminalUnknown. While the host is not ready, or when terminals are opened too
 // fast, it is refused with a RetryError; at the limit with ErrSessionLimit.
-func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, Stand, error) {
+func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, error) {
 	if !id.Valid() {
-		return "", Stand{}, ErrTerminalID
+		return "", ErrTerminalID
 	}
 	unready := m.askReady()
 	for ctx.Err() == nil {
-		opened, stand, wait, err := m.tryOpen(id, ifNone, unready)
+		opened, wait, err := m.tryOpen(id, ifNone, unready)
 		if err != nil || wait == nil {
-			return opened, stand, err
+			return opened, err
 		}
 		select {
 		case <-wait:
 		case <-ctx.Done():
 		}
 	}
-	return "", Stand{}, ctx.Err()
+	return "", ctx.Err()
 }
 
 // tryOpen is one try: it opens the terminal or finds it, or gives the end of the open
 // it has to wait for.
-func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened TerminalID, stand Stand, wait <-chan struct{}, err error) {
-	_, err = m.createWith(CreateSpec{}, createByRoute,
-		func(SessionID, *Handler) { opened, stand = id, m.list.stand() },
-		func() (TerminalID, error) {
-			if refused := m.admitLocked(id); refused != nil {
-				return "", refused
-			}
-			var there *session
-			if there, wait = m.openedLocked(id, ifNone); there != nil {
-				opened, stand = there.terminal, m.list.stand()
-			}
-			if there != nil || wait != nil {
-				return "", errOpened
-			}
-			return id, notReadyError(unready)
-		})
+func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened TerminalID, wait <-chan struct{}, err error) {
+	opened = id
+	_, err = m.createWith(CreateSpec{}, createByRoute, nil, func() (TerminalID, error) {
+		if refused := m.admitLocked(id); refused != nil {
+			return "", refused
+		}
+		var there *session
+		if there, wait = m.openedLocked(id, ifNone); there != nil {
+			opened = there.terminal
+		}
+		if there != nil || wait != nil {
+			return "", errOpened
+		}
+		return id, notReadyError(unready)
+	})
 	if err != nil && !errors.Is(err, errOpened) {
-		return "", Stand{}, nil, m.openRefusal(err)
+		return "", nil, m.openRefusal(err)
 	}
-	return opened, stand, wait, nil
+	return opened, wait, nil
 }
 
 // errOpened ends an open that found its terminal, or another call opening it.
@@ -657,37 +570,37 @@ func (m *SessionManager) byTerminalLocked(id TerminalID) *session {
 // so that a restart cannot bring it back; a repeat says it again. ErrTerminalUnknown
 // means that it is gone, from the saved set too, and that a late open under id will
 // not bring it back.
-func (m *SessionManager) CloseTerminal(ctx context.Context, id TerminalID) (stand Stand, saved bool, err error) {
+func (m *SessionManager) CloseTerminal(ctx context.Context, id TerminalID) (saved bool, err error) {
 	if !id.Valid() {
-		return Stand{}, false, ErrTerminalID
+		return false, ErrTerminalID
 	}
 	for ctx.Err() == nil {
-		stand, gen, wait, err := m.closeTerminal(id)
+		gen, wait, err := m.closeTerminal(id)
 		switch {
 		case err != nil && !errors.Is(err, ErrTerminalUnknown):
-			return Stand{}, false, err
+			return false, err
 		case wait == nil:
 			saved := m.saver.awaitSaved(ctx, gen)
 			if !saved {
 				err = nil // not gone for good
 			}
-			return stand, saved, err
+			return saved, err
 		}
 		select {
 		case <-wait:
 		case <-ctx.Done():
 		}
 	}
-	return Stand{}, false, ctx.Err()
+	return false, ctx.Err()
 }
 
 // closeTerminal is one try: it ends the terminal, or says that it is gone, or gives
 // the end of the open it has to wait for. gen is the save without the terminal.
-func (m *SessionManager) closeTerminal(id TerminalID) (stand Stand, gen uint64, wait <-chan struct{}, err error) {
+func (m *SessionManager) closeTerminal(id TerminalID) (gen uint64, wait <-chan struct{}, err error) {
 	m.mu.Lock()
 	if err = m.listedLocked(); err != nil {
 		m.mu.Unlock()
-		return Stand{}, 0, nil, err
+		return 0, nil, err
 	}
 	s, wait := m.openedLocked(id, false)
 	if s == nil {
@@ -698,42 +611,41 @@ func (m *SessionManager) closeTerminal(id TerminalID) (stand Stand, gen uint64, 
 			now := time.Now()
 			m.list.closed.add(id, gen, now)
 			gen, _ = m.list.closed.get(id, now)
-			stand, err = m.list.stand(), ErrTerminalUnknown
+			err = ErrTerminalUnknown
 		}
 		m.mu.Unlock()
-		return stand, gen, wait, err
+		return gen, wait, err
 	}
 	ending, gen := m.removeLocked(s)
-	stand = m.list.stand()
 	m.mu.Unlock()
 	m.endRemoved(s, ending)
-	return stand, gen, nil, nil
+	return gen, nil, nil
 }
 
-// change runs f on the terminal under the lock and gives out what it changed.
-func (m *SessionManager) change(id TerminalID, f func(*session) error) (Stand, error) {
+// change runs f on the terminal under the lock and gives the list what it changed.
+func (m *SessionManager) change(id TerminalID, f func(*session) error) error {
 	if !id.Valid() {
-		return Stand{}, ErrTerminalID
+		return ErrTerminalID
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.listedLocked(); err != nil {
-		return Stand{}, err
+		return err
 	}
 	s := m.byTerminalLocked(id)
 	if s == nil {
-		return Stand{}, ErrTerminalUnknown
+		return ErrTerminalUnknown
 	}
 	if err := f(s); err != nil {
-		return Stand{}, err
+		return err
 	}
 	m.publishLocked()
-	return m.list.stand(), nil
+	return nil
 }
 
 // NameTerminal sets the name a person gave the terminal, which goes before every
 // other title; "" gives the automatic title back.
-func (m *SessionManager) NameTerminal(id TerminalID, name string) (Stand, error) {
+func (m *SessionManager) NameTerminal(id TerminalID, name string) error {
 	return m.change(id, func(s *session) error {
 		s.pinnedTitle = sanitizeTitle(name, maxPinnedTitleRunes)
 		m.saver.changed()
@@ -743,7 +655,7 @@ func (m *SessionManager) NameTerminal(id TerminalID, name string) (Stand, error)
 
 // HintTerminal sets a client's guess at a title, shown while there is neither a name
 // nor a title of the program.
-func (m *SessionManager) HintTerminal(id TerminalID, hint string) (Stand, error) {
+func (m *SessionManager) HintTerminal(id TerminalID, hint string) error {
 	return m.change(id, func(s *session) error {
 		s.clientTitle = sanitizeTitle(hint, maxClientTitleRunes)
 		return nil
@@ -753,7 +665,7 @@ func (m *SessionManager) HintTerminal(id TerminalID, hint string) (Stand, error)
 // SeenTerminal says that somebody has seen the terminal up to seq of program
 // (Terminal.StatusSeq). The mark only rises, never past the newest occurrence; for
 // another program than today's it changes nothing.
-func (m *SessionManager) SeenTerminal(id TerminalID, program string, seq uint64) (Stand, error) {
+func (m *SessionManager) SeenTerminal(id TerminalID, program string, seq uint64) error {
 	return m.change(id, func(s *session) error {
 		if tr := m.trackers[s.id]; tr != nil && program == s.program {
 			tr.seenSeq = max(tr.seenSeq, min(seq, tr.statusSeq))
@@ -764,7 +676,7 @@ func (m *SessionManager) SeenTerminal(id TerminalID, program string, seq uint64)
 
 // MoveTerminal puts the terminal in front of another one, or last when before is "".
 // It is one move and not the whole order, so two moves on two devices both count.
-func (m *SessionManager) MoveTerminal(id, before TerminalID) (Stand, error) {
+func (m *SessionManager) MoveTerminal(id, before TerminalID) error {
 	return m.change(id, func(s *session) error {
 		if before == id {
 			return nil

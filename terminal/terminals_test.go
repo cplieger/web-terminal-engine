@@ -15,101 +15,49 @@ import (
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
 
-// terminalsPage is a page as the list's rule makes it: a whole list replaces all it
-// has, then only the next number counts.
+// terminalsPage reads the list again each time it is told of a change, as a page does.
 type terminalsPage struct {
-	t       *testing.T
-	feed    *TerminalsFeed
-	list    Terminals
-	events  []TerminalsEvent
-	waiting bool
+	stop  func()
+	list  Terminals
+	err   error
+	reads int
 }
 
-func follow(t *testing.T, m *SessionManager) *terminalsPage {
-	t.Helper()
-	p := &terminalsPage{t: t, feed: m.FollowTerminals()}
-	t.Cleanup(p.feed.Stop)
+// follow starts a page that takes slow for each read. Its fields may be read after stop.
+func follow(m *SessionManager, slow time.Duration) *terminalsPage {
+	p := &terminalsPage{}
+	p.list, p.err = m.Terminals()
+	p.stop = m.OnTerminals(func(list, _ bool) {
+		if list {
+			p.reads++
+			p.list, p.err = m.Terminals()
+			time.Sleep(slow)
+		}
+	})
 	return p
 }
 
-// read takes what is there and returns what ended it: a canceled context, or the
-// feed's end.
-func (p *terminalsPage) read() error {
-	over, cancel := context.WithCancel(context.Background())
-	cancel()
-	return p.readUntil(over)
-}
-
-// readUntil takes steps until ctx is over, those that are there then included.
-func (p *terminalsPage) readUntil(ctx context.Context) error {
-	for {
-		ev, err := p.feed.Next(ctx)
-		if err != nil {
-			return err
-		}
-		p.take(ev)
-	}
-}
-
-func (p *terminalsPage) take(ev TerminalsEvent) {
-	p.events = append(p.events, ev)
-	switch {
-	case ev.Waiting:
-		p.waiting = true
-	case ev.List != nil:
-		p.waiting, p.list = false, *ev.List
-	case ev.Change != nil:
-		if p.waiting || ev.Change.Run != p.list.Run || ev.Change.Rev != p.list.Rev+1 {
-			p.t.Errorf("step %+v after %+v (waiting %v), want the next number of the same run", ev.Change.Stand, p.list.Stand, p.waiting)
-		}
-		p.apply(ev.Change)
-	}
-}
-
-func (p *terminalsPage) apply(c *TerminalsChange) {
-	rows := map[TerminalID]Terminal{}
-	order := make([]TerminalID, 0, len(p.list.Terminals))
-	for _, row := range p.list.Terminals {
-		rows[row.ID] = row
-		order = append(order, row.ID)
-	}
-	for _, row := range c.Changed {
-		rows[row.ID] = row
-	}
-	for _, id := range c.Gone {
-		delete(rows, id)
-	}
-	if c.Order != nil {
-		order = c.Order
-	}
-	next := make([]Terminal, 0, len(order))
-	for _, id := range order {
-		row, ok := rows[id]
-		if !ok {
-			p.t.Errorf("step %d orders %s, which no step has brought", c.Rev, id)
-		}
-		next = append(next, row)
-	}
-	if len(next) != len(rows) {
-		p.t.Errorf("step %d leaves %d terminals without a place", c.Rev, len(rows)-len(next))
-	}
-	p.list.Stand, p.list.Terminals = c.Stand, next
-	if c.NotReady != nil {
-		p.list.NotReady = *c.NotReady
-	}
-}
-
-// showsTheServers reports a page that has read all and shows another list than the
-// server has. The sweep is stopped, so nothing moves in between.
-func (p *terminalsPage) showsTheServers(m *SessionManager) {
-	p.t.Helper()
+// showsTheServers reports a page that shows another list than the server has. The sweep
+// is stopped, so nothing moves in between.
+func (p *terminalsPage) showsTheServers(t *testing.T, m *SessionManager) {
+	t.Helper()
+	p.stop()
 	want, err := m.Terminals()
 	if err != nil {
-		p.t.Fatalf("Terminals: %v", err)
+		t.Fatalf("Terminals: %v", err)
 	}
-	if got := p.list; got.Stand != want.Stand || got.NotReady != want.NotReady || !slices.Equal(got.Terminals, want.Terminals) {
-		p.t.Errorf("the page shows\n%+v\nthe server has\n%+v", got, want)
+	if p.err != nil || p.list.NotReady != want.NotReady || !slices.Equal(p.list.Terminals, want.Terminals) {
+		t.Errorf("the page shows (%v)\n%+v\nthe server has\n%+v", p.err, p.list, want)
 	}
+}
+
+func terminalsNow(t *testing.T, m *SessionManager) []Terminal {
+	t.Helper()
+	list, err := m.Terminals()
+	if err != nil {
+		t.Fatalf("Terminals: %v", err)
+	}
+	return list.Terminals
 }
 
 func terminalsManager(t *testing.T, opts ...ManagerOption) *SessionManager {
@@ -122,7 +70,7 @@ func terminalsManager(t *testing.T, opts ...ManagerOption) *SessionManager {
 func openTerminal(t *testing.T, m *SessionManager) TerminalID {
 	t.Helper()
 	id := NewTerminalID()
-	got, _, err := m.OpenTerminal(t.Context(), id, false)
+	got, err := m.OpenTerminal(t.Context(), id, false)
 	if err != nil || got != id {
 		t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
 	}
@@ -161,209 +109,220 @@ func TestTerminalID(t *testing.T) {
 	}
 }
 
-// Three pages do whatever comes to them while the sweep runs: one waits for each
-// step, one reads now and then, one reads at the start and at the end. Each step has
-// the next number, and at rest all show exactly the server's list.
-func TestTerminalsFeed_pagesFollowEveryStep(t *testing.T) {
+// Whatever happens while the sweep runs, a page that reads when it is told ends up with
+// the server's list, a slow one too, and whoever was answered reads the change at once.
+func TestTerminals_everyChangeIsReadAndTold(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	waits, sometimes, late := follow(t, m), follow(t, m), follow(t, m)
-	over, end := context.WithCancel(context.Background())
-	defer end()
-	waited := make(chan error, 1)
-	go func() { waited <- waits.readUntil(over) }()
-	_ = late.read()
-
+	quick, slow := follow(m, 0), follow(m, 3*time.Millisecond)
 	seed := rand.Uint64()
 	r := rand.New(rand.NewPCG(seed, 1))
 	var ids []TerminalID
 	pick := func() TerminalID { return ids[r.IntN(len(ids))] }
+	row := func(id TerminalID) *Terminal {
+		list := terminalsNow(t, m)
+		if i := slices.IndexFunc(list, func(o Terminal) bool { return o.ID == id }); i >= 0 {
+			return &list[i]
+		}
+		return nil
+	}
 	for round := range 400 {
-		var stand Stand
+		what := r.IntN(8)
+		ok := true
 		var err error
-		what := r.IntN(9)
 		switch {
 		case len(ids) == 0 || what == 0 && len(ids) < 12:
 			id := NewTerminalID()
-			_, stand, err = m.OpenTerminal(t.Context(), id, false)
+			_, err = m.OpenTerminal(t.Context(), id, false)
 			ids = append(ids, id)
+			ok = row(id) != nil
 		case what == 1, len(ids) >= 12:
 			id := pick()
-			stand, _, err = m.CloseTerminal(t.Context(), id)
+			_, err = m.CloseTerminal(t.Context(), id)
 			ids = slices.DeleteFunc(ids, func(o TerminalID) bool { return o == id })
+			ok = row(id) == nil
 		case what == 2:
-			stand, err = m.NameTerminal(pick(), []string{"", "a", "b"}[r.IntN(3)])
+			id, name := pick(), []string{"", "a", "b"}[r.IntN(3)]
+			err = m.NameTerminal(id, name)
+			ok = row(id).Name == name
 		case what == 3:
-			stand, err = m.HintTerminal(pick(), []string{"", "c", "d"}[r.IntN(3)])
+			id, hint := pick(), []string{"c", "d"}[r.IntN(2)]
+			err = m.HintTerminal(id, hint)
+			got := row(id)
+			ok = got.Title == hint || got.Name != ""
 		case what == 4:
-			before := pick()
-			if r.IntN(3) == 0 {
-				before = ""
-			}
-			stand, err = m.MoveTerminal(pick(), before)
+			id := pick()
+			err = m.MoveTerminal(id, "")
+			list := terminalsNow(t, m)
+			ok = list[len(list)-1].ID == id
 		case what == 5:
-			var list Terminals
-			if list, err = m.Terminals(); err == nil {
-				row := list.Terminals[r.IntN(len(list.Terminals))]
-				stand, err = m.SeenTerminal(row.ID, row.Program, row.StatusSeq)
-			}
+			first := terminalsNow(t, m)[0]
+			err = m.SeenTerminal(first.ID, first.Program, first.StatusSeq)
+			ok = row(first.ID).SeenSeq >= first.StatusSeq
 		case what == 6:
 			m.diffStatuses()
-			continue
-		case what == 7:
-			m.mu.Lock()
-			sid := m.byTerminalLocked(pick()).id
-			m.mu.Unlock()
-			m.SetSessionAlias(sid, fmt.Sprintf("name%d", r.IntN(4)))
-			continue
 		default:
-			_ = sometimes.read()
-			continue
+			id, alias := pick(), fmt.Sprintf("name%d", r.IntN(4))
+			m.mu.Lock()
+			sid := m.byTerminalLocked(id).id
+			m.mu.Unlock()
+			ok = !m.SetSessionAlias(sid, alias) || row(id).Alias == alias
 		}
-		if err != nil {
-			t.Fatalf("seed %d, round %d, call %d: %v", seed, round, what, err)
-		}
-		list, err := m.Terminals()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if stand.Run != list.Run || stand.Rev > list.Rev {
-			t.Fatalf("seed %d, round %d: the answer stands at %+v, the list at %+v", seed, round, stand, list.Stand)
+		if err != nil || !ok {
+			t.Fatalf("seed %d, round %d, call %d: %v, and the list has the change: %v", seed, round, what, err, ok)
 		}
 	}
 	m.stopSweep()
 	m.diffStatuses() // waits for a sweep that was under way
-	end()
-	if err := <-waited; !errors.Is(err, context.Canceled) {
-		t.Errorf("the feed ended with %v", err)
-	}
-	for name, p := range map[string]*terminalsPage{"waits": waits, "sometimes": sometimes, "late": late} {
-		if err := p.read(); !errors.Is(err, context.Canceled) {
-			t.Errorf("seed %d: the page that %s: %v", seed, name, err)
-		}
-		p.showsTheServers(m)
-	}
-	got, want := slices.Sorted(slices.Values(terminalIDs(waits.list))), slices.Sorted(slices.Values(ids))
+	quick.showsTheServers(t, m)
+	slow.showsTheServers(t, m)
+	got, want := slices.Sorted(slices.Values(terminalIDs(quick.list))), slices.Sorted(slices.Values(ids))
 	if !slices.Equal(got, want) {
 		t.Errorf("seed %d: the page shows %v, open are %v", seed, got, want)
 	}
 }
 
-func TestTerminalsFeed_aReaderFarBehindGetsTheWholeList(t *testing.T) {
+func TestTerminals_theReaderOwnsWhatItGets(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
 	m.stopSweep()
 	id := openTerminal(t, m)
-	p := follow(t, m)
-	_ = p.read()
-	rename := func(times int) {
-		p.events = nil
-		for i := range times {
-			if _, err := m.NameTerminal(id, fmt.Sprint(times, " ", i)); err != nil {
-				t.Fatal(err)
-			}
+	terminalHandler(t, m, id).handlePTYData([]byte("\x1b[7;8;1;3,~"))
+	m.diffStatuses()
+	for range 2 {
+		list, err := m.Terminals()
+		if err != nil || len(list.Terminals) != 1 || list.Terminals[0].ID != id {
+			t.Fatalf("Terminals = %+v, %v, want %s", list, err, id)
 		}
-		_ = p.read()
-		p.showsTheServers(m)
-	}
-	rename(feedEvents)
-	if len(p.events) != feedEvents || p.events[0].Change == nil {
-		t.Errorf("%d steps came, want each of the %d", len(p.events), feedEvents)
-	}
-	rename(feedEvents + 1)
-	if len(p.events) != 1 || p.events[0].List == nil {
-		t.Errorf("%d steps came, want one with the whole list", len(p.events))
-	}
-	rename(1)
-	if len(p.events) != 1 || p.events[0].Change == nil {
-		t.Errorf("after the whole list came %+v, want one change", p.events)
-	}
-	p.feed.Stop()
-	p.events = nil
-	if _, err := m.NameTerminal(id, "unseen"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.read(); len(p.events) != 0 || !errors.Is(err, context.Canceled) {
-		t.Errorf("after Stop came %+v, %v", p.events, err)
+		said, err := m.TerminalMessages()
+		if err != nil || len(said.Messages) != 1 || said.Messages[0].ID != id || said.Messages[0].Notes[0].Volume != 7 {
+			t.Fatalf("TerminalMessages = %+v, %v, want the sound of %s", said, err, id)
+		}
+		clear(list.Terminals)
+		clear(said.Messages[0].Notes)
+		clear(said.Messages)
 	}
 }
 
-func TestTerminalsFeed_eachReaderOwnsWhatItGets(t *testing.T) {
-	t.Parallel()
-	m := terminalsManager(t)
-	m.stopSweep()
-	spoiler, p := follow(t, m), follow(t, m)
-	_ = spoiler.read()
-	a, b, c := openTerminal(t, m), openTerminal(t, m), openTerminal(t, m)
-	if _, err := m.MoveTerminal(c, a); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := m.CloseTerminal(t.Context(), b); err != nil {
-		t.Fatal(err)
-	}
-	_ = p.feed // reads only now, after the other reader has written into all it got
-	_ = spoiler.read()
-	for _, ev := range spoiler.events {
-		if ev.List != nil {
-			clear(ev.List.Terminals)
-		}
-		if ev.Change != nil {
-			clear(ev.Change.Changed)
-			clear(ev.Change.Gone)
-			clear(ev.Change.Order)
-		}
-	}
-	_ = p.read()
-	p.showsTheServers(m)
-	if want := []TerminalID{c, a}; !slices.Equal(terminalIDs(p.list), want) {
-		t.Errorf("the page shows %v, want %v", terminalIDs(p.list), want)
-	}
-}
-
-// A message comes after the step with the state it belongs to, and once.
-func TestTerminalsFeed_messagesFollowTheirStep(t *testing.T) {
+func TestOnTerminals_whatComesMeanwhileGivesOneMoreCall(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
 	m.stopSweep()
 	id := openTerminal(t, m)
 	m.diffStatuses()
-	p := follow(t, m)
-	_ = p.read()
-	if row := p.list.Terminals[0]; row.Progress != -1 {
+	in, goOn := make(chan struct{}), make(chan struct{})
+	calls := 0
+	stop := m.OnTerminals(func(list, messages bool) {
+		calls++
+		if first := calls == 1; list == first || messages != first {
+			t.Errorf("call %d tells of list %v, messages %v, want a message first and then the list", calls, list, messages)
+		}
+		if calls == 1 {
+			close(in)
+			<-goOn
+			panic("the host's own fault")
+		}
+	})
+	rename := func(name string) {
+		if err := m.NameTerminal(id, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	terminalHandler(t, m, id).handlePTYData([]byte("\x1b[7;8;1,~"))
+	m.diffStatuses()
+	<-in
+	for i := range 10 {
+		rename(fmt.Sprint(i))
+	}
+	rename("9") // no change
+	close(goOn)
+	stop()
+	if calls != 2 {
+		t.Errorf("%d calls for a message and ten changes during the first call, want 2", calls)
+	}
+	rename("unseen")
+	stop()
+	if calls != 2 {
+		t.Errorf("%d calls, want none after stop", calls)
+	}
+}
+
+// What a program says once stands in a list too: numbered, so that a page knows what it
+// has shown, and told after the state it belongs to can be read.
+func TestTerminalMessages(t *testing.T) {
+	t.Parallel()
+	m := terminalsManager(t)
+	m.stopSweep()
+	id := openTerminal(t, m)
+	m.diffStatuses()
+	if row := terminalsNow(t, m)[0]; row.Progress != -1 {
 		t.Errorf("a program that reported no percentage has %d, want -1", row.Progress)
 	}
-	p.events = nil
+	var told []int
+	stop := m.OnTerminals(func(_, messages bool) {
+		if messages {
+			told = append(told, terminalsNow(t, m)[0].Progress)
+		}
+	})
+	before, err := m.TerminalMessages()
+	if err != nil || len(before.Messages) != 0 || before.Last != 0 || before.Run == "" {
+		t.Errorf("at the start TerminalMessages = %+v, %v, want none", before, err)
+	}
 	terminalHandler(t, m, id).handlePTYData([]byte("\x1b]9;4;1;40\x07\x1b]9;Task finished\x07\x1b[7;8;1;3,~"))
 	m.diffStatuses()
 	m.diffStatuses()
-	_ = p.read()
-	if len(p.events) != 3 || p.events[0].Change == nil || p.events[1].Notice == nil || p.events[2].Sound == nil {
-		t.Fatalf("came %+v, want a change, a message and a sound", p.events)
+	stop()
+	if !slices.Equal(told, []int{40}) {
+		t.Errorf("told of messages while the percentage was %v, want once and at 40", told)
 	}
-	if row := p.list.Terminals[0]; row.Progress != 40 {
-		t.Errorf("the percentage is %d, want 40", row.Progress)
+	said, err := m.TerminalMessages()
+	if err != nil || said.Run != before.Run || said.Last != 2 || len(said.Messages) != 2 {
+		t.Fatalf("TerminalMessages = %+v, %v, want two of the run %s", said, err, before.Run)
 	}
-	if got, want := *p.events[1].Notice, (TerminalNotice{ID: id, Text: "Task finished"}); got != want {
-		t.Errorf("the message is %+v, want %+v", got, want)
+	text, sound := said.Messages[0], said.Messages[1]
+	if text.Number != 1 || text.ID != id || text.Text != "Task finished" || text.Notes != nil {
+		t.Errorf("the message is %+v", text)
 	}
-	if got, want := *p.events[2].Sound, []vt.SoundNote{{Volume: 7, Duration: 8, Note: 1}, {Volume: 7, Duration: 8, Note: 3}}; got.ID != id || !slices.Equal(got.Notes, want) {
-		t.Errorf("the sound is %+v, want %+v of %s", got, want, id)
+	if want := []vt.SoundNote{{Volume: 7, Duration: 8, Note: 1}, {Volume: 7, Duration: 8, Note: 3}}; sound.Number != 2 || sound.ID != id || sound.Text != "" || !slices.Equal(sound.Notes, want) {
+		t.Errorf("the sound is %+v, want %+v", sound, want)
+	}
+}
+
+func TestTerminalMessagesAreForgotten(t *testing.T) {
+	t.Parallel()
+	var l terminalList
+	numbers := func(at time.Time) (out []uint64) {
+		for _, m := range l.fresh(at) {
+			out = append(out, m.Number)
+		}
+		return out
+	}
+	start := time.Now()
+	l.say(&TerminalMessage{At: start})
+	l.say(&TerminalMessage{At: start.Add(time.Second)})
+	if got := numbers(start.Add(time.Minute)); !slices.Equal(got, []uint64{1, 2}) {
+		t.Errorf("after a minute %v are kept, want both", got)
+	}
+	if got := numbers(start.Add(time.Minute + time.Second)); !slices.Equal(got, []uint64{2}) {
+		t.Errorf("a second later %v are kept, want the second", got)
+	}
+	for range 2 * maxMessages {
+		l.say(&TerminalMessage{At: start.Add(2 * time.Second)})
+	}
+	if got := numbers(start.Add(2 * time.Second)); len(got) != maxMessages || got[0] != maxMessages+3 || l.last != 2*maxMessages+2 {
+		t.Errorf("%d are kept from %v on, the last is %d; want the newest %d", len(got), got[:1], l.last, maxMessages)
 	}
 }
 
 // The terminals of a server that stops are not gone: a page that took them away would
 // show an empty list until it is back. Serial: the hold is the package's.
-func TestTerminalsFeed_aShutdownIsNoTerminalsEnd(t *testing.T) {
+func TestTerminals_aShutdownIsNoTerminalsEnd(t *testing.T) {
 	m := terminalsManager(t)
 	m.stopSweep()
 	openTerminal(t, m)
 	openTerminal(t, m)
 	m.diffStatuses()
-	p, waiting := follow(t, m), follow(t, m)
-	_, _ = p.read(), waiting.read()
-	p.events, waiting.events = nil, nil
-	ended := make(chan error, 1)
-	go func() { ended <- waiting.readUntil(context.Background()) }()
+	p := follow(m, 0)
 
 	var once sync.Once
 	var stopped func()
@@ -372,20 +331,17 @@ func TestTerminalsFeed_aShutdownIsNoTerminalsEnd(t *testing.T) {
 	t.Cleanup(func() { testDiffPhaseHold.Store(nil) })
 	m.diffStatuses() // is under way when the Shutdown comes
 	stopped()
-
-	select {
-	case err := <-ended:
-		if !errors.Is(err, ErrManagerClosed) || len(waiting.events) != 0 {
-			t.Errorf("a page that waited got %+v, %v, want only %v", waiting.events, err, ErrManagerClosed)
-		}
-	case <-time.After(waitPatience):
-		t.Error("a page that waited still waits")
+	p.stop()
+	if p.reads != 0 || len(p.list.Terminals) != 2 {
+		t.Errorf("the page read %d times and shows %+v, want that nothing tells it", p.reads, p.list)
 	}
-	if err := p.read(); !errors.Is(err, ErrManagerClosed) || len(p.events) != 0 {
-		t.Errorf("a page got %+v, %v, want only %v", p.events, err, ErrManagerClosed)
+	late := follow(m, 0)
+	late.stop()
+	if !errors.Is(late.err, ErrManagerClosed) || late.reads != 0 {
+		t.Errorf("a page that comes later gets %v and %d calls, want %v", late.err, late.reads, ErrManagerClosed)
 	}
-	if _, err := m.Terminals(); !errors.Is(err, ErrManagerClosed) {
-		t.Errorf("Terminals = %v, want %v", err, ErrManagerClosed)
+	if _, err := m.TerminalMessages(); !errors.Is(err, ErrManagerClosed) {
+		t.Errorf("TerminalMessages = %v, want %v", err, ErrManagerClosed)
 	}
 }
 
@@ -405,7 +361,7 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 						id = NewTerminalID()
 					}
 					var err error
-					if got[i], _, err = m.OpenTerminal(t.Context(), id, ifNone); err != nil {
+					if got[i], err = m.OpenTerminal(t.Context(), id, ifNone); err != nil {
 						t.Errorf("OpenTerminal: %v", err)
 					}
 				})
@@ -443,18 +399,9 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 	}
 	id, another := NewTerminalID(), NewTerminalID()
 	calls := map[string]func(context.Context) (TerminalID, error){
-		"a repeat": func(ctx context.Context) (TerminalID, error) {
-			got, _, err := m.OpenTerminal(ctx, id, false)
-			return got, err
-		},
-		"an if-none": func(ctx context.Context) (TerminalID, error) {
-			got, _, err := m.OpenTerminal(ctx, another, true)
-			return got, err
-		},
-		"both of them": func(ctx context.Context) (TerminalID, error) {
-			got, _, err := m.OpenTerminal(ctx, id, true)
-			return got, err
-		},
+		"a repeat":     func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, false) },
+		"an if-none":   func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, another, true) },
+		"both of them": func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, true) },
 	}
 	var wg sync.WaitGroup
 	gets := func(what string, call func(context.Context) (TerminalID, error)) {
@@ -474,7 +421,7 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, _, err := m.CloseTerminal(short, id); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := m.CloseTerminal(short, id); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a close in the middle = %v, want that it waits", err)
 	}
 	close(goOn)
@@ -492,20 +439,20 @@ func TestOpenTerminal_aLateRepeatBringsNothingBack(t *testing.T) {
 	m := terminalsManager(t)
 	closed, overtaken := openTerminal(t, m), NewTerminalID()
 	openTerminal(t, m) // lives on: an if-none call must not take it for the closed one
-	if _, saved, err := m.CloseTerminal(t.Context(), closed); err != nil || !saved {
+	if saved, err := m.CloseTerminal(t.Context(), closed); err != nil || !saved {
 		t.Fatalf("CloseTerminal = saved %v, %v", saved, err)
 	}
-	if _, _, err := m.CloseTerminal(t.Context(), overtaken); !errors.Is(err, ErrTerminalUnknown) {
+	if _, err := m.CloseTerminal(t.Context(), overtaken); !errors.Is(err, ErrTerminalUnknown) {
 		t.Fatalf("closing a terminal nobody opened = %v, want %v", err, ErrTerminalUnknown)
 	}
 	for _, id := range []TerminalID{closed, overtaken} {
 		for _, ifNone := range []bool{false, true} {
-			if got, _, err := m.OpenTerminal(t.Context(), id, ifNone); !errors.Is(err, ErrTerminalUnknown) {
+			if got, err := m.OpenTerminal(t.Context(), id, ifNone); !errors.Is(err, ErrTerminalUnknown) {
 				t.Errorf("a late open under %s (ifNone %v) = %s, %v, want %v", id, ifNone, got, err, ErrTerminalUnknown)
 			}
 		}
 	}
-	if _, _, err := m.OpenTerminal(t.Context(), "no-id", false); !errors.Is(err, ErrTerminalID) {
+	if _, err := m.OpenTerminal(t.Context(), "no-id", false); !errors.Is(err, ErrTerminalID) {
 		t.Errorf("an open under a broken id = %v, want %v", err, ErrTerminalID)
 	}
 }
@@ -527,7 +474,7 @@ func TestOpenTerminal_ifNoneLooksAtTheProgram(t *testing.T) {
 		}
 	}
 	id := NewTerminalID()
-	if got, _, err := m.OpenTerminal(t.Context(), id, true); err != nil || got != id {
+	if got, err := m.OpenTerminal(t.Context(), id, true); err != nil || got != id {
 		t.Errorf("OpenTerminal = %s, %v, want a new one, %s", got, err, id)
 	}
 }
@@ -573,13 +520,13 @@ func TestCloseTerminal_saysWhetherItIsSaved(t *testing.T) {
 	l.awaitSaved(t, "holding the terminal", func(s SessionSet) bool { return len(s.Sessions) == 1 })
 	l.fail.Store(true)
 	for _, call := range []string{"the close", "its repeat"} {
-		if _, saved, err := m.CloseTerminal(t.Context(), id); err != nil || saved {
+		if saved, err := m.CloseTerminal(t.Context(), id); err != nil || saved {
 			t.Errorf("%s with a full disk = saved %v, %v, want not saved", call, saved, err)
 		}
 	}
 	l.fail.Store(false)
 	saveAckBound = waitPatience
-	if _, saved, err := m.CloseTerminal(t.Context(), id); !errors.Is(err, ErrTerminalUnknown) || !saved {
+	if saved, err := m.CloseTerminal(t.Context(), id); !errors.Is(err, ErrTerminalUnknown) || !saved {
 		t.Errorf("the repeat after it = saved %v, %v, want saved and %v", saved, err, ErrTerminalUnknown)
 	}
 	if set, _ := l.last(); len(set.Sessions) != 0 {
@@ -592,16 +539,16 @@ func TestMoveTerminal(t *testing.T) {
 	m := terminalsManager(t)
 	a, b, c, d := openTerminal(t, m), openTerminal(t, m), openTerminal(t, m), openTerminal(t, m)
 	gone := openTerminal(t, m)
-	if _, _, err := m.CloseTerminal(t.Context(), gone); err != nil {
+	if _, err := m.CloseTerminal(t.Context(), gone); err != nil {
 		t.Fatal(err)
 	}
 	// Two devices move one terminal each: both moves stay.
 	for _, move := range [][2]TerminalID{{d, a}, {b, ""}, {c, c}} {
-		if _, err := m.MoveTerminal(move[0], move[1]); err != nil {
+		if err := m.MoveTerminal(move[0], move[1]); err != nil {
 			t.Fatalf("MoveTerminal(%v): %v", move, err)
 		}
 	}
-	if _, err := m.MoveTerminal(a, gone); !errors.Is(err, ErrTerminalOrder) {
+	if err := m.MoveTerminal(a, gone); !errors.Is(err, ErrTerminalOrder) {
 		t.Errorf("a move in front of a closed terminal = %v, want %v", err, ErrTerminalOrder)
 	}
 	list, err := m.Terminals()
@@ -627,7 +574,7 @@ func TestSeenTerminal_countsForItsProgramAlone(t *testing.T) {
 		program   string
 		seq, want uint64
 	}{{program, 3, 3}, {program, 2, 3}, {"another", 5, 3}, {program, 40, 5}} {
-		if _, err := m.SeenTerminal(id, step.program, step.seq); err != nil {
+		if err := m.SeenTerminal(id, step.program, step.seq); err != nil {
 			t.Fatal(err)
 		}
 		list, _ := m.Terminals()
@@ -648,15 +595,19 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 		return why.Load()
 	}))
 	m.stopSweep()
-	p := follow(t, m)
+	shows := func(message string) {
+		t.Helper()
+		p := follow(m, 0)
+		m.diffStatuses()
+		p.stop()
+		if p.err != nil || p.reads != 1 || p.list.NotReady != message {
+			t.Errorf("the page read %d times and shows %+v (%v), want once, whole and %q", p.reads, p.list, p.err, message)
+		}
+	}
 	refused := func(message string, after time.Duration) {
 		t.Helper()
-		m.diffStatuses()
-		_ = p.read()
-		if p.waiting || p.list.NotReady != message {
-			t.Errorf("the page shows %+v (waiting %v), want it whole and %q", p.list, p.waiting, message)
-		}
-		_, _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
+		shows(message)
+		_, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
 		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalNotReady) || refusal.Message != message || refusal.After != after {
 			t.Errorf("an open = %v, want a RetryError with %q after %v", err, message, after)
 		}
@@ -667,11 +618,7 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 	refused(notReadyMessage, notReadyRetry)
 	broken.Store(false)
 	why.Store(nil)
-	m.diffStatuses()
-	_ = p.read()
-	if p.list.NotReady != "" {
-		t.Errorf("the page still says %q", p.list.NotReady)
-	}
+	shows("")
 	openTerminal(t, m)
 }
 
@@ -679,13 +626,13 @@ func TestOpenTerminal_tooFastAndTooMany(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t, WithCreateRate(1, time.Hour))
 	openTerminal(t, m)
-	_, _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
+	_, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
 	if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalRate) || refusal.After != time.Hour {
 		t.Errorf("a second open within the hour = %v, want a RetryError after an hour", err)
 	}
 	m = terminalsManager(t, WithMaxSessions(1))
 	openTerminal(t, m)
-	if _, _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false); !errors.Is(err, ErrSessionLimit) {
+	if _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false); !errors.Is(err, ErrSessionLimit) {
 		t.Errorf("an open past the limit = %v, want %v", err, ErrSessionLimit)
 	}
 }
@@ -747,35 +694,34 @@ func TestRestoreSessionSet_terminalsKeepTheirIDs(t *testing.T) {
 	set := storedTerminals(t, fmt.Sprintf(`{"id":%q,"alias":"a"}`, kept), `{"alias":"b"}`)
 	want := storedIDs(set)
 	m := terminalsManager(t, WithPendingRestore(&set), WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil))
-	p := follow(t, m)
+	p := follow(m, 0)
+	if !errors.Is(p.err, ErrTerminalsRestoring) {
+		t.Errorf("before the restore a page gets %v, want %v", p.err, ErrTerminalsRestoring)
+	}
 
 	for what, call := range map[string]func() error{
 		"the list": func() error { _, err := m.Terminals(); return err },
-		"an open":  func() error { _, _, err := m.OpenTerminal(t.Context(), NewTerminalID(), true); return err },
-		"a close":  func() error { _, _, err := m.CloseTerminal(t.Context(), kept); return err },
-		"a name":   func() error { _, err := m.NameTerminal(kept, "x"); return err },
+		"an open":  func() error { _, err := m.OpenTerminal(t.Context(), NewTerminalID(), true); return err },
+		"a close":  func() error { _, err := m.CloseTerminal(t.Context(), kept); return err },
+		"a name":   func() error { return m.NameTerminal(kept, "x") },
 	} {
 		if err := call(); !errors.Is(err, ErrTerminalsRestoring) {
 			t.Errorf("%s before the restore = %v, want %v", what, err, ErrTerminalsRestoring)
 		}
-	}
-	_ = p.read()
-	if len(p.events) != 1 || !p.events[0].Waiting {
-		t.Errorf("before the restore a page got %+v, want that it waits", p.events)
 	}
 	if _, err := m.RestoreSessionSet(t.Context(), &set, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) {
 		return CreateSpec{}, true
 	}); err != nil {
 		t.Fatalf("RestoreSessionSet: %v", err)
 	}
-	_ = p.read()
-	if len(p.events) < 2 || p.events[1].List == nil || !slices.Equal(terminalIDs(*p.events[1].List), want) {
-		t.Errorf("after the restore a page got %+v, want the whole list with %v", p.events, want)
+	p.stop()
+	if p.err != nil || !slices.Equal(terminalIDs(p.list), want) {
+		t.Errorf("after the restore the page shows %+v (%v), want %v", p.list, p.err, want)
 	}
 	if got := storedIDs(m.CaptureSessionSet(nil)); !slices.Equal(got, want) {
 		t.Errorf("the next file holds %v, want the same ids %v", got, want)
 	}
-	if _, err := m.NameTerminal(kept, "x"); err != nil {
+	if err := m.NameTerminal(kept, "x"); err != nil {
 		t.Errorf("a name after the restore: %v", err)
 	}
 }
@@ -816,10 +762,10 @@ func TestRestoreSessionSet_theOnesLeftForTheNextStart(t *testing.T) {
 	l.awaitSaved(t, "holding all three", func(s SessionSet) bool { return slices.Equal(storedIDs(s), ids) })
 	left := ids
 	for _, id := range ids[1:] {
-		if _, _, err := m.OpenTerminal(t.Context(), id, false); !errors.Is(err, ErrTerminalUnknown) {
+		if _, err := m.OpenTerminal(t.Context(), id, false); !errors.Is(err, ErrTerminalUnknown) {
 			t.Errorf("an open under a saved id = %v, want %v", err, ErrTerminalUnknown)
 		}
-		if _, saved, err := m.CloseTerminal(t.Context(), id); !errors.Is(err, ErrTerminalUnknown) || !saved {
+		if saved, err := m.CloseTerminal(t.Context(), id); !errors.Is(err, ErrTerminalUnknown) || !saved {
 			t.Errorf("closing it = saved %v, %v, want saved and %v", saved, err, ErrTerminalUnknown)
 		}
 		left = slices.DeleteFunc(slices.Clone(left), func(o TerminalID) bool { return o == id })
@@ -842,7 +788,7 @@ func TestMoveTerminal_isSavedBesideAWaitingOne(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.MoveTerminal(ids[1], ids[0]); err != nil {
+	if err := m.MoveTerminal(ids[1], ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	m.saver.awaitSaved(t.Context(), m.saver.gen.Load())
@@ -868,7 +814,7 @@ func TestTerminal_row(t *testing.T) {
 		}
 		return list.Terminals[0]
 	}
-	if _, err := m.HintTerminal(id, strings.Repeat("\u00e9", 600)); err != nil {
+	if err := m.HintTerminal(id, strings.Repeat("\u00e9", 600)); err != nil {
 		t.Fatal(err)
 	}
 	if n := len([]rune(row().Title)); n != maxRowRunes {
@@ -882,7 +828,7 @@ func TestTerminal_row(t *testing.T) {
 	}
 
 	terminalHandler(t, m, id).endReason.Store(new(EndReasonStartFailed))
-	if _, err := m.NameTerminal(id, "x"); err != nil {
+	if err := m.NameTerminal(id, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if r := row(); r.Status != StatusIdle || r.EndReason != "" {

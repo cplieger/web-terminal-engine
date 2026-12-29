@@ -444,7 +444,7 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 	}
 	m.readyLocked(unready)
 	m.publishLocked()
-	m.sendOnceLocked(events)
+	m.sayLocked(events, time.Now())
 	m.mu.Unlock()
 	return events
 }

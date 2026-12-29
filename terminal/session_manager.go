@@ -1410,8 +1410,8 @@ func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struc
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.closed = true
-	for f := range m.list.feeds {
-		f.signal()
+	for w := range m.list.watchers {
+		m.unwatchLocked(w)
 	}
 	return victims, m.loopsDone
 }

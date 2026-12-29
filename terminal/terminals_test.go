@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -249,6 +250,48 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 				t.Errorf("the terminal is %s, want the caller's id %s", got[0], shared)
 			}
 		})
+	}
+}
+
+// Calls that come while the first one is between its first step and its insert wait
+// for it: a repeat and an ifNone get its terminal, a close ends it. Serial: the hook
+// is the package's.
+func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
+	m := terminalsManager(t)
+	middle, goOn := make(chan struct{}), make(chan struct{})
+	var builds atomic.Int32
+	prev := createStartedHook
+	t.Cleanup(func() { createStartedHook = prev })
+	createStartedHook = func() {
+		if builds.Add(1) == 1 {
+			close(middle)
+			<-goOn
+		}
+	}
+	id := NewTerminalID()
+	var wg sync.WaitGroup
+	open := func(as TerminalID, ifNone bool) {
+		if got, _, err := m.OpenTerminal(t.Context(), as, ifNone); err != nil || got != id {
+			t.Errorf("OpenTerminal(%s, %v) = %s, %v, want %s", as, ifNone, got, err, id)
+		}
+	}
+	wg.Go(func() { open(id, false) })
+	<-middle
+	wg.Go(func() { open(id, false) })
+	wg.Go(func() { open(NewTerminalID(), true) })
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := m.OpenTerminal(gone, id, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("a repeat whose caller has gone = %v, want %v", err, context.Canceled)
+	}
+	time.Sleep(50 * time.Millisecond) // for the others to come into the middle; later they find the terminal
+	close(goOn)
+	wg.Wait()
+	if n := builds.Load(); n != 1 {
+		t.Errorf("%d terminals were built for one id", n)
+	}
+	if list, err := m.Terminals(); err != nil || !slices.Equal(terminalIDs(list), []TerminalID{id}) {
+		t.Errorf("the list holds %v (%v), want %s alone", terminalIDs(list), err, id)
 	}
 }
 

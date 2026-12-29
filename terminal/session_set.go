@@ -55,9 +55,8 @@ type SessionSetEntry struct {
 	// drops it unread from another user's set; whether to resume it is the
 	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
-	// ID is the terminal's public id, which the restored one keeps. ParseSessionSet
-	// gives an entry one that has none, a broken one or an earlier entry's: always the
-	// same for the same bytes, so a second start from them names the terminals alike.
+	// ID is the terminal's public id, which the restored one keeps. An entry with none,
+	// a broken one or an earlier entry's gets one computed from its place and Alias.
 	ID          TerminalID `json:"id,omitempty"`
 	Alias       string     `json:"alias"`
 	PinnedTitle string     `json:"pinnedTitle,omitempty"`
@@ -297,19 +296,15 @@ func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
 // entries decodes the stored entries, each record only when readRecords.
 func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) {
 	now := time.Now()
-	ids := make(map[TerminalID]bool, len(s.Sessions))
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
 		// Cleaned, not refused, so a title rule that grows never costs a
 		// stored set its tabs.
 		pinned := sanitizeTitle(string(e.PinnedTitle), maxPinnedTitleRunes)
 		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: pinned, Resume: string(e.Resume), Exited: e.Exited}
-		// An id never costs a stored set its tabs either.
+		// An id never costs a stored set its tabs either: nameEntries replaces a bad one.
 		raw, _ := scalarJSONString(e.ID)
-		if out[i].ID = TerminalID(raw); !out[i].ID.Valid() || ids[out[i].ID] {
-			out[i].ID = derivedTerminalID(i, out[i].Alias)
-		}
-		ids[out[i].ID] = true
+		out[i].ID = TerminalID(raw)
 		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
 			continue
 		}
@@ -324,6 +319,7 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 			out[i].ProgramResume = nil
 		}
 	}
+	nameEntries(out)
 	return out, nil
 }
 
@@ -502,7 +498,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
 	if m.saver != nil {
-		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, set.Sessions, sameEntry) {
+		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, progress.entries, sameEntry) {
 			// Shared, so this restore publishes the records the last save
 			// of the same entries holds (fitSessionSet may have trimmed
 			// one), and a save still in flight records here and reaches
@@ -541,7 +537,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 // restoreEntries creates set's sessions through plan in index order, until
 // ctx or a manager shutdown stops it.
 func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, trusted bool, plan RestorePlan, progress *restoreProgress) (res RestoreResult, stop error) {
-	for i, entry := range set.Sessions {
+	for i, entry := range progress.entries {
 		if stop = ctx.Err(); stop != nil {
 			res.Skipped += len(set.Sessions) - i
 			return res, stop

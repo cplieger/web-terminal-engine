@@ -401,8 +401,32 @@ type restoreProgress struct {
 	trusted bool
 }
 
+// kept returns the index of the stored entry with id when it has no session and stays
+// saved for the next start, else -1. Nil-safe. Caller holds the manager's mu.
+func (p *restoreProgress) kept(id TerminalID) int {
+	if p == nil {
+		return -1
+	}
+	i := slices.IndexFunc(p.entries, func(e SessionSetEntry) bool { return e.ID == id })
+	if i < 0 || p.created[i] != nil || (i < p.next && !p.failed[i] && !p.deferred[i]) {
+		return -1
+	}
+	return i
+}
+
+// forget leaves the kept entry with id out of every later save, and reports whether
+// there was one. Nil-safe. Caller holds the manager's mu.
+func (p *restoreProgress) forget(id TerminalID) bool {
+	i := p.kept(id)
+	if i >= 0 {
+		p.created[i] = new(SessionID) // names no session, as if its own were closed
+	}
+	return i >= 0
+}
+
 func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
+	nameEntries(entries)
 	stored := make([]*ProgramResume, len(entries))
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {

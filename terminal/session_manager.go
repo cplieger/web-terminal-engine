@@ -344,8 +344,8 @@ type SessionManager struct {
 	// set (Create, Close, the reaper, Shutdown) must update it.
 	order  []SessionID
 	layout PaneLayout
-	// opening holds the end of each create that has not inserted yet, by its id.
-	opening map[TerminalID]chan struct{}
+	// opening holds each create that has not inserted yet, by its terminal's id.
+	opening map[TerminalID]*building
 	list    terminalList
 	// notReady is what ready said at the last sweep, "" for ready.
 	notReady      string
@@ -411,7 +411,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		ready:        cfg.ready,
 		createEvery:  cfg.createEvery,
 		saver:        newSessionSaver(&cfg),
-		opening:      make(map[TerminalID]chan struct{}),
+		opening:      make(map[TerminalID]*building),
 		list:         newTerminalList(cfg.save != nil && cfg.pending != nil && len(cfg.pending.Sessions) > 0, cfg.ready != nil),
 	}
 	if cfg.createBurst > 0 {
@@ -502,7 +502,7 @@ type admitTerminal func() (TerminalID, error)
 type building struct {
 	handler  *Handler
 	ending   *teardown
-	opened   chan struct{}
+	opened   chan struct{} // closed once it is inserted or has failed
 	id       SessionID
 	terminal TerminalID
 }
@@ -543,16 +543,16 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from creat
 		b.terminal = NewTerminalID()
 	}
 	b.handler, b.ending = h, m.trackLocked(1)[0]
-	m.opening[b.terminal] = b.opened
+	m.opening[b.terminal] = b
 	return b, nil
 }
 
-// opened ends a create for those who wait for it, inserted or not.
-func (m *SessionManager) opened(b *building) {
-	m.mu.Lock()
-	delete(m.opening, b.terminal)
-	m.mu.Unlock()
-	close(b.opened)
+// openedBuildingLocked ends b for those who wait for it. Caller holds m.mu.
+func (m *SessionManager) openedBuildingLocked(b *building) {
+	if m.opening[b.terminal] == b {
+		delete(m.opening, b.terminal)
+		close(b.opened)
+	}
 }
 
 // createWith returns the inserted session's creation time, initial position and
@@ -565,7 +565,11 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	defer m.opened(b)
+	defer func() {
+		m.mu.Lock()
+		m.openedBuildingLocked(b)
+		m.mu.Unlock()
+	}()
 	id, h, ending := b.id, b.handler, b.ending
 	inserted := false
 	defer func() {
@@ -628,10 +632,11 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 		m.layout.Selected = PaneLeft
 	}
 	n := len(m.sessions)
+	m.publishLocked()
 	if onInsert != nil {
 		onInsert(id, h)
 	}
-	m.publishLocked()
+	m.openedBuildingLocked(b)
 	m.mu.Unlock()
 	m.saver.changed()
 	if from == createByRoute {
@@ -1023,25 +1028,34 @@ var closeRemovedHook = func() {}
 func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
-	var ending *teardown
-	if ok {
-		delete(m.sessions, id)
-		ending = m.trackLocked(1)[0]
-		m.dropFromOrderLocked(id)
-		m.dropFromLayoutLocked(id)
-		// Under m.mu, so a Shutdown that follows the removal saves this gen.
-		gen = m.saver.removedSession(s.handler.resume)
-		m.list.closed.add(s.terminal, time.Now())
-		m.publishLocked()
-	}
-	m.mu.Unlock()
 	if !ok {
+		m.mu.Unlock()
 		return false, 0
 	}
+	ending, gen := m.removeLocked(s)
+	m.mu.Unlock()
+	m.endRemoved(s, ending)
+	return true, gen
+}
+
+// removeLocked takes s out of the set and the list; the caller hands the ending to
+// endRemoved once it has released m.mu.
+func (m *SessionManager) removeLocked(s *session) (ending *teardown, gen uint64) {
+	delete(m.sessions, s.id)
+	ending = m.trackLocked(1)[0]
+	m.dropFromOrderLocked(s.id)
+	m.dropFromLayoutLocked(s.id)
+	// Under m.mu, so a Shutdown that follows the removal saves this gen.
+	gen = m.saver.removedSession(s.handler.resume)
+	m.list.closed.add(s.terminal, gen, time.Now())
+	m.publishLocked()
+	return ending, gen
+}
+
+func (m *SessionManager) endRemoved(s *session, ending *teardown) {
 	closeRemovedHook()
 	ending.end(s.handler)
-	m.logger.Info("session: closed", "session", LogID(id))
-	return true, gen
+	m.logger.Info("session: closed", "session", LogID(s.id))
 }
 
 // SetSessionTitle sets a per-session client-derived automatic title, shown as
@@ -1396,6 +1410,9 @@ func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struc
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.closed = true
+	for f := range m.list.feeds {
+		f.signal()
+	}
 	return victims, m.loopsDone
 }
 
@@ -1881,8 +1898,7 @@ func (m *SessionManager) maybeReap() {
 	endings := m.trackLocked(len(m.sessions))
 	for _, s := range m.sessions {
 		victims = append(victims, s)
-		m.saver.removedSession(s.handler.resume)
-		m.list.closed.add(s.terminal, time.Now())
+		m.list.closed.add(s.terminal, m.saver.removedSession(s.handler.resume), time.Now())
 	}
 	m.sessions = make(map[SessionID]*session)
 	m.order = nil

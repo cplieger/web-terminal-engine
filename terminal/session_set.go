@@ -55,9 +55,13 @@ type SessionSetEntry struct {
 	// drops it unread from another user's set; whether to resume it is the
 	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
-	Alias         string         `json:"alias"`
-	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
-	Resume        string         `json:"resume,omitempty"` // host-owned; untrusted on read
+	// ID is the terminal's public id, which the restored one keeps. "" in a set
+	// saved before there were ids; ParseSessionSet also clears one that is broken or
+	// stands twice. RestoreSessionSet then makes a new one.
+	ID          TerminalID `json:"id,omitempty"`
+	Alias       string     `json:"alias"`
+	PinnedTitle string     `json:"pinnedTitle,omitempty"`
+	Resume      string     `json:"resume,omitempty"` // host-owned; untrusted on read
 	// Exited is whether the session's first process had exited cleanly at
 	// capture: the entry was kept only for its record, so RestoreSessionSet
 	// skips it once the record has expired. A record dropped because the set
@@ -151,7 +155,7 @@ func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, re
 		if len(token) > MaxResumeTokenBytes || !utf8.ValidString(token) {
 			token = ""
 		}
-		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored, Exited: exited[i]}
+		entries[i] = SessionSetEntry{ID: info.Terminal, Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored, Exited: exited[i]}
 	}
 	set := SessionSet{
 		UID:      own,
@@ -229,6 +233,7 @@ type storedSessionSet struct {
 }
 
 type storedSessionEntry struct {
+	ID            json.RawMessage `json:"id"`
 	Alias         storedText      `json:"alias"`
 	PinnedTitle   storedText      `json:"pinnedTitle"`
 	Resume        storedText      `json:"resume"`
@@ -292,12 +297,18 @@ func parseSessionSet(data []byte, trustRecords bool) (SessionSet, error) {
 // entries decodes the stored entries, each record only when readRecords.
 func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) {
 	now := time.Now()
+	ids := make(map[TerminalID]bool, len(s.Sessions))
 	out := make([]SessionSetEntry, len(s.Sessions))
 	for i, e := range s.Sessions {
 		// Cleaned, not refused, so a title rule that grows never costs a
 		// stored set its tabs.
 		pinned := sanitizeTitle(string(e.PinnedTitle), maxPinnedTitleRunes)
 		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: pinned, Resume: string(e.Resume), Exited: e.Exited}
+		// An id never costs a stored set its tabs either.
+		if raw, _ := scalarJSONString(e.ID); TerminalID(raw).Valid() && !ids[TerminalID(raw)] {
+			out[i].ID = TerminalID(raw)
+			ids[out[i].ID] = true
+		}
 		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
 			continue
 		}
@@ -485,6 +496,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		return RestoreResult{}, ErrRestoreDone
 	}
 	m.restoring = true
+	m.waitLocked(true, m.list.hostWaiting)
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	trusted := ownsSet(set.UID)
 	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
@@ -499,9 +511,15 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.restore = progress
 	}
 	m.mu.Unlock()
+	var gen uint64 // the last change, once a new id has to reach the disk first
 	defer func() {
 		m.mu.Lock()
 		m.restoring = false
+		m.mu.Unlock()
+		// The list goes out with ids that a crash right after it cannot change.
+		m.saver.awaitSaved(ctx, gen)
+		m.mu.Lock()
+		m.waitLocked(false, m.list.hostWaiting)
 		m.mu.Unlock()
 	}()
 
@@ -518,7 +536,10 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		m.restore = nil
 	}
 	m.mu.Unlock()
-	m.saver.changed()
+	saving := m.saver.changed()
+	if slices.ContainsFunc(res.Restored, func(r RestoredSession) bool { return r.Info.Terminal != set.Sessions[r.Index].ID }) {
+		gen = saving
+	}
 	m.logger.Info("session restore: done",
 		"restored", len(res.Restored), "skipped", res.Skipped, "deferred", res.Deferred, "failed", res.Failed)
 	return res, stop
@@ -558,7 +579,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			progress.created[i] = &id
 			progress.next = i + 1
 			h.resume.publishStored(progress.stored[i])
-		})
+		}, func() (TerminalID, error) { return m.restoredIDLocked(entry.ID), nil })
 		switch {
 		case errors.Is(err, ErrManagerClosed):
 			res.Skipped += len(set.Sessions) - i

@@ -21,6 +21,9 @@ const (
 // new try beats a guess of how long an installation takes.
 const notReadyRetry = 5 * time.Second
 
+// notReadyMessage is the text of a NotReady without one.
+const notReadyMessage = "the server cannot start a session yet"
+
 // NoCreateRate is the burst that lifts WithCreateRate's limit.
 const NoCreateRate = -1
 
@@ -108,7 +111,7 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 		return true
 	}
 	setRetryAfter(w, cmp.Or(why.RetryAfter, notReadyRetry))
-	m.errs(w, r, http.StatusServiceUnavailable, codeSessionNotReady, cmp.Or(why.Message, "the server cannot start a session yet"))
+	m.errs(w, r, http.StatusServiceUnavailable, codeSessionNotReady, cmp.Or(why.Message, notReadyMessage))
 	return true
 }
 

@@ -407,6 +407,7 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 		m.classify(&items[i])
 		items[i].activity = m.sessionActivity(items[i].id)
 	}
+	notReady, hostWaiting := m.askReady()
 	if hold := testDiffPhaseHold.Load(); hold != nil {
 		(*hold)()
 	}
@@ -439,6 +440,10 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 			})
 		}
 	}
+	m.notReady = notReady
+	m.waitLocked(m.list.waiting, hostWaiting)
+	m.publishLocked()
+	m.sendOnceLocked(events)
 	m.mu.Unlock()
 	return events
 }

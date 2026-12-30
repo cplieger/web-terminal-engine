@@ -9,9 +9,9 @@
 // 104, 105), hyperlinks (8), notifications and progress (9), theme colors (10
 // to 19, 110 to 119), the clipboard (52) and program status (7501). Of OSC 133
 // only mark A acts, ending unfinished OSC 7501 records; others are ignored.
-// [Screen.AllowScreenReport] names the queries that are answered only while it
-// is on, color and title queries among them. docs/non-goals.md lists what is
-// left out on purpose.
+// [Screen.AllowScreenReport] and [Screen.ProgramReads] name the queries that are
+// not always answered, title and color queries among them. docs/non-goals.md lists
+// what is left out on purpose.
 //
 // The screen buffer derives from github.com/tonistiigi/vt100 (MIT license).
 package vt
@@ -27,6 +27,13 @@ import (
 // through New is mandatory: the zero Screen has no cell grid and its methods
 // index out of range.
 type Screen struct {
+	// ProgramReads says whether the program in front takes every key for itself, so that
+	// an answer cannot stand at a shell's prompt. It is asked at the first query in a
+	// Write that depends on it. While it says so, colors, the secondary device attributes,
+	// the macro space and every query with an answer in DCS form are answered also with
+	// AllowScreenReport off. Titles, the clipboard and checksums never are. nil never says
+	// so.
+	ProgramReads    func() bool
 	FlushHoldUntil  time.Time
 	ansiModeState   map[int]bool
 	paletteOverride map[uint8]int32
@@ -176,8 +183,11 @@ type Screen struct {
 	// color, the OSC 52 selection, the secondary device attributes, the macro
 	// space or an answer in DCS form into the program's input. Set it only when
 	// all output comes from a trusted program: any shown text can ask for them,
-	// and a shell can act on them (docs/security-model.md).
+	// and a shell can act on them (docs/security-model.md). ProgramReads turns on a
+	// part of them where no shell can.
 	AllowScreenReport bool
+	readsAsked        bool
+	reads             bool
 	paletteChanged    bool
 	programResume     bool
 }
@@ -286,13 +296,24 @@ type altScreenState struct {
 	savedMainPendingWrap bool
 }
 
+// answers reports whether a query is answered whose answer a shell could act on.
+// ProgramReads is asked once in a Write, since shown text can hold thousands of queries.
+func (s *Screen) answers() bool {
+	if s.AllowScreenReport {
+		return true
+	}
+	if !s.readsAsked {
+		s.readsAsked, s.reads = true, s.ProgramReads != nil && s.ProgramReads()
+	}
+	return s.reads
+}
+
 // Option configures a Screen at construction time. Pass options to New.
 type Option func(*Screen)
 
 // WithTheme sets the default foreground, background, and cursor colors, which
-// OSC 110/111/112 restore and which OSC 10/11/12 queries report while
-// [Screen.AllowScreenReport] is on. Consumers should pass their real rendering
-// colors. Defaults to DefaultTheme.
+// OSC 110/111/112 restore and which OSC 10/11/12 queries report. Consumers should
+// pass their real rendering colors. Defaults to DefaultTheme.
 func WithTheme(t Theme) Option {
 	return func(s *Screen) { s.theme = t }
 }
@@ -368,6 +389,7 @@ func New(rows, cols int, opts ...Option) *Screen {
 
 // Write processes raw PTY output one byte at a time, updating the screen buffer.
 func (s *Screen) Write(dt []byte) (int, error) {
+	s.readsAsked = false
 	for _, b := range dt {
 		s.feed(b)
 	}

@@ -627,7 +627,7 @@ func NewHandler(command []string, opts ...Option) *Handler {
 	if resume != nil {
 		vtOpts = append(vtOpts, vt.WithProgramResume(true))
 	}
-	return &Handler{
+	h := &Handler{
 		command:     command,
 		cfg:         cfg,
 		resume:      resume,
@@ -641,6 +641,8 @@ func NewHandler(command []string, opts ...Option) *Handler {
 		dirty:       make(chan struct{}, 1),
 		replyWake:   make(chan struct{}, 1),
 	}
+	h.screen.ProgramReads = h.programReads
+	return h
 }
 
 // noteSetChange tells a saving manager the session's exit may change the
@@ -1419,8 +1421,8 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 // childEnv assembles a session's environment. TERM/COLORTERM advertise 256-color
 // and truecolor; TERM_PROGRAM=iTerm.app at version 3.6.6 advertises an iTerm2
 // identity, whose OSC 9;4 progress and DEC 2026 synchronized output the engine
-// implements. COLORFGBG stands in for the color answers, which the screen keeps
-// off. h.cfg.env is appended last so WithEnv wins. The reap marker goes
+// implements. COLORFGBG stands in for the color answers where programReads keeps
+// them back. h.cfg.env is appended last so WithEnv wins. The reap marker goes
 // FIRST so the reap scan reads a bounded environ prefix. stripEngineKeys owns
 // why both sources lose the engine's keys.
 func (h *Handler) childEnv(reap *sessionReap) []string {

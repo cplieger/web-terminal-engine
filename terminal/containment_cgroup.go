@@ -473,7 +473,7 @@ func (s *sessionCgroup) termLive() []int {
 // holds reports whether pid is in this cgroup or a sub-cgroup now. It reads the
 // process's own record: listing the whole tree for each pid would be quadratic.
 func (s *sessionCgroup) holds(pid int) bool {
-	b, err := readProcBounded("/proc/"+strconv.Itoa(pid)+"/cgroup", reapStatusMaxBytes)
+	b, err := readProcBounded("/proc/" + strconv.Itoa(pid) + "/cgroup")
 	return err == nil && cgroupWithin(string(b), filepath.Base(s.dir))
 }
 

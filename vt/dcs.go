@@ -50,12 +50,12 @@ func (s *Screen) dcsUnhook() {
 	s.dcsFunc = dcsNone
 }
 
-// reportDCS queues a DCS answer, only with AllowScreenReport. At a shell prompt
+// reportDCS queues a DCS answer, only when [Screen.answers] says so. At a shell prompt
 // its first two bytes, ESC P, are a key that recalls or pastes a line, and its
 // last two, ESC \, complete a file name in vi mode, so a few of these answers
 // in a row can spell and run a program from the current directory.
 func (s *Screen) reportDCS(format string, args ...any) {
-	if s.AllowScreenReport {
+	if s.answers() {
 		s.response = fmt.Appendf(s.response, "\x1bP"+format+"\x1b\\", args...)
 	}
 }

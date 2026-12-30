@@ -18,8 +18,9 @@ import (
 
 // TerminalID names a terminal for its whole life. Whoever opens the terminal makes
 // it (NewTerminalID); it never changes, is never given to another terminal, and is
-// saved with the session set, so a terminal that a restart brings back keeps it. It
-// is public: unlike a SessionID, nothing attaches with it.
+// saved with the session set, so a terminal that a restart brings back keeps it. Unlike
+// a SessionID it is no secret, and pages, logs and addresses show it: whoever may call
+// ServeTerminal with it is connected, so a check of the caller goes before that call.
 type TerminalID string //nolint:revive // an ID alone would read as a SessionID
 
 // terminalIDLen is 80 random bits in aliasEncoding.

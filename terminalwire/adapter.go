@@ -46,18 +46,18 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 	}
 	s := &service{m: cfg.Manager, mayType: cfg.MayType, prefix: cfg.Prefix}
 	view, tabs, screen := cfg.View, cfg.Tabs, cfg.Screen
-	params, owners := reflect.TypeFor[Params](), []*httpwire.Owner{Owner()}
+	params := reflect.TypeFor[Params]()
 	// A page tells what it saw by itself, so that is no sign of the person.
-	seen, socket := view, screen
-	seen.Passive, socket.Passive = true, true
+	seen := view
+	seen.Passive = view.Class != httpwire.Public
 	rows := []httpwire.Endpoint{
 		{
-			Name: "terminals.all", Method: http.MethodGet, Path: "/terminals/all", Access: view, Response: reflect.TypeFor[List](), Changes: []string{ListTerminals},
+			Name: "terminals.all", Method: http.MethodGet, Path: "/terminals/all", Access: view, Response: reflect.TypeFor[List](), Changes: []string{ListTerminals}, Codes: []errcode.Code{CodeStopping},
 			Summary:     "List all terminals",
 			Description: "Answers every terminal in the order each page shows. While the server brings its saved terminals back, `restoring` is `true` and the list is empty.",
 		},
 		{
-			Name: "terminals.messages", Method: http.MethodGet, Path: "/terminals/messages", Access: screen, Response: reflect.TypeFor[Messages](), Changes: []string{ListMessages},
+			Name: "terminals.messages", Method: http.MethodGet, Path: "/terminals/messages", Access: screen, Response: reflect.TypeFor[Messages](), Changes: []string{ListMessages}, Codes: []errcode.Code{CodeStopping},
 			Summary:     "List what programs said",
 			Description: "Answers the messages and sounds of the last minute, at most the newest 100. Each has a number: show those above the last one you know.",
 		},
@@ -99,17 +99,17 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 			Description: "Marks its state as seen up to `status_seq`, for all devices. For a `program` that is no longer there it changes nothing.",
 		},
 		{
-			Name: "terminals.open", Kind: httpwire.Socket, Method: http.MethodGet, Path: "/terminals/{id}/open", Access: socket, Params: params,
+			Name: "terminals.open", Kind: httpwire.Socket, Method: http.MethodGet, Path: "/terminals/{id}/open", Access: screen, Params: params,
 			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeStopping},
 			Summary:     "Connect to a terminal",
 			Description: "A WebSocket that carries the screen and what is typed. The engine's page describes [the messages](https://github.com/cplieger/web-terminal-engine/blob/dev/docs/wire-protocol.md).",
 		},
 	}
 	for i := range rows {
-		rows[i].Adapter, rows[i].Owners = adapterName, owners
+		rows[i].Adapter = adapterName
 	}
 	return &httpwire.Adapter{
-		Name: adapterName, Specs: codeSpecs(), Endpoints: rows,
+		Name: adapterName, Specs: codeSpecs(), Endpoints: rows, Owners: []*httpwire.Owner{Owner()},
 		Areas: []httpwire.Area{{Name: "terminals", Description: "The terminals of this server: programs that run on while no page is open."}},
 		Bindings: []httpwire.Binding{
 			httpwire.Bind("terminals.all", s.all),
@@ -132,8 +132,8 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 				}
 			})
 		},
-		// Whoever shows the list keeps the terminals from the idle reaper, also with no
-		// socket open.
+		// A page that shows the list keeps the terminals from the idle reaper, also with
+		// no socket open. A key is no page.
 		PageOpen: func(string) (end func()) { return cfg.Manager.PageOpen() },
 	}, nil
 }

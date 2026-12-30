@@ -59,6 +59,14 @@ type server struct {
 
 func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
 	t.Helper()
+	access := func(scope string) httpwire.Access {
+		return httpwire.Access{Class: httpwire.Scoped, Scope: scope, Schemes: []string{"key"}}
+	}
+	return newServerFor(t, access, httpwire.Access{Class: httpwire.Key, Schemes: []string{"key"}}, opts...)
+}
+
+func newServerFor(t *testing.T, access func(right string) httpwire.Access, lists httpwire.Access, opts ...terminal.ManagerOption) *server {
+	t.Helper()
 	m := terminal.NewSessionManager(func(terminal.SessionID) *terminal.Handler {
 		return terminal.NewHandler([]string{"/bin/cat"}, terminal.WithLogger(nil))
 	}, append([]terminal.ManagerOption{terminal.WithManagerLogger(nil), terminal.WithCreateRate(terminal.NoCreateRate, 0)}, opts...)...)
@@ -69,9 +77,6 @@ func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
 			t.Errorf("Shutdown: %v", err)
 		}
 	})
-	access := func(scope string) httpwire.Access {
-		return httpwire.Access{Class: httpwire.Scoped, Scope: scope, Schemes: []string{"key"}}
-	}
 	adapter, err := terminalwire.Adapter(terminalwire.Config{
 		Manager: m, Prefix: "/api", View: access("view"), Tabs: access("tabs"), Screen: access("screen"),
 		MayType: func(ctx context.Context) bool {
@@ -90,12 +95,19 @@ func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
 		mount[i] = adapter.Endpoints[i].Name
 	}
 	table := &httpwire.Table{
-		Prefix: "/api", Catalog: catalog, Schemes: []httpwire.Scheme{{Name: "key", Kind: httpwire.SchemeBearer}},
-		Adapters: []httpwire.AdapterUse{{Adapter: adapter, Mount: mount}}, Lists: httpwire.Access{Class: httpwire.Key, Schemes: []string{"key"}},
+		Prefix: "/api", Catalog: catalog,
+		Adapters: []httpwire.AdapterUse{{Adapter: adapter, Mount: mount}}, Lists: lists,
 	}
-	api, err := httpwire.New(table, nil, httpwire.WithSchema([]byte("{}")), httpwire.WithGuard(rights{}), httpwire.WithKeyRate(noRate{}),
-		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return p.Credential() }),
-		httpwire.WithHold(func(*http.Request) (func(), *httpwire.Error) { return nil, nil }))
+	with := []httpwire.Option{
+		httpwire.WithSchema([]byte("{}")),
+		httpwire.WithHold(func(*http.Request) (func(), *httpwire.Error) { return nil, nil }),
+	}
+	if lists.Class != httpwire.Public {
+		table.Schemes = []httpwire.Scheme{{Name: "key", Kind: httpwire.SchemeBearer}}
+		with = append(with, httpwire.WithGuard(rights{}), httpwire.WithKeyRate(noRate{}),
+			httpwire.WithCursorOwner(func(p httpwire.Principal) string { return p.Credential() }))
+	}
+	api, err := httpwire.New(table, nil, with...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -456,6 +468,58 @@ func TestAdapter_anOpenPageKeepsTheTerminals(t *testing.T) {
 	for deadline := time.Now().Add(20 * time.Second); len(s.list().Terminals) > 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the terminal stays when no page is open")
+		}
+	}
+}
+
+// A server where nobody signs in has no rights to name.
+func TestRows_openToEverybody(t *testing.T) {
+	t.Parallel()
+	everybody := httpwire.Access{Class: httpwire.Public}
+	s := newServerFor(t, func(string) httpwire.Access { return everybody }, everybody)
+	id := s.create()
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/seen", "", terminalwire.Seen{Program: "1"}, nil); status != http.StatusNoContent {
+		t.Errorf("seen answers %d %s, want 204", status, code)
+	}
+	if n := len(s.list().Terminals); n != 1 {
+		t.Errorf("the list has %d terminals, want 1", n)
+	}
+}
+
+// The document of an API says of each call what it can answer, and an agent goes by it.
+func TestRows_eachNamesItsOwnRefusals(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	of := func(name string) (own []errcode.Code) {
+		rows := s.api.Table().Endpoints
+		i := slices.IndexFunc(rows, func(ep httpwire.Endpoint) bool { return ep.Name == name })
+		for _, code := range rows[i].Errors {
+			if strings.HasPrefix(string(code), "terminal") {
+				own = append(own, code)
+			}
+		}
+		slices.Sort(own)
+		return own
+	}
+	restoring, stopping, unknown := terminalwire.CodeRestoring, terminalwire.CodeStopping, terminalwire.CodeUnknown
+	for name, want := range map[string][]errcode.Code{
+		"terminals.all": {stopping}, "terminals.messages": {stopping},
+		"terminals.seen": {unknown, restoring, stopping}, "terminals.open": {unknown, restoring, stopping},
+		"terminals.move":  {terminalwire.CodeOrderStale, unknown, restoring, stopping},
+		"terminals.close": {terminalwire.CodeCloseUnsaved, unknown, restoring, stopping},
+	} {
+		if got := of(name); !slices.Equal(got, want) {
+			t.Errorf("%s names %v, want %v", name, got, want)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.m.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/terminals/all", "/terminals/messages"} {
+		if status, code := s.call(http.MethodGet, path, "view+screen", nil, nil); status != http.StatusServiceUnavailable || code != stopping {
+			t.Errorf("%s of a server that stops answers %d %s, want 503 %s", path, status, code, stopping)
 		}
 	}
 }

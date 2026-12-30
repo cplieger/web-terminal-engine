@@ -148,7 +148,7 @@ func terminalOf(t *terminal.Terminal) Terminal {
 	out := Terminal{
 		CreatedAt: t.CreatedAt, ID: ID(t.ID), Alias: t.Alias, Program: Program(t.Program), Title: Title(t.Title), Name: Title(t.Name),
 		Status: Status(codeWord(t.Status, terminal.StatusIdle)), EndReason: EndReason(codeWord(t.EndReason, "")),
-		Activity: Activity(codeWord(t.Activity, "")), ActivityCount: Count(max(t.ActivityCount, 0)),
+		Activity: Activity(codeWord(t.Activity, "")), ActivityCount: countOf(uint64(max(t.ActivityCount, 0))),
 		StatusSeq: countOf(t.StatusSeq), SeenSeq: countOf(t.SeenSeq), ReportsActivity: t.ReportsActivity,
 	}
 	if t.Progress >= 0 {

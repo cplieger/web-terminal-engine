@@ -36,8 +36,8 @@ func codeSpecs() map[errcode.Code]httpwire.Spec {
 	}
 }
 
-// Owner answers the errors of a SessionManager's calls for one terminal, for a call of
-// your own that makes them.
+// Owner answers the errors of a SessionManager's calls for one terminal. The adapter
+// brings it into the table, where it also serves a row of your own that lists the codes.
 func Owner() *httpwire.Owner {
 	retry := func(code errcode.Code) func(error, time.Time) *httpwire.Error {
 		return func(err error, _ time.Time) *httpwire.Error {

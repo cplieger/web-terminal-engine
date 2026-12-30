@@ -105,7 +105,7 @@ Each half states the wire revision it speaks and the oldest revision it accepts 
 
 ## Cross-origin access
 
-A terminal socket is an interactive shell, and the engine allows same-origin pages only by default. That check is the only one on the socket. Go's `http.CrossOriginProtection` middleware passes every `GET` request, and a WebSocket connection opens with a `GET`.
+A terminal socket is an interactive shell, and the engine allows same-origin pages only by default. Unless you serve the terminals in [an API of your own](docs/terminal-api.md), that check is the only one on the socket. Go's `http.CrossOriginProtection` middleware passes every `GET` request, and a WebSocket connection opens with a `GET`.
 
 To embed a terminal in another origin, build one policy with `NewOriginPolicy` and pass it to both `WithOriginPolicy` and `WithManagerOriginPolicy`. Entries are exact origins. The policy has no wildcards and refuses `Origin: null`.
 

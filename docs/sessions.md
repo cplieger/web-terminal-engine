@@ -106,7 +106,7 @@ While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layo
 
 ## Terminals with a lasting id
 
-A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. For a table of `httpwire` they are ready as rows, in [the package `terminalwire`](terminal-api.md). They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is public: nothing attaches with it.
+A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. For a table of `httpwire` they are ready as rows, in [the package `terminalwire`](terminal-api.md). They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is no secret, unlike a session id: pages, addresses and logs may show it. So it must never be the only check in front of `ServeTerminal`.
 
 | Call | What it does |
 | --- | --- |
@@ -117,6 +117,8 @@ A host with an API of its own can use these calls of the manager in place of the
 | `HintTerminal(id, hint)` | Sets a client's guess at a title, the third source under [Titles](#titles). |
 | `SeenTerminal(id, program, seq)` | Says that somebody has seen the terminal up to `StatusSeq`. For a program that is no longer there it changes nothing. |
 | `MoveTerminal(id, before)` | Puts it in front of another terminal, or last. It moves one terminal, so two moves on two devices both count. |
+| `CheckTerminal(id)` | Says why nobody can connect to the terminal now, or `nil`. |
+| `ServeTerminal(w, r, id)` | Connects the WebSocket that `r` asks for to the terminal. It checks neither who asks nor which page the request comes from, so both checks are yours ([Cross-origin access](security-model.md#cross-origin-access)). |
 | `TerminalMessages()` | Returns the messages and sounds of the last minute, each with a number, and at most the newest 100. |
 
 When a call returns, `Terminals` has its change. Each call but `TerminalMessages` returns `ErrTerminalsRestoring` until the stored set is back, because an id that is not there yet may be there a moment later. The manager has to know that a restore is coming: pass the set as `WithPendingRestore` beside `WithSessionSetSave`, or set `Restoring` in your `WithReady` check. Otherwise the list is empty until you call `RestoreSessionSet`, and a page may open a terminal of its own. An id closed in the last 10 minutes, at most the last 1,000, gives `ErrTerminalUnknown`, so a late repeat of an open does not bring a closed terminal back.

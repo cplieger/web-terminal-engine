@@ -165,20 +165,22 @@ func (p *OriginPolicy) acceptOptions() *websocket.AcceptOptions {
 	return &websocket.AcceptOptions{InsecureSkipVerify: true}
 }
 
-// acceptWS enforces the origin policy and then upgrades the connection.
+// acceptWS enforces the origin policy and then upgrades the connection. A request whose
+// origin its caller has checked (ServeTerminal) is upgraded as it is.
 //
 // It must stay the package's only websocket.Accept call, so the session and
 // unknown-session sockets apply one origin policy.
 func acceptWS(w http.ResponseWriter, r *http.Request, p *OriginPolicy, errs ErrorResponder) (*websocket.Conn, error) {
-	if r.Context().Value(originCheckedKey{}) != nil {
-		return websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	}
-	if !p.Allows(r) {
+	opts := p.acceptOptions()
+	switch {
+	case r.Context().Value(originCheckedKey{}) != nil:
+		opts = &websocket.AcceptOptions{InsecureSkipVerify: true}
+	case !p.Allows(r):
 		errs(w, r, http.StatusForbidden, codeCrossOriginRefused, "origin not allowed")
 		return nil, fmt.Errorf("terminal: origin %q is not allowed for host %q",
 			logSafeHeader(r.Header.Get("Origin")), logSafeHeader(r.Host))
 	}
-	return websocket.Accept(w, r, p.acceptOptions())
+	return websocket.Accept(w, r, opts)
 }
 
 // maxLoggedOriginBytes bounds one request-supplied value in the refusal error.

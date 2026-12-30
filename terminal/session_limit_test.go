@@ -162,6 +162,21 @@ func TestSessionLimit_onTheRoute(t *testing.T) {
 	}
 }
 
+// TestSessionLimit_standsInBothLists: a page offers no new tab where the server takes none.
+func TestSessionLimit_standsInBothLists(t *testing.T) {
+	for limit, header := range map[int]string{3: "3", 0: ""} {
+		m := limitedManager(t, limit)
+		rec := httptest.NewRecorder()
+		m.handleList(rec, httptest.NewRequest(http.MethodGet, "/api/sessions", http.NoBody))
+		if got := rec.Header().Get("Session-Limit"); got != header {
+			t.Errorf("limit %d: Session-Limit = %q, want %q", limit, got, header)
+		}
+		if list, err := m.Terminals(); err != nil || list.Limit != limit {
+			t.Errorf("limit %d: Terminals() = %+v, %v", limit, list, err)
+		}
+	}
+}
+
 // TestSessionLimit_restoreTakesNoSessionAway: whoever has more tabs than a limit that
 // came with an update keeps them, and opens a new one once enough are closed.
 func TestSessionLimit_restoreTakesNoSessionAway(t *testing.T) {

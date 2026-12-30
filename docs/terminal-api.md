@@ -62,6 +62,7 @@ Two options of the engine belong to it:
 `terminals.all` and `terminals.messages` are live lists, `terminals` and `terminal_messages`. The page reads one again when the server says that it changed, so it always shows a list it has read whole.
 
 - While the server brings its saved terminals back, `restoring` is `true` and the list is empty. Keep what you show, and read again when the list changes.
+- `limit` says how many terminals the server keeps at once, `0` for no limit. While the list has that many, the page offers no new one.
 - `terminals.messages` has the messages and sounds of the last minute. Remember `last` at your first read, and show what has a higher `number`. When `run` is another one, the server has started again and the numbers begin anew.
 - After a socket that did not open or that ended, ask `terminals.open.check`, a `GET` at the socket's path with `/check` behind it. It answers `204` when the page may connect again, or says why not.
 

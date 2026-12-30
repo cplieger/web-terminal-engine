@@ -19,6 +19,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1550,6 +1551,9 @@ func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
 func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
 func (m *SessionManager) handleList(w http.ResponseWriter, _ *http.Request) {
+	if m.maxSessions > 0 {
+		w.Header().Set("Session-Limit", strconv.Itoa(m.maxSessions))
+	}
 	writeJSON(w, http.StatusOK, m.List())
 }
 

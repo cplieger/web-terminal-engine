@@ -101,6 +101,9 @@ type Terminals struct {
 	// NotReady says why no terminal can be opened yet (WithReady), "" when one can.
 	NotReady  string
 	Terminals []Terminal
+	// Limit is how many terminals the manager keeps at once (WithMaxSessions), one whose
+	// program has ended among them until it is closed. 0 is no limit.
+	Limit int
 }
 
 // TerminalMessage is what a program said once: a message (OSC 9) or a sound (DECPS).
@@ -208,7 +211,7 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 	if err := m.listedLocked(); err != nil {
 		return Terminals{}, err
 	}
-	return Terminals{NotReady: m.list.notReady, Terminals: slices.Clone(m.list.rows)}, nil
+	return Terminals{NotReady: m.list.notReady, Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions}, nil
 }
 
 // terminalsWatcher is one OnTerminals. Its fields are guarded by the manager's mu,

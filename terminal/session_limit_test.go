@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // limitedManager keeps at most n sessions and is shut down with the test.
@@ -195,4 +196,69 @@ func TestSessionLimit_restoreTakesNoSessionAway(t *testing.T) {
 	if _, err := m.Create(); !errors.Is(err, ErrSessionLimit) {
 		t.Errorf("Create beyond the limit = %v, want ErrSessionLimit", err)
 	}
+}
+
+func TestSetIdleReaper_beginsAndEndsWithoutARestart(t *testing.T) {
+	t.Parallel()
+	m := NewSessionManager(catFactory, WithManagerLogger(nil))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	create := func() {
+		t.Helper()
+		if _, err := m.Create(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	m.SetIdleReaper(time.Millisecond)
+	for deadline := time.Now().Add(waitPatience); len(m.List()) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("nobody has a page open, and the terminal stays")
+		}
+	}
+	m.SetIdleReaper(0)
+	create()
+	m.forceIdleSince(time.Now().Add(-time.Hour))
+	m.maybeReap()
+	if len(m.List()) != 1 {
+		t.Error("a terminal ends with the reaper off")
+	}
+}
+
+func TestSetMaxSessions_opensAndHoldsWithoutARestart(t *testing.T) {
+	t.Parallel()
+	m := terminalsManager(t, WithMaxSessions(1))
+	told := make(chan struct{}, 8)
+	t.Cleanup(m.OnTerminals(func(list, _ bool) {
+		if list {
+			told <- struct{}{}
+		}
+	}))
+	openTerminal(t, m)
+	limit := func(want int) {
+		t.Helper()
+		for {
+			select {
+			case <-told:
+				if all, err := m.Terminals(); err == nil && all.Limit == want {
+					return
+				}
+			case <-time.After(waitPatience):
+				t.Fatalf("no page hears of the limit %d", want)
+			}
+		}
+	}
+	m.SetMaxSessions(2)
+	limit(2)
+	openTerminal(t, m)
+	m.SetMaxSessions(1)
+	limit(1)
+	if _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false); !errors.Is(err, ErrSessionLimit) {
+		t.Errorf("an open past the lowered limit = %v, want %v", err, ErrSessionLimit)
+	}
+	if all, _ := m.Terminals(); len(all.Terminals) != 2 {
+		t.Errorf("%d terminals are left, want both", len(all.Terminals))
+	}
+	m.SetMaxSessions(-1)
+	limit(0)
+	openTerminal(t, m)
 }

@@ -134,9 +134,10 @@ func (m *SessionManager) refuseCreate(w http.ResponseWriter, r *http.Request, er
 	case errors.Is(err, errRestoring):
 		m.refuseRestoring(w, r, 0)
 	case errors.Is(err, ErrSessionLimit):
-		m.logger.Warn("session: create refused at the limit", "max_sessions", m.maxSessions)
+		n := m.limit()
+		m.logger.Warn("session: create refused at the limit", "max_sessions", n)
 		m.errs(w, r, http.StatusConflict, codeSessionLimit,
-			fmt.Sprintf("the server keeps at most %d sessions open", m.maxSessions))
+			fmt.Sprintf("the server keeps at most %d sessions open", n))
 	case errors.Is(err, errCreateRate):
 		setRetryAfter(w, m.createEvery)
 		m.errs(w, r, http.StatusTooManyRequests, codeSessionRateLimited, "sessions are created too fast")

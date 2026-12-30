@@ -32,7 +32,7 @@ A handler stops in one of two ways:
 Each `POST /api/sessions` starts a process, at its first client's size (below). The manager holds one gate before it:
 
 - `WithCreateRate(burst, every)` limits how fast the route and `OpenTerminal` create sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
-- `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise.
+- `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise. `SetMaxSessions` changes it while the server runs.
 - `WithReady(check)` holds the route and `OpenTerminal` while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. The engine also asks it four times a second, so it has to be cheap. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read and `Terminals` wait then too.
 
 `WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for a rule of your own on who may create.
@@ -41,7 +41,7 @@ Each `POST /api/sessions` starts a process, at its first client's size (below). 
 
 `(*SessionManager).Create()` starts a session from the factory. `(*SessionManager).CreateWith(spec)` does the same with a `CreateSpec`: `Build` replaces the factory for that one session, `Alias` names it when the alias is valid and free, and `PinnedTitle` pins its title. The alias and the title are in place before any client can list the session. After `Shutdown`, both `Create` and `CreateWith` return `ErrManagerClosed` and start nothing, and `POST /api/sessions` answers 503.
 
-The other manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper`, `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`. `WithSessionSetSave` and `WithPendingRestore` keep the sessions across a restart, as [Restoring sessions](session-restore.md) describes.
+The other manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `WithIdleReaper` (`SetIdleReaper` changes its time while the server runs), `WithStatusClassifier`, `WithSessionActivity` and `WithErrors`. `WithSessionSetSave` and `WithPendingRestore` keep the sessions across a restart, as [Restoring sessions](session-restore.md) describes.
 
 `(*SessionManager).Shutdown(ctx)` signals every session before it waits on any of them, so their teardown windows overlap. It also waits for sessions that were closed or reaped shortly before, and for a create that is under way, so a nil return means that every teardown is finished. [Session reaping](#session-reaping) says what a teardown can miss. When the budget runs out, its error wraps `ErrTeardownUnfinished` and reports how many sessions were still unfinished. A manager built with `WithSessionSetSave` makes its last save of the session set first, as [Restoring sessions](session-restore.md#saving-the-set) describes. A manager is single-use. `Shutdown` stops the status sweep and the idle reaper and starts neither again.
 

@@ -1017,6 +1017,7 @@ export function createRenderer(
       if (view !== null && !view.following) {
         pendingRestore = { view, gen: bindGen, lastWrote: null, deadline: restoreDeadline() };
       } else if (pendingRestore !== null) {
+        pendingRestore.lastWrote = null;
         pendingRestore.deadline = restoreDeadline();
       }
       syncCursorBlink();
@@ -1525,7 +1526,11 @@ export function createRenderer(
     if (!shown) {
       return restingView(store);
     }
-    if (pendingRestore !== null && !restoreIsOver(pendingRestore)) {
+    if (
+      pendingRestore !== null &&
+      scroll.isUserScrolledUp() && // following again, they asked for the bottom
+      !restoreIsOver(pendingRestore)
+    ) {
       return heldView(pendingRestore);
     }
     const el = rowAtViewportTop();

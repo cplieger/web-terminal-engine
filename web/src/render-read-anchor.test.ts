@@ -578,6 +578,24 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(render.captureViewMemory()).toMatchObject({ abs: 20, following: false });
     });
 
+    it("answers with the bottom once the reader asked for it", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics();
+      scroll.scrollToBottom();
+      expect(render.captureViewMemory()).toMatchObject({ following: true });
+    });
+
+    it("holds the line over a rebuild off the screen", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics();
+      render.setShown!(false);
+      termWrap.scrollTop = 0; // an element without a layout loses its offset
+      render.rebuild();
+      render.setShown!(true);
+      pump();
+      expect(screenPosOf(rowAt(60)!)).toBe(0);
+    });
+
     it("holds the line the reader was on at its re-joined row", () => {
       const reading = rowAt(60);
       expect(reading?.textContent).toBe("L30a");

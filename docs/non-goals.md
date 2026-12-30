@@ -22,11 +22,12 @@ Two rows leave out less than their name suggests. For window geometry, DECCOLM's
 
 ## Device queries the engine answers
 
-Several reports and queries that share the DCS or CSI parsers work, those in DCS form while `Screen.AllowScreenReport` is on:
+Several reports and queries that share the DCS or CSI parsers work, those in DCS form where the answer cannot stand at a shell's prompt:
 
 - DECRQSS (`DCS $ q … ST`) answers for SGR (`m`), the scroll region (`r`), the cursor style (`SP q`), protection (`" q`), the conformance level (`" p`), the left and right margins (`s`) and lines per page and screen (`t`, `* |`). It answers with the default for the attribute change extent (`* x`), the active status display (`$ }`) and the status line type (`$ ~`), which the engine does not change. Anything else gets `DCS 0 $ r ST`.
 - XTGETTCAP (`DCS + q … ST`) answers the color-count capability with 256.
-- DECRQCRA, the rectangle checksum, the OSC 52 clipboard read-back, the color queries (OSC 4, 5 and 10 to 19), every query with an answer in DCS form, the secondary device attributes, the macro space report and the title and icon label reports (XTWINOPS 21 and 20) are answered only when `Screen.AllowScreenReport` is on. Shown text could use their replies to type into a shell, so they are off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) has the details.
+- The color queries (OSC 4, 5 and 10 to 19), every query with an answer in DCS form, the secondary device attributes and the macro space report are answered while the program in front takes every key for itself, as an editor or an agent does. At a shell's prompt shown text could use their replies to type a command.
+- DECRQCRA, the rectangle checksum, the OSC 52 clipboard read-back and the title and icon label reports (XTWINOPS 21 and 20) are answered only when `Screen.AllowScreenReport` is on, and it is off by default. [Replies that write into the PTY](security-model.md#replies-that-write-into-the-pty) has the details.
 
 The [esctest2](https://github.com/ThomasDickey/esctest2) conformance suite checks the VT model. [CONTRIBUTING](../CONTRIBUTING.md) shows how to run it.
 

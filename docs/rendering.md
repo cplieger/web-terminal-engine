@@ -23,7 +23,7 @@ The floor never does four things:
 - It never changes a background.
 - It never changes the default foreground, which your CSS owns and swaps under DECSCNM reverse video.
 - It never reveals concealed text, SGR 8.
-- It never changes what an OSC 4 query reports while `Screen.AllowScreenReport` is on. A program reads back the entry it set, not the value painted over it.
+- It never changes what an OSC 4 query reports. A program reads back the entry it set, not the value painted over it.
 
 Use the floor together with a palette that suits your background. The palette keeps the adjustment rare. The floor covers three cases no palette can, which are a program's own OSC 4 overrides, the dark corners of the 256-color cube, and truecolor a program chose blind.
 

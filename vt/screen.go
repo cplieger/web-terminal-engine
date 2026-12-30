@@ -9,9 +9,9 @@
 // 104, 105), hyperlinks (8), notifications and progress (9), theme colors (10
 // to 19, 110 to 119), the clipboard (52) and program status (7501). Of OSC 133
 // only mark A acts, ending unfinished OSC 7501 records; others are ignored.
-// [Screen.AllowScreenReport] names the queries that are answered only while it
-// is on, color and title queries among them. docs/non-goals.md lists what is
-// left out on purpose.
+// [Screen.AllowScreenReport] and [Screen.ProgramReads] name the queries that are
+// not always answered, title and color queries among them. docs/non-goals.md lists
+// what is left out on purpose.
 //
 // The screen buffer derives from github.com/tonistiigi/vt100 (MIT license).
 package vt
@@ -176,7 +176,8 @@ type Screen struct {
 	// color, the OSC 52 selection, the secondary device attributes, the macro
 	// space or an answer in DCS form into the program's input. Set it only when
 	// all output comes from a trusted program: any shown text can ask for them,
-	// and a shell can act on them (docs/security-model.md).
+	// and a shell can act on them (docs/security-model.md). ProgramReads turns on a
+	// part of them where no shell can.
 	AllowScreenReport bool
 	paletteChanged    bool
 	programResume     bool
@@ -301,8 +302,7 @@ func (s *Screen) answers() bool {
 type Option func(*Screen)
 
 // WithTheme sets the default foreground, background, and cursor colors, which
-// OSC 110/111/112 restore and which OSC 10/11/12 queries report while
-// [Screen.AllowScreenReport] is on. Consumers should pass their real rendering
+// OSC 110/111/112 restore and which OSC 10/11/12 queries report. Consumers should pass their real rendering
 // colors. Defaults to DefaultTheme.
 func WithTheme(t Theme) Option {
 	return func(s *Screen) { s.theme = t }

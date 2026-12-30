@@ -142,7 +142,7 @@ type TerminalList struct {
 	NotReady  string     `json:"not_ready"`
 	Terminals []Terminal `json:"terminals"`
 	// Limit is how many terminals the server keeps at once, 0 for no limit. While as many
-	// are in the list, terminals.create answers terminal_limit.
+	// are in the list, terminals.create opens no new one. It says nothing while Restoring.
 	Limit Count `json:"limit"`
 	// Restoring says that saved terminals come back, so the list is not there yet.
 	Restoring bool `json:"restoring"`

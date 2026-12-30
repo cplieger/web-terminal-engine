@@ -208,6 +208,7 @@ export interface Renderer {
   /**
    * Capture the current view as per-view scroll memory a consumer can hand back
    * to `bind`; null when there are no content rows or the alternate screen is active.
+   * While a view is on its way back after a `bind`, the answer is that view.
    */
   captureViewMemory(): ViewMemory | null;
   /** The absolute index of an ARMED view restore, or null. */
@@ -1524,6 +1525,9 @@ export function createRenderer(
     if (!shown) {
       return restingView(store);
     }
+    if (pendingRestore !== null && !restoreIsOver(pendingRestore)) {
+      return heldView(pendingRestore);
+    }
     const el = rowAtViewportTop();
     if (el === null) {
       return null;
@@ -1544,10 +1548,11 @@ export function createRenderer(
     if (restFollowing || !scroll.isUserScrolledUp()) {
       return { abs: Math.max(0, of.highestIndex()), screenTop: 0, following: true };
     }
-    if (pendingRestore === null) {
-      return null;
-    }
-    const { view } = pendingRestore;
+    return pendingRestore === null ? null : heldView(pendingRestore);
+  }
+
+  // The line the reader is about to be back on: the rows drawn so far stand elsewhere.
+  function heldView({ view }: PendingRestore): ViewMemory | null {
     const abs = translateThrough(discardsPending, view.abs);
     return abs === null ? null : { ...view, abs };
   }

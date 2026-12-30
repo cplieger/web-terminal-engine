@@ -559,6 +559,25 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
     });
 
+    it("answers with the line on its way back, not with the rows drawn so far", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      const store = render.boundStore();
+      const view = render.captureViewMemory();
+      expect(view).toMatchObject({ abs: 60, following: false });
+      render.bind(new LineStore(), { view: null });
+      render.bind(store, { view });
+      expect(render.captureViewMemory()).toEqual(view);
+      pump();
+      expect(screenPosOf(rowAt(60)!)).toBe(0);
+    });
+
+    it("answers with where the reader went when they scroll before their line is back", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics(); // arms the line the reader is on
+      userScrollTo(rowAt(20)!.offsetTop);
+      expect(render.captureViewMemory()).toMatchObject({ abs: 20, following: false });
+    });
+
     it("holds the line the reader was on at its re-joined row", () => {
       const reading = rowAt(60);
       expect(reading?.textContent).toBe("L30a");

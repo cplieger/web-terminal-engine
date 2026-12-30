@@ -222,7 +222,7 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 		}
 	}
 	list := s.list()
-	if len(list.Terminals) != 2 || list.Terminals[0].ID != other || list.Terminals[1].Name != "build" || list.Terminals[1].Title != "build" || list.Restoring || list.NotReady != "" {
+	if len(list.Terminals) != 2 || list.Terminals[0].ID != other || list.Terminals[1].Name != "build" || list.Terminals[1].Title != "build" || list.Restoring || list.NotReady != "" || list.Limit != terminal.DefaultMaxSessions {
 		t.Errorf("the list is %+v, want %s and then the named one", list, other)
 	}
 	if got := list.Terminals[1]; got.Status != terminal.StatusIdle || got.Progress != nil || got.CreatedAt.IsZero() || got.Alias == "" {

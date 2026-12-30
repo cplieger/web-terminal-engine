@@ -49,7 +49,7 @@ The other manager options are `WithManagerLogger`, `WithManagerOriginPolicy`, `W
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/sessions` | Lists the sessions, an `ended` one included. |
+| `GET /api/sessions` | Lists the sessions, an `ended` one included. The header `Session-Limit` says how many the server keeps at once, and is missing where `WithMaxSessions` sets no limit. |
 | `POST /api/sessions` | Creates a session. Its process starts at the first client's first resize, or at 80 by 24 after 5 seconds with none. |
 | `DELETE /api/sessions/{id}` | Closes a session and ends its process. |
 | `PUT /api/sessions/order` | Sets the display order every viewer shares. |

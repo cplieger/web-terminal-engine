@@ -141,6 +141,9 @@ type TerminalList struct {
 	// NotReady says why no terminal can be opened yet, "" when one can.
 	NotReady  string     `json:"not_ready"`
 	Terminals []Terminal `json:"terminals"`
+	// Limit is how many terminals the server keeps at once, 0 for no limit. While as many
+	// are in the list, terminals.create answers terminal_limit.
+	Limit Count `json:"limit"`
 	// Restoring says that saved terminals come back, so the list is not there yet.
 	Restoring bool `json:"restoring"`
 }

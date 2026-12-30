@@ -111,6 +111,9 @@ type TerminalMessage struct { //nolint:revive // beside Terminal
 	Text   string         // "" for a sound
 	Notes  []vt.SoundNote // nil for a message
 	Number uint64         // one more than that of the message before
+	// StatusSeq is the terminal's StatusSeq at that moment: once somebody has seen that,
+	// they know what the message was about.
+	StatusSeq uint64
 }
 
 // TerminalMessages is what the programs said in the last minute, oldest first, and at
@@ -342,14 +345,14 @@ func (m *SessionManager) sayLocked(events []statusEvent, now time.Time) {
 			continue
 		}
 		if ev.Notification != "" {
-			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Text: ev.Notification})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, StatusSeq: ev.StatusSeq, Text: ev.Notification})
 		}
 		if len(ev.Sound) > 0 {
 			notes := make([]vt.SoundNote, len(ev.Sound))
 			for k, n := range ev.Sound {
 				notes[k] = vt.SoundNote{Volume: n.Volume, Duration: n.Duration, Note: n.Note}
 			}
-			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Notes: notes})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, StatusSeq: ev.StatusSeq, Notes: notes})
 		}
 	}
 	if m.list.last != before {

@@ -152,6 +152,9 @@ type TerminalMessage struct {
 	Text   string      `json:"text,omitempty"`
 	Notes  []SoundNote `json:"notes,omitempty"`
 	Number Count       `json:"number"`
+	// StatusSeq is the terminal's at that moment: once somebody has seen that, they know
+	// what the message was about.
+	StatusSeq Count `json:"status_seq"`
 }
 
 // SoundNote is one note of a sound, as DECPS gives it.
@@ -180,7 +183,7 @@ type Pitch int
 func (Pitch) Range() (lo, hi int64) { return 0, 25 }
 
 func messageOf(m *terminal.TerminalMessage) TerminalMessage {
-	out := TerminalMessage{At: m.At, ID: ID(m.ID), Text: m.Text, Number: countOf(m.Number)}
+	out := TerminalMessage{At: m.At, ID: ID(m.ID), Text: m.Text, Number: countOf(m.Number), StatusSeq: countOf(m.StatusSeq)}
 	for _, n := range m.Notes {
 		out.Notes = append(out.Notes, SoundNote{Volume: Volume(n.Volume), Duration: Beats(n.Duration), Note: Pitch(n.Note)})
 	}

@@ -147,7 +147,9 @@ describe("LineStore.applyResumeAck: predicting the replay jump", () => {
     const s = new LineStore();
     s.applyScroll(scrollMsg(10, 10));
 
-    s.applyResumeAck(ack({ committed: 100, serverOldest: 50, sentHaveThrough: 10 }));
+    s.applyResumeAck(
+      ack({ committed: 100, serverOldest: 0, sentHaveThrough: 10, sentReplayMax: 50 }),
+    );
 
     expect(s.browseCacheSize()).toBe(1);
   });
@@ -171,7 +173,9 @@ describe("LineStore.applyResumeAck: predicting the replay jump", () => {
     s.applyScreen(screenMsg(100, 3));
     s.drainChanges();
 
-    s.applyResumeAck(ack({ committed: 300, serverOldest: 200, sentHaveThrough: 102 }));
+    s.applyResumeAck(
+      ack({ committed: 300, serverOldest: 0, sentHaveThrough: 102, sentReplayMax: 100 }),
+    );
 
     expect(s.getWindow().height).toBe(0);
     expect(s.drainChanges().windowChanged).toBe(true);
@@ -260,10 +264,10 @@ describe("LineStore: the browse budget's viewport exemption", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 5000,
-      serverOldest: 2000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 999,
-      sentReplayMax: null,
+      sentReplayMax: 3000,
       viewportAbs,
       following,
     });
@@ -312,10 +316,10 @@ describe("LineStore: the browse budget's viewport exemption", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 5000,
-      serverOldest: 2000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 999,
-      sentReplayMax: null,
+      sentReplayMax: 3000,
       viewportAbs: 100,
       following: true,
     });

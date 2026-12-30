@@ -241,26 +241,26 @@ describe("LineStore paging: the replay jump", () => {
   // alone. A case holding more exercises both reclassification steps.
   const HELD = 1000;
 
-  it("reclassifies the stranded band when the server's ring moved past haveThrough", () => {
+  it("turns what lies below the replay into cache, since the server can send it again", () => {
     const s = new LineStore();
     fillTail(s, HELD); // holds [0, 1000)
     s.applyScreen(screenMsg(HELD, 24)); // a live window to retire
     expect(s.getWindow().height).toBe(24);
-    // The socket said it had through 999; the server's oldest is now 2000, so
-    // the replay begins there and everything held is an island below the hole.
+    // The socket said it had through 999 and asked for 3000 lines of 5000, so the
+    // replay begins at 2000 and everything held is an island below the hole.
     s.applyResumeAck({
       serverEpoch: null,
       committed: 5000,
-      serverOldest: 2000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: HELD - 1,
-      sentReplayMax: null,
+      sentReplayMax: 3000,
       viewportAbs: 100, // parked in the stranded band
       following: false,
     });
     expect(s.browseCacheSize()).toBe(HELD);
-    // The band is reclassified, not evicted. The old screen's 24 rows go: the server no
-    // longer has what became of them.
+    // The band is reclassified, not evicted. The old screen's 24 rows go: the replay
+    // does not bring what became of them.
     expect(heldKeys(s).length).toBe(HELD);
     // The jump band RETIRES the window descriptor, because the band includes
     // the old window rows and the incoming batch's own window frame
@@ -377,10 +377,10 @@ describe("LineStore paging: the replay jump", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 5000,
-      serverOldest: 2000, // above sentHaveThrough+1, but BELOW highest+1
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: HELD - 1,
-      sentReplayMax: null,
+      sentReplayMax: 3000,
       viewportAbs: 100,
       following: false,
     });
@@ -458,10 +458,10 @@ describe("LineStore paging: the replay jump", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 100_000,
-      serverOldest: 90_000, // above what this socket holds: a jump
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 899,
-      sentReplayMax: null,
+      sentReplayMax: 10000,
       viewportAbs: 100_000, // following the live tail, so the small target applies
       following: true,
     });
@@ -625,10 +625,10 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
       s.applyResumeAck({
         serverEpoch: 7,
         committed: sentHaveThrough + 200,
-        serverOldest: sentHaveThrough + 100, // above the sent base: a jump
+        serverOldest: 0,
         paging: true,
         sentHaveThrough,
-        sentReplayMax: null,
+        sentReplayMax: 100, // the replay begins above the sent base: a jump
         viewportAbs: 0,
         following: false,
       });
@@ -660,10 +660,10 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 60_000_000,
-      serverOldest: 50_000_000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 40_000_049,
-      sentReplayMax: null,
+      sentReplayMax: 10000000,
       viewportAbs: 0,
       following: false,
     });
@@ -740,10 +740,10 @@ describe("LineStore paging: solicited ranges and the browse cache", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 5000,
-      serverOldest: 4000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 999,
-      sentReplayMax: null,
+      sentReplayMax: 1000,
       viewportAbs: 500,
       following: false,
     });
@@ -1080,10 +1080,10 @@ describe("LineStore paging: classification survives every removal path", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 60_000_000,
-      serverOldest: 50_000_000, // above what this socket holds: a jump
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 40_000_049,
-      sentReplayMax: null,
+      sentReplayMax: 10000000,
       viewportAbs: 0,
       following: false,
     });
@@ -1114,10 +1114,10 @@ describe("LineStore paging: the budget walk terminates over a hole-spanning band
     s.applyResumeAck({
       serverEpoch: null,
       committed: 900_000,
-      serverOldest: 800_000, // above what this socket holds: a jump
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 500_004,
-      sentReplayMax: null,
+      sentReplayMax: 100000,
       viewportAbs: 500_000,
       following: false,
     });

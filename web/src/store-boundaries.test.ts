@@ -514,8 +514,9 @@ describe("LineStore: the browse budget's viewport exemption", () => {
     s.applyResumeAck(
       ack({
         committed: 9000,
-        serverOldest: 5000,
+        serverOldest: 0,
         sentHaveThrough: 1199,
+        sentReplayMax: 4000,
         viewportAbs: viewport,
         following: true,
       }),
@@ -666,7 +667,9 @@ describe("LineStore.applyResumeAck: the cap flip", () => {
     s.noteSolicited(0, 100);
     s.applyHistoryScroll(scrollMsg(0, 100, "H"), 50); // a page the reader fetched
 
-    s.applyResumeAck(ack({ committed: 1100, serverOldest: 300, sentHaveThrough: 99 }));
+    s.applyResumeAck(
+      ack({ committed: 1100, serverOldest: 0, sentHaveThrough: 99, sentReplayMax: 800 }),
+    );
 
     expect(s.getWindow().height).toBe(0);
     expect(heldKeys(s).length - s.browseCacheSize()).toBeLessThanOrEqual(600);

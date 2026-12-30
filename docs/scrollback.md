@@ -70,6 +70,8 @@ A browser can discard a background page. `LineStore` lets the page resume with o
 - `LineStore.snapshot(maxLines?)` returns the newest retained lines as plain data that `structuredClone` can copy, filed under the store's server epoch. It returns `null` for an empty store, so a caller cannot overwrite a good snapshot with an empty one, and for a store that has not yet heard a server report its epoch.
 - `LineStore.fromSnapshot(snap, maxLines?)` rebuilds a store. It returns `null` instead of throwing, and it never restores half a snapshot or one without an epoch. Every failure has the same correct handling, which is to start empty and take a full resume.
 
+A restored store asks only for what came after it. Two snapshots cannot vouch for that, and a store restored from one of them asks for the whole history again: one that holds nothing but the screen, as after a connection that broke off in the middle of a replay, and one that left lines out while the server does not page, since nothing could fetch those later.
+
 Storage is yours. The engine only supplies the data.
 
 Line indices only mean something within one server process, so each store records the epoch of the server process its content came from (`LineStore.serverEpoch()`), and a snapshot carries it. Bind a restored store to the renderer before its session connects. The first resume answer either confirms the epoch, or the store discards the content and the connection fires `onServerRestart`. A server that reports no epoch cannot confirm one, so restored content is discarded there too. The epoch travels with the store, so a store moved to another renderer or connection keeps it.

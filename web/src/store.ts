@@ -888,8 +888,8 @@ export class LineStore {
    * brings what lies between, so the provisional rows there go: the program may have
    * changed them before they scrolled off. The provisional floor stays below the gap
    * until the replay arrives, so a socket that dies first claims nothing it does not
-   * hold. Under paging every held key at or below `haveThrough` becomes browse cache
-   * before the batch applies; else that band stays tail, as no fetch could restore it.
+   * hold. A held key at or below `haveThrough` that the server can send again becomes
+   * browse cache before the batch applies; one that no fetch could restore stays tail.
    * The window descriptor retires, so the batch's window frame cannot claim either.
    * Returns whether anything moved into the cache.
    */
@@ -911,7 +911,9 @@ export class LineStore {
     let dropped = false;
     for (const abs of [...this.lines.keys()]) {
       if (abs <= sentHaveThrough) {
-        stranded.push(abs);
+        if (abs >= serverOldest) {
+          stranded.push(abs);
+        }
       } else if (abs >= this.unconfirmedFrom && abs < predicted) {
         this.forget(abs);
         dropped = true;
@@ -1064,8 +1066,13 @@ export class LineStore {
       oldest: first,
       highest: last,
       lines,
-      // Omitted when all is confirmed, the state an older snapshot reads as.
-      ...(Number.isFinite(this.unconfirmedFrom) ? { unconfirmedFrom: this.unconfirmedFrom } : {}),
+      // Omitted when all is confirmed, the state an older snapshot reads as. Without
+      // paging nobody can fetch what is not written, so the restored store asks for all.
+      ...(!this.paging && first > this.oldest
+        ? { unconfirmedFrom: 0 }
+        : Number.isFinite(this.unconfirmedFrom)
+          ? { unconfirmedFrom: this.unconfirmedFrom }
+          : {}),
       ...(this.historyStart > 0 && first === this.historyStart ? { historyStart: first } : {}),
     };
   }
@@ -1140,11 +1147,16 @@ export class LineStore {
     store.epochSeeded = true;
     // Everything below the tail is gone as far as this store is concerned.
     store.everEvictedThrough = oldest - 1;
-    // A malformed or absent floor leaves +Infinity: the whole tail reads as
-    // confirmed. A floor below the kept tail is healed by the next confirmRange.
+    // A malformed or absent floor leaves +Infinity: the whole tail reads as confirmed.
     const savedFloor: unknown = rec["unconfirmedFrom"];
     if (typeof savedFloor === "number" && Number.isInteger(savedFloor) && savedFloor >= 0) {
       store.unconfirmedFrom = savedFloor;
+      // Only drawn rows were saved, as when a replay broke off: the lines between the
+      // floor and them never came, so this store asks for everything.
+      if (savedFloor <= oldest) {
+        store.unconfirmedFrom = 0;
+        store.everEvictedThrough = -1;
+      }
     }
     if (rec["historyStart"] === oldest) {
       store.historyStart = oldest;

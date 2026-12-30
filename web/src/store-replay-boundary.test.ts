@@ -286,10 +286,10 @@ describe("replayBoundary: interaction with the replay-jump prediction", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 9000,
-      serverOldest: 8000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: s.replayBoundary(),
-      sentReplayMax: null,
+      sentReplayMax: 1000,
       viewportAbs: 50,
       following: false,
     });

@@ -620,6 +620,28 @@ describe("LineStore persistence", () => {
     return store;
   }
 
+  /** The store as a server left it that hands out older lines on request. */
+  function paged(store: LineStore): LineStore {
+    store.applyResumeAck({
+      serverEpoch: 7,
+      committed: store.highestIndex() + 1,
+      serverOldest: 0,
+      paging: true,
+      sentHaveThrough: store.highestIndex(),
+      sentReplayMax: null,
+      viewportAbs: store.highestIndex(),
+      following: true,
+    });
+    return store;
+  }
+
+  it("asks for everything when a bounded tail left lines out that nobody can fetch", () => {
+    const back = LineStore.fromSnapshot(seeded(10).snapshot(4))!;
+    expect(back.replayBoundary()).toBe(-1);
+    back.applyScroll(scrollMsg(2, ["L2"]));
+    expect(back.getLine(2)?.[0]?.t).toBe("L2");
+  });
+
   it("round-trips lines at their absolute indices, preserving every run field", () => {
     const store = new LineStore();
     const fancy: WireRun[] = [
@@ -642,7 +664,7 @@ describe("LineStore persistence", () => {
   });
 
   it("reports the depth a bounded tail does not have, so the trim marker is honest", () => {
-    const store = seeded(10);
+    const store = paged(seeded(10));
     const snap = store.snapshot(4); // keep only the newest 4 of 10
     expect(snap!.lines.length).toBe(4);
     expect(snap!.oldest).toBe(6);
@@ -761,7 +783,7 @@ describe("LineStore persistence", () => {
     // A bounded tail means everything below it was deliberately dropped. A late
     // re-delivery of one of those lines must not reappear underneath the
     // restored content (apply-line guard 2, via everEvictedThrough).
-    const back = LineStore.fromSnapshot(seeded(10).snapshot(4))!;
+    const back = LineStore.fromSnapshot(paged(seeded(10)).snapshot(4))!;
     expect(back.oldestIndex()).toBe(6);
     back.applyScroll(scrollMsg(2, ["late"]));
     expect(back.getLine(2)).toBeUndefined();

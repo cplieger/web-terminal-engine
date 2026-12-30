@@ -60,10 +60,10 @@ describe("resume-ack budget pass: containment for a following reader", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 10000,
-      serverOldest: 6000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 3003,
-      sentReplayMax: null,
+      sentReplayMax: 4000,
       viewportAbs,
       following: true,
     });
@@ -90,10 +90,10 @@ describe("resume-ack budget pass: containment for a following reader", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 10000,
-      serverOldest: 6000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 3003,
-      sentReplayMax: null,
+      sentReplayMax: 4000,
       viewportAbs: anchorAbs,
       following: false, // in history, wherever that row went
     });
@@ -110,10 +110,10 @@ describe("resume-ack budget pass: containment for a following reader", () => {
     s.applyResumeAck({
       serverEpoch: null,
       committed: 10000,
-      serverOldest: 6000,
+      serverOldest: 0,
       paging: true,
       sentHaveThrough: 3003,
-      sentReplayMax: null,
+      sentReplayMax: 4000,
       viewportAbs,
       following: false,
     });

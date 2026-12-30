@@ -22,7 +22,7 @@ func nearCapSet(t *testing.T) SessionSet {
 	set := SessionSet{UID: &own, Version: SessionSetVersion, Layout: SessionSetLayout{Left: new(0), Selected: PaneLeft, Handle: 0.5}}
 	size := func() int {
 		probe := set
-		probe.Sessions = append(slices.Clone(set.Sessions), SessionSetEntry{Alias: "live"})
+		probe.Sessions = append(slices.Clone(set.Sessions), SessionSetEntry{ID: NewTerminalID(), Alias: "live"})
 		data, err := json.Marshal(probe)
 		if err != nil {
 			t.Fatal(err)
@@ -31,6 +31,7 @@ func nearCapSet(t *testing.T) SessionSet {
 	}
 	entry := func(n int) SessionSetEntry {
 		return SessionSetEntry{
+			ID:            NewTerminalID(),
 			Alias:         fmt.Sprintf("e%03d", len(set.Sessions)),
 			ProgramResume: &ProgramResume{Argv: []string{strings.Repeat("x", n)}},
 		}

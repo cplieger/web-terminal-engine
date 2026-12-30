@@ -55,9 +55,12 @@ type SessionSetEntry struct {
 	// drops it unread from another user's set; whether to resume it is the
 	// host's call (WithRestoredProgram).
 	ProgramResume *ProgramResume `json:"programResume,omitempty"`
-	Alias         string         `json:"alias"`
-	PinnedTitle   string         `json:"pinnedTitle,omitempty"`
-	Resume        string         `json:"resume,omitempty"` // host-owned; untrusted on read
+	// ID is the terminal's public id, which the restored one keeps. An entry with none,
+	// a broken one or an earlier entry's gets one computed from its place and Alias.
+	ID          TerminalID `json:"id,omitempty"`
+	Alias       string     `json:"alias"`
+	PinnedTitle string     `json:"pinnedTitle,omitempty"`
+	Resume      string     `json:"resume,omitempty"` // host-owned; untrusted on read
 	// Exited is whether the session's first process had exited cleanly at
 	// capture: the entry was kept only for its record, so RestoreSessionSet
 	// skips it once the record has expired. A record dropped because the set
@@ -151,7 +154,7 @@ func buildSessionSet(list []SessionInfo, cleanExit []bool, layout PaneLayout, re
 		if len(token) > MaxResumeTokenBytes || !utf8.ValidString(token) {
 			token = ""
 		}
-		entries[i] = SessionSetEntry{Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored, Exited: exited[i]}
+		entries[i] = SessionSetEntry{ID: info.Terminal, Alias: info.Alias, PinnedTitle: info.PinnedTitle, Resume: token, ProgramResume: stored, Exited: exited[i]}
 	}
 	set := SessionSet{
 		UID:      own,
@@ -229,6 +232,7 @@ type storedSessionSet struct {
 }
 
 type storedSessionEntry struct {
+	ID            json.RawMessage `json:"id"`
 	Alias         storedText      `json:"alias"`
 	PinnedTitle   storedText      `json:"pinnedTitle"`
 	Resume        storedText      `json:"resume"`
@@ -298,6 +302,9 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 		// stored set its tabs.
 		pinned := sanitizeTitle(string(e.PinnedTitle), maxPinnedTitleRunes)
 		out[i] = SessionSetEntry{Alias: string(e.Alias), PinnedTitle: pinned, Resume: string(e.Resume), Exited: e.Exited}
+		// An id never costs a stored set its tabs either: nameEntries replaces a bad one.
+		raw, _ := scalarJSONString(e.ID)
+		out[i].ID = TerminalID(raw)
 		if e.ProgramResume == nil || string(e.ProgramResume) == "null" {
 			continue
 		}
@@ -312,6 +319,7 @@ func (s *storedSessionSet) entries(readRecords bool) ([]SessionSetEntry, error) 
 			out[i].ProgramResume = nil
 		}
 	}
+	nameEntries(out)
 	return out, nil
 }
 
@@ -485,15 +493,18 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 		return RestoreResult{}, ErrRestoreDone
 	}
 	m.restoring = true
+	m.list.restoreBegan = true
+	m.waitLocked(true, false)
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	trusted := ownsSet(set.UID)
-	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
+	progress := newRestoreProgress(set, trusted, orderGen, layoutGen, m.takenLocked)
 	if m.saver != nil {
-		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, set.Sessions, sameEntry) {
+		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, progress.entries, sameEntry) {
 			// Shared, so this restore publishes the records the last save
 			// of the same entries holds (fitSessionSet may have trimmed
 			// one), and a save still in flight records here and reaches
-			// the sessions replacing them. old created none: its next is 0.
+			// the sessions replacing them. old passed none, but a terminal
+			// closed since then counts as created (restoreProgress.forget).
 			progress.stored, progress.created = old.stored, old.created
 		}
 		m.restore = progress
@@ -502,6 +513,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	defer func() {
 		m.mu.Lock()
 		m.restoring = false
+		m.waitLocked(false, false)
 		m.mu.Unlock()
 	}()
 
@@ -527,13 +539,13 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 // restoreEntries creates set's sessions through plan in index order, until
 // ctx or a manager shutdown stops it.
 func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, trusted bool, plan RestorePlan, progress *restoreProgress) (res RestoreResult, stop error) {
-	for i, entry := range set.Sessions {
+	for i, entry := range progress.entries {
 		if stop = ctx.Err(); stop != nil {
 			res.Skipped += len(set.Sessions) - i
 			return res, stop
 		}
 		planned := entryForPlan(entry, trusted)
-		if planned.Exited && planned.ProgramResume == nil {
+		if m.overEntry(progress, i, &planned) {
 			m.passRestoreEntry(progress, i)
 			res.Skipped++
 			continue
@@ -558,7 +570,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			progress.created[i] = &id
 			progress.next = i + 1
 			h.resume.publishStored(progress.stored[i])
-		})
+		}, func() (TerminalID, error) { return entry.ID, nil })
 		switch {
 		case errors.Is(err, ErrManagerClosed):
 			res.Skipped += len(set.Sessions) - i

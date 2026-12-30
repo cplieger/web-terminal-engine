@@ -66,8 +66,12 @@ func sameSessionSet(a, b SessionSet) bool {
 	return a.Version == b.Version && slices.EqualFunc(a.Sessions, b.Sessions, sameSetEntry) && sameSetLayout(a.Layout, b.Layout)
 }
 
-// sameSetEntry compares entries by value, records included.
+// sameSetEntry compares entries by value, records included. An entry b without an ID
+// accepts any valid one of a.
 func sameSetEntry(a, b SessionSetEntry) bool {
+	if b.ID == "" && a.ID.Valid() {
+		a.ID = ""
+	}
 	ra, rb := a.ProgramResume, b.ProgramResume
 	a.ProgramResume, b.ProgramResume = nil, nil
 	return a == b && (ra == nil) == (rb == nil) &&

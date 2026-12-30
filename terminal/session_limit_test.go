@@ -130,7 +130,7 @@ func TestSessionLimit_defaultAndNone(t *testing.T) {
 		m.mu.Lock()
 		m.trackLocked(2 * DefaultMaxSessions)
 		m.mu.Unlock()
-		_, _, _, err := m.buildHandler(nil, createByHost)
+		_, err := m.buildHandler(nil, createByHost, nil)
 		if err != nil {
 			t.Errorf("create with WithMaxSessions(%d) = %v, want no limit", n, err)
 		}

@@ -66,6 +66,8 @@ A session id lets whoever holds it attach to the session and resume it. The engi
 
 In logs, pass every session id through `LogID(id)`. It keeps the first 8 bytes, cut back to a whole UTF-8 character, and adds an ellipsis. A client can send any bytes as a resume id, so `LogID` also replaces line breaks, control characters and bidirectional-text controls with spaces, and invalid UTF-8 with U+FFFD. A hostile id cannot start a fake log line or reorder the text around it.
 
+A `TerminalID` is not a credential, and `Terminals` returns no session id. Its rows do hold each terminal's title, which a program or the first line somebody typed can set. `TerminalMessages` holds the text a program wrote, such as the command it asks about, so give it only to someone who may read the screen.
+
 In caches, the engine sets `Cache-Control: no-store` on the whole session surface:
 
 - The session JSON bodies and the status stream carry an id in full.

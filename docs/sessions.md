@@ -31,9 +31,9 @@ A handler stops in one of two ways:
 
 Each `POST /api/sessions` starts a process, at its first client's size (below). The manager holds one gate before it:
 
-- `WithCreateRate(burst, every)` limits how fast the route creates sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
+- `WithCreateRate(burst, every)` limits how fast the route and `OpenTerminal` create sessions: 6 at once and one more a second, unless you say otherwise. `NoCreateRate` as the burst means no limit. `Create`, `CreateWith` and a restore are not limited.
 - `WithMaxSessions(n)` limits how many there are, 50 unless you say otherwise.
-- `WithReady(check)` holds the route while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read waits then too.
+- `WithReady(check)` holds the route and `OpenTerminal` while your server is not ready, for example while a program is still being installed. `check` answers a `*NotReady` with the message for the page, or `nil`. The engine also asks it four times a second, so it has to be cheap. Set `Restoring` in it while you have yet to call `RestoreSessionSet`. The layout read and `Terminals` wait then too.
 
 `WithCreateGate(mw)` wraps the whole REST handler in your own middleware, for a rule of your own on who may create.
 
@@ -103,6 +103,29 @@ The server keeps the record valid on its own. The first session of an empty layo
 A client reads the layout once at load, and the status stream does not carry layout changes. When one viewer writes a new layout, another open viewer keeps its old layout until it reloads. A reload restores whatever the last writer stored, as it does for the order.
 
 While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layout` answer 503 with `Retry-After: 1` and the code `session_restoring`, whose message is `RestoringMessage`. The list, the status stream and every `PUT` route keep working. A client that waits for the layout read to succeed and lists afterwards sees the whole restored set.
+
+## Terminals with a lasting id
+
+A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is public: nothing attaches with it.
+
+| Call | What it does |
+| --- | --- |
+| `Terminals()` | Returns the whole list in the order every page shows, and why no terminal can be opened yet, if so. |
+| `OpenTerminal(ctx, id, ifNone)` | Opens a terminal under `id`. A repeat gives the same terminal, also while the first call is under way or after its program ended. With `ifNone` and a new `id` it opens one only when none lives, and returns the first living one otherwise. |
+| `CloseTerminal(ctx, id)` | Ends the terminal. `saved` says whether the stored set is without it. |
+| `NameTerminal(id, name)` | Sets the name a person gave it. An empty name gives the automatic title back. |
+| `HintTerminal(id, hint)` | Sets a client's guess at a title, the third source under [Titles](#titles). |
+| `SeenTerminal(id, program, seq)` | Says that somebody has seen the terminal up to `StatusSeq`. For a program that is no longer there it changes nothing. |
+| `MoveTerminal(id, before)` | Puts it in front of another terminal, or last. It moves one terminal, so two moves on two devices both count. |
+| `TerminalMessages()` | Returns the messages and sounds of the last minute, each with a number, and at most the newest 100. |
+
+When a call returns, `Terminals` has its change. Each call but `TerminalMessages` returns `ErrTerminalsRestoring` until the stored set is back, because an id that is not there yet may be there a moment later. The manager has to know that a restore is coming: pass the set as `WithPendingRestore` beside `WithSessionSetSave`, or set `Restoring` in your `WithReady` check. Otherwise the list is empty until you call `RestoreSessionSet`, and a page may open a terminal of its own. An id closed in the last 10 minutes, at most the last 1,000, gives `ErrTerminalUnknown`, so a late repeat of an open does not bring a closed terminal back.
+
+`OnTerminals(f)` calls `f` each time the list or the messages changed. Call it before your first read, so that no change falls in between. Read them again when `f` runs and send them whole, or tell your pages that they changed and let them read. A page that missed something needs no repair, because the next read has everything. Changes that come while `f` runs give one more call.
+
+A message (`OSC 9`) or a sound (`DECPS`) is said once and belongs to no state, so it has a list of its own. Every message has the number after the one before it, and `Last` is the newest. When one program sends several within a quarter of a second, only the last one is kept. A page remembers `Last` at its first read and shows only what comes after it. `Run` changes when the server starts, and the numbers begin again with it.
+
+`PageOpen()` counts a page as a client until you call the function it returns. Call it for a page that shows the list and holds no WebSocket, or the idle reaper ends its terminals.
 
 ## Saving and restoring the session set
 

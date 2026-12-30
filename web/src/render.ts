@@ -2033,6 +2033,16 @@ export function createRenderer(
       metricsOwed = true;
       return;
     }
+    // A reader who went elsewhere stays there. At the very end the browser may have
+    // moved the offset, for a box or rows that changed their height.
+    const end = termWrap.scrollHeight - termWrap.clientHeight - RESTORE_OWN_WRITE_EPSILON_PX;
+    if (
+      pendingRestore !== null &&
+      scroll.currentScrollTop() < end &&
+      restoreIsOver(pendingRestore)
+    ) {
+      clearPendingRestore();
+    }
     const before = captureViewMemory();
     const cs = window.getComputedStyle(termWrap);
     padLeft = parseFloat(cs.paddingLeft);

@@ -585,6 +585,25 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(render.captureViewMemory()).toMatchObject({ following: true });
     });
 
+    it("leaves a reader where they scrolled while their line was still to be fetched", () => {
+      const store = render.boundStore();
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.bind(store, { view: { abs: OLD_ROWS + 500, screenTop: 0, following: false } });
+      pump();
+      userScrollTo(rowAt(20)!.offsetTop);
+      render.updateFontMetrics(); // a socket opens, or a resize settles
+      expect(render.pendingRestoreAbs()).toBe(20);
+    });
+
+    it("keeps fetching the line when a resize moved the end of the output", () => {
+      const store = render.boundStore();
+      render.bind(store, { view: { abs: OLD_ROWS + 500, screenTop: 0, following: false } });
+      pump();
+      termWrap.scrollTop = termWrap.scrollHeight - termWrap.clientHeight; // the browser's clamp
+      render.updateFontMetrics();
+      expect(render.pendingRestoreAbs()).toBe(OLD_ROWS + 500);
+    });
+
     it("holds the line over a rebuild off the screen", () => {
       userScrollTo(rowAt(60)!.offsetTop);
       render.updateFontMetrics();

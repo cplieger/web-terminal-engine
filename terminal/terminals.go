@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -647,6 +648,31 @@ func (m *SessionManager) closeTerminal(id TerminalID) (end func(), gen uint64, w
 	}
 	m.list.closed.add(id, gen, now)
 	return nil, gen, nil, ErrTerminalUnknown
+}
+
+// CheckTerminal says why no connection to the terminal can be opened, nil when one can.
+func (m *SessionManager) CheckTerminal(id TerminalID) error {
+	if !id.Valid() {
+		return ErrTerminalID
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.listedLocked(); err != nil {
+		return err
+	}
+	if m.byTerminalLocked(id) == nil {
+		return ErrTerminalUnknown
+	}
+	return nil
+}
+
+// ServeTerminal attaches the WebSocket that r asks for to the terminal and returns when
+// it is over. It is what WebSocketHandler does for a session id, for a caller that has
+// asked CheckTerminal. It checks no origin, so mount it behind a gate that does: a page
+// of another website could otherwise type into the terminal.
+func (m *SessionManager) ServeTerminal(w http.ResponseWriter, r *http.Request, id TerminalID) {
+	r = r.WithContext(context.WithValue(r.Context(), originCheckedKey{}, true))
+	m.serveSession(w, r, func() *session { return m.byTerminalLocked(id) })
 }
 
 // change runs f on the terminal under the lock and gives the list what it changed.

@@ -1,0 +1,444 @@
+package terminalwire_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
+	"github.com/cplieger/go/httpwire/httpwiretest"
+	"github.com/cplieger/web-terminal-engine/v6/terminal"
+	"github.com/cplieger/web-terminal-engine/v6/terminalwire"
+)
+
+// rights is the guard of a server whose keys name what they may do: "view+tabs".
+type rights struct{}
+
+const denied errcode.Code = "denied"
+
+func (rights) Codes(httpwire.Access) []errcode.Code { return []errcode.Code{denied} }
+
+func (rights) Admit(r *http.Request, _ string, a httpwire.Access, _ bool) httpwire.Admission {
+	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	p := httpwire.KeyPrincipal("key-"+key, key)
+	if a.Scope != "" && !slices.Contains(strings.Split(key, "+"), a.Scope) {
+		return httpwire.Refuse(p, &httpwire.Error{Code: denied}, "")
+	}
+	return httpwire.Admitted(r.Context(), p, "key")
+}
+
+func (rights) MayRead(_ context.Context, p httpwire.Principal, reads []httpwire.Access) ([]bool, error) {
+	may := make([]bool, len(reads))
+	for i := range reads {
+		may[i] = slices.Contains(strings.Split(strings.TrimPrefix(p.Credential(), "key-"), "+"), reads[i].Scope)
+	}
+	return may, nil
+}
+
+func (rights) PersonOf(httpwire.Principal) string { return "" }
+
+type noRate struct{}
+
+func (noRate) Take(string) (time.Duration, bool) { return 0, true }
+
+type server struct {
+	t   *testing.T
+	m   *terminal.SessionManager
+	api *httpwire.API
+}
+
+func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
+	t.Helper()
+	m := terminal.NewSessionManager(func(terminal.SessionID) *terminal.Handler {
+		return terminal.NewHandler([]string{"/bin/cat"}, terminal.WithLogger(nil))
+	}, append([]terminal.ManagerOption{terminal.WithManagerLogger(nil), terminal.WithCreateRate(terminal.NoCreateRate, 0)}, opts...)...)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := m.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+	access := func(scope string) httpwire.Access {
+		return httpwire.Access{Class: httpwire.Scoped, Scope: scope, Schemes: []string{"key"}}
+	}
+	adapter, err := terminalwire.Adapter(terminalwire.Config{
+		Manager: m, Prefix: "/api", View: access("view"), Tabs: access("tabs"), Screen: access("screen"),
+		MayType: func(ctx context.Context) bool {
+			return strings.Contains(httpwire.PrincipalOf(ctx).Credential(), "commands")
+		},
+	})
+	if err != nil {
+		t.Fatalf("Adapter: %v", err)
+	}
+	catalog, err := httpwire.NewCatalog(map[errcode.Code]httpwire.Spec{denied: {Status: http.StatusForbidden, PreLookup: true, NoEffect: true, Remediation: "Ask for the right."}})
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	mount := make([]string, len(adapter.Endpoints))
+	for i := range adapter.Endpoints {
+		mount[i] = adapter.Endpoints[i].Name
+	}
+	table := &httpwire.Table{
+		Prefix: "/api", Catalog: catalog, Schemes: []httpwire.Scheme{{Name: "key", Kind: httpwire.SchemeBearer}},
+		Adapters: []httpwire.AdapterUse{{Adapter: adapter, Mount: mount}}, Lists: httpwire.Access{Class: httpwire.Key, Schemes: []string{"key"}},
+	}
+	api, err := httpwire.New(table, nil, httpwire.WithSchema([]byte("{}")), httpwire.WithGuard(rights{}), httpwire.WithKeyRate(noRate{}),
+		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return p.Credential() }),
+		httpwire.WithHold(func(*http.Request) (func(), *httpwire.Error) { return nil, nil }))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = api.Shutdown(context.Background()) })
+	return &server{t: t, m: m, api: api}
+}
+
+func (s *server) request(method, path, key string, body any) *http.Request {
+	s.t.Helper()
+	var text string
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		text = string(b)
+	}
+	ctx := httpserver.WithTestAuthorityCovering(s.t.Context(), "example.test", s.api.Table().CredentialNames())
+	r := httptest.NewRequestWithContext(ctx, method, "/api"+path, strings.NewReader(text))
+	r.Header.Set("Authorization", "Bearer "+key)
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	return r
+}
+
+// call makes a call and reads its answer into into. It answers the status and, for a
+// refusal, its code.
+func (s *server) call(method, path, key string, body, into any) (status int, code errcode.Code) {
+	s.t.Helper()
+	w := httptest.NewRecorder()
+	s.api.ServeHTTP(w, s.request(method, path, key, body))
+	if w.Code >= 400 {
+		var e struct {
+			Code errcode.Code `json:"code"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil {
+			s.t.Fatalf("%s %s answers %d %q: %v", method, path, w.Code, w.Body, err)
+		}
+		return w.Code, e.Code
+	}
+	if into != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), into); err != nil {
+			s.t.Fatalf("%s %s answers %q: %v", method, path, w.Body, err)
+		}
+	}
+	return w.Code, ""
+}
+
+func (s *server) list() terminalwire.List {
+	s.t.Helper()
+	var list terminalwire.List
+	if status, code := s.call(http.MethodGet, "/terminals/all", "view", nil, &list); status != http.StatusOK {
+		s.t.Fatalf("the list answers %d %s", status, code)
+	}
+	return list
+}
+
+// say lets the program of a terminal, a cat, write text.
+func (s *server) say(id terminalwire.ID, text string) {
+	s.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.m.ServeTerminal(w, r, terminal.TerminalID(id))
+	}))
+	defer srv.Close()
+	//nolint:bodyclose // the library closes it
+	ws, _, err := websocket.Dial(s.t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		s.t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	send(s.t, ws, "\x00"+`{"type":"resize","cols":80,"rows":24}`)
+	send(s.t, ws, text+"\n")
+	readUntil(s.t, ws, func(msg []byte) bool { return bytes.Contains(msg, []byte("^[")) })
+}
+
+func (s *server) create() terminalwire.ID {
+	s.t.Helper()
+	id := terminalwire.ID(terminal.NewTerminalID())
+	var got terminalwire.Created
+	if status, code := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: id}, &got); status != http.StatusCreated || got.ID != id {
+		s.t.Fatalf("a create answers %d %s and %q, want 201 and %s", status, code, got.ID, id)
+	}
+	return id
+}
+
+// One terminal from its open to its close, each call as a page makes it.
+func TestRows_theLifeOfATerminal(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	id, other := s.create(), s.create()
+	var again terminalwire.Created
+	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: id}, &again); status != http.StatusCreated || again.ID != id {
+		t.Errorf("the same create again answers %d and %s, want the same terminal", status, again.ID)
+	}
+	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID()), IfNone: true}, &again); status != http.StatusCreated || again.ID != id {
+		t.Errorf("a create if none lives answers %d and %s, want %s", status, again.ID, id)
+	}
+	at := "/terminals/" + string(id)
+	first := s.list().Terminals[0]
+	for _, step := range []struct {
+		path, key string
+		body      any
+	}{
+		{"/rename", "tabs", terminalwire.Rename{Name: "build"}},
+		{"/hint", "tabs", terminalwire.Hint{Title: "a guess"}},
+		{"/seen", "view", terminalwire.Seen{Program: first.Program, StatusSeq: 1}},
+		{"/move", "tabs", terminalwire.Move{}},
+	} {
+		if status, code := s.call(http.MethodPost, at+step.path, step.key, step.body, nil); status != http.StatusNoContent {
+			t.Errorf("%s answers %d %s, want 204", step.path, status, code)
+		}
+	}
+	list := s.list()
+	if len(list.Terminals) != 2 || list.Terminals[0].ID != other || list.Terminals[1].Name != "build" || list.Terminals[1].Title != "build" || list.Restoring || list.NotReady != "" {
+		t.Errorf("the list is %+v, want %s and then the named one", list, other)
+	}
+	if got := list.Terminals[1]; got.Status != terminal.StatusIdle || got.Progress != nil || got.CreatedAt.IsZero() || got.Alias == "" {
+		t.Errorf("the row is %+v, want an idle one without a percentage", got)
+	}
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(other)+"/move", "tabs", terminalwire.Move{Before: new(terminalwire.ID(terminal.NewTerminalID()))}, nil); code != terminalwire.CodeOrderStale {
+		t.Errorf("a move in front of an unknown one answers %d %s, want %s", status, code, terminalwire.CodeOrderStale)
+	}
+	if status, code := s.call(http.MethodPost, at+"/close", "tabs", nil, nil); status != http.StatusNoContent {
+		t.Errorf("the close answers %d %s, want 204", status, code)
+	}
+	for _, path := range []string{"/close", "/rename"} {
+		if status, code := s.call(http.MethodPost, at+path, "tabs", map[string]any{"/rename": terminalwire.Rename{}}[path], nil); status != http.StatusNotFound || code != terminalwire.CodeUnknown {
+			t.Errorf("%s of a closed terminal answers %d %s, want %s", path, status, code, terminalwire.CodeUnknown)
+		}
+	}
+	if status, code := s.call(http.MethodPost, "/terminals/no-id/close", "tabs", nil, nil); status != http.StatusNotFound || code != "invalid_path" {
+		t.Errorf("a broken id answers %d %s, want invalid_path", status, code)
+	}
+}
+
+// Who sees the terminals learns no word of what stands on their screens, and who reads
+// one screen changes nothing.
+func TestRows_eachAsksForItsRight(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	want := map[string]string{
+		"terminals.all": "view", "terminals.seen": "view",
+		"terminals.create": "tabs", "terminals.close": "tabs", "terminals.rename": "tabs", "terminals.hint": "tabs", "terminals.move": "tabs",
+		"terminals.messages": "screen", "terminals.open": "screen", "terminals.open.check": "screen",
+	}
+	id := string(s.create())
+	rows := slices.DeleteFunc(slices.Clone(s.api.Table().Endpoints), func(ep httpwire.Endpoint) bool { return strings.HasPrefix(ep.Name, "lists.") })
+	if len(rows) != len(want) {
+		t.Errorf("the table has %d rows, want %d", len(rows), len(want))
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.Access.Scope != want[row.Name] {
+			t.Errorf("%s asks for %q, want %q", row.Name, row.Access.Scope, want[row.Name])
+		}
+		for _, right := range []string{"view", "tabs", "screen"} {
+			if right == want[row.Name] || row.Kind == httpwire.Socket {
+				continue
+			}
+			if status, code := s.call(row.Method, strings.ReplaceAll(row.Path, "{id}", id), right, nil, nil); code != denied {
+				t.Errorf("%s for a key with %q answers %d %s, want %s", row.Name, right, status, code, denied)
+			}
+		}
+	}
+}
+
+func TestRows_answerWhatTheyDeclare(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	id := s.create()
+	row := func(name, method, path, key string, body any) httpwiretest.Case {
+		return httpwiretest.Case{Row: name, Request: s.request(method, path, key, body)}
+	}
+	at := "/terminals/" + string(id)
+	httpwiretest.Contract(t, s.api, []httpwiretest.Case{
+		row("terminals.all", http.MethodGet, "/terminals/all", "view", nil),
+		row("terminals.messages", http.MethodGet, "/terminals/messages", "screen", nil),
+		row("terminals.create", http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID())}),
+		row("terminals.rename", http.MethodPost, at+"/rename", "tabs", terminalwire.Rename{Name: "a"}),
+		row("terminals.hint", http.MethodPost, at+"/hint", "tabs", terminalwire.Hint{Title: "b"}),
+		row("terminals.move", http.MethodPost, at+"/move", "tabs", terminalwire.Move{}),
+		row("terminals.seen", http.MethodPost, at+"/seen", "view", terminalwire.Seen{Program: "1"}),
+		row("terminals.close", http.MethodPost, at+"/close", "tabs", nil),
+		row("terminals.close", http.MethodPost, at+"/close", "tabs", nil),
+	})
+}
+
+func TestRows_theHostIsNotReady(t *testing.T) {
+	t.Parallel()
+	why := &terminal.NotReady{Restoring: true, Message: "reading the disk"}
+	s := newServer(t, terminal.WithReady(func() *terminal.NotReady { return why }))
+	if list := s.list(); !list.Restoring || len(list.Terminals) != 0 {
+		t.Errorf("the list is %+v, want that it is restoring", list)
+	}
+	create := terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID())}
+	if status, code := s.call(http.MethodPost, "/terminals", "tabs", create, nil); status != http.StatusServiceUnavailable || code != terminalwire.CodeRestoring {
+		t.Errorf("a create answers %d %s, want 503 %s", status, code, terminalwire.CodeRestoring)
+	}
+}
+
+// Whoever may open the socket reads the terminal. Only who may type changes it.
+func TestRows_theSocket(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	id := s.create()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.api.ServeHTTP(w, r.WithContext(httpserver.WithTestAuthorityCovering(r.Context(), r.Host, s.api.Table().CredentialNames())))
+	}))
+	t.Cleanup(srv.Close)
+	address := func(id terminalwire.ID) string {
+		return "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/terminals/" + string(id) + "/open"
+	}
+	dial := func(id terminalwire.ID, key string) (*websocket.Conn, int) {
+		//nolint:bodyclose // the library closes it
+		ws, resp, err := websocket.Dial(t.Context(), address(id), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}, "Origin": {"https://app.example"}}})
+		if err != nil {
+			if resp == nil {
+				t.Fatalf("dial: %v", err)
+			}
+			return nil, resp.StatusCode
+		}
+		t.Cleanup(func() { _ = ws.CloseNow() })
+		return ws, resp.StatusCode
+	}
+	// resume says hello as a page does and returns the frames up to the answer. The
+	// engine reads a client's messages in their order.
+	resume := func(ws *websocket.Conn) {
+		t.Helper()
+		send(t, ws, "\x00"+`{"type":"resume","sessionId":"page","haveThrough":-1}`)
+		readUntil(t, ws, func(msg []byte) bool { return len(msg) > 0 && msg[0] == resumeAck })
+	}
+	reads, types := dialed(t, dial, id, "screen"), dialed(t, dial, id, "screen+commands")
+	resume(types)
+	resume(reads)
+	send(t, reads, "forbidden\n")
+	resume(reads)
+	send(t, types, "allowed\n")
+	shown := readUntil(t, types, func(msg []byte) bool { return bytes.Contains(msg, []byte("allowed")) })
+	if bytes.Contains(shown, []byte("forbidden")) {
+		t.Error("a caller who may only read has typed into the terminal")
+	}
+	if _, status := dial(id, "view+tabs"); status != http.StatusForbidden {
+		t.Errorf("a socket without the right answers %d, want 403", status)
+	}
+	if _, status := dial(terminalwire.ID(terminal.NewTerminalID()), "screen"); status != http.StatusNotFound {
+		t.Errorf("a socket of an unknown terminal answers %d, want 404", status)
+	}
+	if status, code := s.call(http.MethodGet, "/terminals/"+string(id)+"/open/check", "screen", nil, nil); status != http.StatusNoContent {
+		t.Errorf("the check answers %d %s, want 204", status, code)
+	}
+}
+
+// A page hears of each list it may read, once the change can be read, and of no other.
+func TestRows_theListsMove(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	id := s.create()
+	at := func(key string) map[string]string {
+		t.Helper()
+		var now struct {
+			At map[string]string `json:"at"`
+		}
+		if status, code := s.call(http.MethodGet, "/lists/now?kind="+terminalwire.ListTerminals+"&kind="+terminalwire.ListMessages, key, nil, &now); status != http.StatusOK {
+			t.Fatalf("lists.now answers %d %s", status, code)
+		}
+		return now.At
+	}
+	before := at("view+screen")
+	if only := at("view"); len(before) != 2 || len(only) != 1 || only[terminalwire.ListTerminals] == "" {
+		t.Errorf("a page hears of %v, one that may only see the terminals of %v", before, only)
+	}
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/rename", "tabs", terminalwire.Rename{Name: "new"}, nil); status != http.StatusNoContent {
+		t.Fatalf("the rename answers %d %s", status, code)
+	}
+	for deadline := time.Now().Add(20 * time.Second); at("view")[terminalwire.ListTerminals] == before[terminalwire.ListTerminals]; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the list does not move")
+		}
+	}
+}
+
+// resumeAck is the first byte of the server's answer to a resume (docs/wire-protocol.md).
+const resumeAck = 2
+
+func dialed(t *testing.T, dial func(terminalwire.ID, string) (*websocket.Conn, int), id terminalwire.ID, key string) *websocket.Conn {
+	t.Helper()
+	ws, status := dial(id, key)
+	if ws == nil {
+		t.Fatalf("a socket for %q answers %d", key, status)
+	}
+	return ws
+}
+
+func send(t *testing.T, ws *websocket.Conn, text string) {
+	t.Helper()
+	if err := ws.Write(t.Context(), websocket.MessageBinary, []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readUntil returns all frames up to the first one that is what the test waits for.
+func readUntil(t *testing.T, ws *websocket.Conn, is func(msg []byte) bool) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var all []byte
+	for {
+		_, msg, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("before the frame came: %v", err)
+		}
+		if all = append(all, msg...); is(msg) {
+			return all
+		}
+	}
+}
+
+// A word of the host's own can hold what a program wrote, which whoever only sees the
+// terminals must not read.
+func TestRows_aStatusIsAWord(t *testing.T) {
+	t.Parallel()
+	for word, want := range map[string]terminalwire.Status{"in_review": "in_review", "Run rm -rf?": terminal.StatusIdle, strings.Repeat("a", 33): terminal.StatusIdle} {
+		s := newServer(t, terminal.WithStatusClassifier(func(string) (string, bool) { return word, true }))
+		id := s.create()
+		s.say(id, "\x1b]9;a message\x07")
+		var got terminalwire.Messages
+		for deadline := time.Now().Add(20 * time.Second); len(got.Messages) == 0; time.Sleep(5 * time.Millisecond) {
+			if status, code := s.call(http.MethodGet, "/terminals/messages", "screen", nil, &got); status != http.StatusOK || time.Now().After(deadline) {
+				t.Fatalf("no message: %d %s", status, code)
+			}
+		}
+		if m := got.Messages[0]; m.ID != id || m.Text != "a message" || m.Number != 1 || got.Last != 1 || got.Run == "" {
+			t.Errorf("the message is %+v of %+v", m, got)
+		}
+		if status := s.list().Terminals[0].Status; status != want {
+			t.Errorf("the classifier's %q is shown as %q, want %q", word, status, want)
+		}
+	}
+}
+
+func TestAdapter_needsAManager(t *testing.T) {
+	t.Parallel()
+	if _, err := terminalwire.Adapter(terminalwire.Config{}); err == nil {
+		t.Error("an adapter without a manager is made")
+	}
+}

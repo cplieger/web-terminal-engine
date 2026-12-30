@@ -148,6 +148,10 @@ func fromForeignElement(r *http.Request) bool {
 	return site == "cross-site" || site == "same-site"
 }
 
+// originCheckedKey marks the context of a request whose origin the caller has checked
+// (SessionManager.ServeTerminal).
+type originCheckedKey struct{}
+
 // acceptOptions renders the policy for coder/websocket.
 //
 // Inactive: nil, which leaves the library's own same-origin check as the gate.
@@ -166,6 +170,9 @@ func (p *OriginPolicy) acceptOptions() *websocket.AcceptOptions {
 // It must stay the package's only websocket.Accept call, so the session and
 // unknown-session sockets apply one origin policy.
 func acceptWS(w http.ResponseWriter, r *http.Request, p *OriginPolicy, errs ErrorResponder) (*websocket.Conn, error) {
+	if r.Context().Value(originCheckedKey{}) != nil {
+		return websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	}
 	if !p.Allows(r) {
 		errs(w, r, http.StatusForbidden, codeCrossOriginRefused, "origin not allowed")
 		return nil, fmt.Errorf("terminal: origin %q is not allowed for host %q",

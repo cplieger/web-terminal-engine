@@ -106,7 +106,7 @@ While `RestoreSessionSet` runs, `POST /api/sessions` and `GET /api/sessions/layo
 
 ## Terminals with a lasting id
 
-A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is public: nothing attaches with it.
+A host with an API of its own can use these calls of the manager in place of the REST routes and the status stream. For a table of `httpwire` they are ready as rows, in [the package `terminalwire`](terminal-api.md). They name each terminal by a `TerminalID`: 16 characters of `a` to `z` and `2` to `7`, made by whoever opens the terminal with `NewTerminalID()` or in the browser. A terminal keeps it for its whole life, also when a restart brings it back, and no other terminal ever gets it. It is public: nothing attaches with it.
 
 | Call | What it does |
 | --- | --- |

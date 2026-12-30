@@ -1,0 +1,68 @@
+package terminalapp
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"path/filepath"
+
+	"github.com/cplieger/go/core/envx"
+	"github.com/cplieger/go/httpserver/v3"
+)
+
+// Ports are the addresses an app listens on while nothing sets them, such as ":29210".
+type Ports struct{ Product, Plain, Ops string }
+
+// Env is what the server needs before anybody can reach it. Everything else is a setting.
+type Env struct {
+	// DataDir holds the store, its backups, the certificates and the key.
+	DataDir string
+	// KeyPath is the key file that seals the secrets in the store.
+	KeyPath string
+	// Addr is the HTTPS port, and PlainAddr the plain one beside it, which leads there.
+	Addr, PlainAddr string
+	// OpsAddr answers /healthz, /readyz and /metrics.
+	OpsAddr string
+	// AdminSocket takes the commands of `<program> admin`.
+	AdminSocket string
+}
+
+const (
+	varProduct = "LISTEN_ADDR"
+	varPlain   = "PLAIN_LISTEN_ADDR"
+	varOps     = "OPS_LISTEN_ADDR"
+)
+
+func opsAddr(p Ports) string { return httpserver.ListenAddr(envx.String(envx.K(varOps)), p.Ops) }
+
+func adminSocket(program string) string {
+	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), "/run/"+program+"/admin.sock")
+}
+
+// LoadEnv reads the environment of program.
+func LoadEnv(program string, p Ports) (*Env, error) {
+	e := &Env{
+		DataDir:     cmp.Or(envx.String(envx.K("DATA_DIR")), "/data"),
+		Addr:        httpserver.ListenAddr(envx.String(envx.K(varProduct)), p.Product),
+		PlainAddr:   httpserver.ListenAddr(envx.String(envx.K(varPlain)), p.Plain),
+		OpsAddr:     opsAddr(p),
+		AdminSocket: adminSocket(program),
+	}
+	// sealed makes this directory for the owner alone, whatever the mode of the volume.
+	e.KeyPath = cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(e.DataDir, "keys", "key"))
+	var errs []error
+	for _, path := range []struct{ name, value string }{{"DATA_DIR", e.DataDir}, {"KEY_PATH", e.KeyPath}, {"ADMIN_SOCKET", e.AdminSocket}} {
+		if !filepath.IsAbs(path.value) {
+			errs = append(errs, fmt.Errorf("%s: want an absolute path", path.name))
+		}
+	}
+	errs = append(errs, httpserver.CheckListenAddrs(
+		httpserver.ListenSetting{Name: varProduct, Addr: e.Addr},
+		httpserver.ListenSetting{Name: varPlain, Addr: e.PlainAddr},
+		httpserver.ListenSetting{Name: varOps, Addr: e.OpsAddr},
+	))
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("terminalapp: %w", err)
+	}
+	return e, nil
+}

@@ -1,0 +1,75 @@
+package terminalapp
+
+import (
+	"cmp"
+	"context"
+	"path/filepath"
+
+	"github.com/cplieger/access"
+	"github.com/cplieger/access/accesswire"
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/storewire/backupapi"
+)
+
+// backupPlace is where somebody mounts other folders for the backups, such as a share.
+const backupPlace = "/backups"
+
+// backupConfig is what the backups are made with and brought back by, by the server and by
+// `<program> store`.
+func backupConfig(c *Config, dataDir string, store *sqlitestore.Config) backup.Config {
+	return backup.Config{Store: *store, App: c.ID, Program: c.Program, Dir: filepath.Join(dataDir, backupFolder), Logger: c.Logger}
+}
+
+func (a *App) openBackups(store *sqlitestore.Config) error {
+	conf := backupConfig(&a.c, a.env.DataDir, store)
+	conf.Open = func() *sqlitestore.Set { return a.store }
+	conf.KeyID = func() string { return a.key.Sealer().KeyIDs().Current }
+	conf.Changed = func() { a.calls.Changed() }
+	var err error
+	if a.backups, err = backup.New(conf); err != nil {
+		return err
+	}
+	a.calls, err = backupapi.New(backupapi.Config{
+		Backups: a.backups, Store: conf.Store, Open: conf.Open, Dir: conf.Dir, Place: backupPlace,
+		Section: a.settings.backups, SettingsFile: a.c.ID, Changes: "backups", Who: who, Logger: a.log, Zone: a.settings.zone.Load,
+		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: scoped(access.RightSettings), Restore: byOwner(), Setup: accesswire.SetupAccess(),
+		Restart: func() {
+			if stop := a.restart.Load(); stop != nil {
+				a.log.Info("app.service.restarting", "detail", "somebody has asked to bring something back, which the next start tries")
+				(*stop)()
+			}
+		},
+		RestartNote: func(context.Context) (string, error) {
+			return "Every open terminal ends, with the program in it.", nil
+		},
+		Before: func(ctx context.Context, act backupapi.Act) error {
+			a.log.InfoContext(ctx, "backup.change.asked", "does", string(act.Does), "subject", string(cmp.Or(act.Run, act.State, backupapi.Name(act.Folder))), "by", who(ctx))
+			return nil
+		},
+	})
+	return err
+}
+
+// carryOut brings back what somebody has asked for, before the store opens. Where that cannot
+// be, the app goes on with the store it finds, and the answer to who asked says why.
+func (a *App) carryOut(ctx context.Context) {
+	switch err := a.backups.CarryOut(ctx); {
+	case err == nil:
+	case ctx.Err() != nil:
+		a.log.InfoContext(ctx, "backup.restore.stopped", "detail", "a stop has ended what somebody asked to bring back", "error", err)
+	default:
+		a.log.ErrorContext(ctx, "backup.restore.failed", "detail", "what somebody asked to bring back was not brought back", "error", err)
+	}
+}
+
+// openedBackups takes what is set for the backups, and what became of a restore that a power
+// cut has ended.
+func (a *App) openedBackups(ctx context.Context) {
+	if _, _, err := a.backups.Last(ctx); err != nil {
+		a.log.WarnContext(ctx, "backup.restore.unknown", "detail", "nobody can say whether what somebody asked to bring back was brought back", "error", err)
+	}
+	if err := a.calls.Apply(ctx); err != nil {
+		a.log.ErrorContext(ctx, "backup.settings.read_failed", "detail", "the usual number of backups stays", "error", err)
+	}
+}

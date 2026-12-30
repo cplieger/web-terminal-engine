@@ -1,0 +1,75 @@
+package terminalapp
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"regexp"
+
+	"github.com/cplieger/access/account"
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/settings"
+	"github.com/cplieger/go/storewire/settingsapi"
+)
+
+// Config is what an app says about itself.
+type Config struct {
+	// Program is what a person types on the server, "example-terminal". The admin socket's
+	// folder has its name too.
+	Program string
+	// ID is the app's name in what is stored and sent: the file of the store, the cookie and
+	// the beginning of an API key. It never changes again: a to z, digits and _, at most 15.
+	ID string
+	// Title is what a person calls the app, "Example".
+	Title string
+	// Version is the build that runs.
+	Version string
+	// Ports are what the app listens on while the environment says nothing.
+	Ports Ports
+	// Page is the built page, and PageStyle its stylesheet's name for the page that says why
+	// the app does not start. A nil Page is an app without one.
+	Page      fs.FS
+	PageStyle string
+	// PageCSP is what the page needs beside httpserver's own policy.
+	PageCSP map[string][]string
+	// Metrics answers /metrics on the operations port.
+	Metrics http.Handler
+	// Parts are the app's own tables, in the file ID of the store.
+	Parts []sqlitestore.Part
+	// Sections and Rows are the app's own settings, a row for each section, and Landed puts
+	// in force what is saved, before the save is answered.
+	Sections []settings.Definition
+	Rows     []settingsapi.Row
+	Landed   func(context.Context) error
+	// Rights are what an API key may do in this app alone, after those of every terminal.
+	Rights []account.Right
+	// Schema and Reference are the built documents of the API.
+	Schema    []byte
+	Reference []byte
+	// Logger is slog.Default() while nil, and Level what it writes at least, which the
+	// settings move.
+	Logger *slog.Logger
+	Level  *slog.LevelVar
+}
+
+var goodID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)
+
+func (c *Config) check() error {
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	if c.Level == nil {
+		c.Level = new(slog.LevelVar)
+	}
+	switch {
+	case c.Program == "" || c.Title == "":
+		return errors.New("terminalapp: Config needs a Program and a Title")
+	case !goodID.MatchString(c.ID) || c.ID == accountsFile:
+		return errors.New("terminalapp: Config.ID is no name for a file and a cookie")
+	case c.Metrics == nil:
+		return errors.New("terminalapp: Config needs Metrics")
+	}
+	return nil
+}

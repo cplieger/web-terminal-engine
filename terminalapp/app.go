@@ -1,0 +1,237 @@
+package terminalapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"sync/atomic"
+	"time"
+
+	"github.com/cplieger/access/accesswire/signin"
+	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/storecmd"
+	"github.com/cplieger/go/storewire/backupapi"
+	"github.com/cplieger/go/storewire/reachapi"
+)
+
+// ErrStopped says that somebody stopped the app before it served, which is no failure.
+var ErrStopped = errors.New("terminalapp: stopped before it was open")
+
+// App is an open app. Its owner makes a terminal.SessionManager, and calls Run or Close.
+type App struct {
+	c   Config
+	env *Env
+	log *slog.Logger
+
+	health  standing
+	ops     string // where the operations port listens
+	stopOps func()
+	opsDone chan error
+
+	key      *sealed.KeyFile
+	store    *sqlitestore.Set
+	db       *sqlitestore.DB // the app's own file
+	accounts *sqlitestore.DB
+	settings *appSettings
+	reach    *reachapi.Section
+	people   *people
+	backups  *backup.Backups
+	calls    *backupapi.Calls
+	ports    atomic.Pointer[httpserver.Ports]
+
+	// renamed gets a value when the app's names have changed, and restart begins to end it.
+	renamed chan struct{}
+	restart atomic.Pointer[context.CancelFunc]
+	// close has what Open has opened, the last one last.
+	close []func(context.Context) error
+}
+
+// Open reads the environment and opens everything but the product ports. The operations port
+// answers from here on. A store that does not open is no error: until ctx ends, the app then
+// tells whoever comes what is wrong, and the files stay as they are.
+func Open(ctx context.Context, c *Config) (a *App, err error) {
+	a = &App{c: *c, renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
+	if err := a.c.check(); err != nil {
+		return nil, err
+	}
+	a.log = a.c.Logger
+	if a.env, err = LoadEnv(c.Program, c.Ports); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, a.Close(ctx))
+			a = nil
+		}
+	}()
+	if err := a.openOps(ctx); err != nil {
+		return a, err
+	}
+	switch err := a.openData(ctx); {
+	case err == nil:
+	case ctx.Err() != nil: // a stop says nothing about the files
+		return a, ErrStopped
+	case errors.Is(err, sqlitestore.ErrLocked), errors.Is(err, sqlitestore.ErrNotMounted), errors.Is(err, sqlitestore.ErrConfig):
+		return a, fmt.Errorf("%w: %s", err, storecmd.Explain(c.Program, err))
+	default:
+		if err := a.outage(ctx, err); err != nil {
+			return a, err
+		}
+		return a, ErrStopped
+	}
+	a.health.open.Store(true)
+	return a, nil
+}
+
+func (a *App) openOps(ctx context.Context) error {
+	ctx, a.stopOps = context.WithCancel(context.WithoutCancel(ctx))
+	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
+		Metrics: a.c.Metrics, Healthz: a.health.handler(false), Readyz: a.health.handler(true), Logger: a.log,
+		Setting: varOps, Addr: a.env.OpsAddr, HostPolicy: func() *httpserver.HostPolicy {
+			if p := a.ports.Load(); p != nil {
+				return p.OpsHosts()
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	a.ops = ops.Addr().String()
+	go func() { a.opsDone <- httpserver.RunWithOps(ctx, ops) }()
+	a.closes(func(context.Context) error {
+		a.stopOps()
+		return <-a.opsDone
+	})
+	return nil
+}
+
+func (a *App) closes(f func(context.Context) error) { a.close = append(a.close, f) }
+
+// openData opens the key, the store and the accounts, and brings a backup back before that
+// where somebody has asked for one.
+func (a *App) openData(ctx context.Context) error {
+	var err error
+	if a.key, err = openKeyFile(ctx, a.env.KeyPath, a.log); err != nil {
+		return err
+	}
+	a.closes(func(context.Context) error { return a.key.Close() })
+	var signIn *signin.Set
+	a.reach = reachapi.New(reachapi.Config{Logger: a.log, Names: func(ctx context.Context, q sqlitestore.Queryer) (public, aliases []string, err error) {
+		at, err := signIn.Address(ctx, q)
+		if at.Address != "" {
+			public = []string{string(at.Address)}
+		}
+		for _, name := range at.Aliases {
+			aliases = append(aliases, string(name))
+		}
+		return public, aliases, err
+	}})
+	if signIn, err = signInSet(a); err != nil {
+		return err
+	}
+	if a.settings, err = newSettings(&a.c, a.key.Sealer()); err != nil {
+		return err
+	}
+	conf := storeConfig(&a.c, a.env.DataDir, signIn.Part(), a.settings.all.Part())
+	if err := a.openBackups(&conf); err != nil {
+		return err
+	}
+	a.carryOut(ctx)
+	if a.store, err = openStore(ctx, &conf, filepath.Join(a.env.DataDir, backupFolder), a.log); err != nil {
+		return err
+	}
+	a.closes(a.store.Close)
+	var err1, err2 error
+	a.db, err1 = a.store.DB(a.c.ID)
+	a.accounts, err2 = a.store.DB(accountsFile)
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	if err := a.settings.follow(ctx, a.db); err != nil {
+		return err
+	}
+	if err := madeKey(ctx, a.key, a.accounts, a.log); err != nil {
+		return err
+	}
+	if a.people, err = openPeople(ctx, &a.c, a.accounts, signIn, a.key.Sealer(), a.clientAddr); err != nil {
+		return err
+	}
+	a.closes(a.people.close)
+	a.openedBackups(ctx)
+	return nil
+}
+
+// Close ends an app that is not to run. Run does it by itself.
+func (a *App) Close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeWait)
+	defer cancel()
+	var errs []error
+	for i := len(a.close) - 1; i >= 0; i-- {
+		errs = append(errs, a.close[i](ctx))
+	}
+	a.close = nil
+	return errors.Join(errs...)
+}
+
+// closeWait is how long the store may take for the saves that are under way.
+const closeWait = 30 * time.Second
+
+// DB is the file of the store that has the app's Parts.
+func (a *App) DB() *sqlitestore.DB { return a.db }
+
+// Env is what the environment said.
+func (a *App) Env() *Env { return a.env }
+
+// openPorts opens the product ports with what the settings say.
+func (a *App) openPorts(ctx context.Context) (*httpserver.Ports, error) {
+	c := a.portsConfig()
+	p, err := a.reach.OpenPorts(ctx, a.accounts, &c)
+	if err == nil {
+		a.ports.Store(p)
+	}
+	return p, err
+}
+
+// portsConfig has no operations port: that one is open already, and stays open longest.
+func (a *App) portsConfig() httpserver.PortsConfig {
+	return httpserver.PortsConfig{Name: a.c.Program, DataDir: a.env.DataDir, Logger: a.log, Addrs: httpserver.PortAddrs{HTTPS: a.env.Addr, Plain: a.env.PlainAddr}}
+}
+
+// outage serves the page that says why the app does not start, until ctx ends.
+func (a *App) outage(ctx context.Context, why error) error {
+	o := outageOf(why)
+	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "nobody can sign in until this is repaired and the app restarts; the files stay as they are",
+		"data_dir", a.env.DataDir, "error", why, "help", storecmd.Explain(a.c.Program, why))
+	a.health.broken.Store(o)
+	page, err := httpserver.OutagePage(httpserver.OutageConfig{
+		Assets: a.c.Page, Style: a.c.PageStyle, Title: a.c.Title + " cannot start", App: a.c.Title, APIPrefix: prefix, Restart: true,
+		Files: []httpserver.OutageFile{{Setting: o.setting, Class: o.class}},
+	})
+	if err != nil {
+		return err
+	}
+	policy, err := httpserver.SPAPolicy(a.c.PageCSP)
+	if err != nil {
+		return err
+	}
+	c := a.portsConfig()
+	ports, err := httpserver.OpenPorts(ctx, &c)
+	if err != nil {
+		// The operations port and the log still say what is wrong.
+		a.log.ErrorContext(ctx, "store.outage.page_failed", "detail", "no page says what is wrong; /healthz does", "error", err)
+		<-ctx.Done()
+		a.health.draining.Store(true)
+		return nil
+	}
+	a.ports.Store(ports)
+	return ports.Run(ctx, &httpserver.Site{
+		Handler: page, PagePolicy: policy, CredentialNames: func() httpserver.CredentialNames { return httpserver.CredentialNames{} },
+		Drain: func(context.Context) { a.health.draining.Store(true) },
+	})
+}

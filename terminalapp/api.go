@@ -1,0 +1,158 @@
+package terminalapp
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/cplieger/access"
+	"github.com/cplieger/access/accesswire"
+	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/storewire/reachapi"
+	"github.com/cplieger/go/storewire/settingsapi"
+	"github.com/cplieger/web-terminal-engine/v6/terminal"
+	"github.com/cplieger/web-terminal-engine/v6/terminalwire"
+)
+
+// prefix is where the API stands on the product ports.
+const prefix = "/api"
+
+// Rows are calls of one app alone.
+type Rows struct {
+	Endpoints []httpwire.Endpoint
+	Bindings  []httpwire.Binding
+	Areas     []httpwire.Area
+	Adapters  []httpwire.AdapterUse
+	Codes     map[errcode.Code]httpwire.Spec
+}
+
+// table is the table of every call, with what httpwire.New needs beside the documents.
+func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, []httpwire.Option, error) {
+	guard, err := accesswire.New(accesswire.Config{Accounts: a.people.Service, Audit: audit(a.log), Logger: a.log})
+	if err != nil {
+		return nil, nil, err
+	}
+	rate, err := httpserver.NewKeyedRateLimiter(httpserver.KeyedRate{})
+	if err != nil {
+		return nil, nil, err
+	}
+	catalog, err := httpwire.NewCatalog(accesswire.Specs(), accesswire.RouteSpecs(), reachapi.Specs(), own.Codes)
+	if err != nil {
+		return nil, nil, err
+	}
+	schemes := append(guard.Schemes(), accesswire.SetupScheme())
+	t := &httpwire.Table{
+		Prefix: prefix, Catalog: catalog, Schemes: schemes, Lists: scoped(access.RightView), OnePerson: true,
+		Endpoints: own.Endpoints, Areas: own.Areas, Adapters: slices.Clone(own.Adapters),
+	}
+	people, err1 := guard.Routes(accesswire.RoutesConfig{Catalog: catalog, KeyRate: rate, Prefix: prefix})
+	sections, err2 := a.people.set.Adapter(a.people.Service, a.settingsSet())
+	terminals, err3 := terminalwire.Adapter(terminalwire.Config{
+		Manager: m, Prefix: prefix, View: scoped(access.RightView), Tabs: scoped(RightTabs), Screen: scoped(RightScreen),
+		MayType: func(ctx context.Context) bool { return may(ctx, access.RightCommands) },
+	})
+	for _, err := range []error{err1, err2, err3} {
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false))
+	if len(a.c.Schema) > 0 {
+		self := httpwire.DescriptionAdapter()
+		t.Adapters = append(t.Adapters, use(&self, false))
+	}
+	return t, []httpwire.Option{
+		httpwire.WithGuard(guard), httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.key.Sealer()),
+		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return cmp.Or(p.Hint(), p.Credential()) }),
+	}, nil
+}
+
+// newAPI answers the calls, and the names of the credentials that the ports look for.
+func (a *App) newAPI(m *terminal.SessionManager, own *Rows) (*httpwire.API, httpserver.CredentialNames, error) {
+	t, options, err := a.table(m, own)
+	if err != nil {
+		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
+	}
+	if len(a.c.Schema) > 0 {
+		options = append(options, httpwire.WithSchema(a.c.Schema), httpwire.WithReference(a.c.Reference), httpwire.WithAppVersion(a.c.Version))
+	} else {
+		options = append(options, httpwire.WithSchema([]byte(`{"openapi":"3.1.0"}`)))
+	}
+	api, err := httpwire.New(t, own.Bindings, options...)
+	if err != nil {
+		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
+	}
+	return api, t.CredentialNames(), nil
+}
+
+func (a *App) settingsSet() settingsapi.Set {
+	return settingsapi.Set{
+		Name: "settings", Settings: a.settings.all, File: func() (*sqlitestore.DB, error) { return a.db, nil },
+		Read: scoped(access.RightView), Save: scoped(access.RightSettings), May: may, Who: who,
+		Rows: slices.Concat(a.settings.rows(), []settingsapi.Row{a.calls.Row()}, a.c.Rows),
+		Landed: func(ctx context.Context) error {
+			if err := a.settings.follow(ctx, a.db); err != nil {
+				return err
+			}
+			if err := a.calls.Apply(ctx); err != nil || a.c.Landed == nil {
+				return err
+			}
+			return a.c.Landed(ctx)
+		},
+	}
+}
+
+// waits are the parts of the sign-in that need a login service, which no terminal has.
+var waits = []string{"oidc", "sso"}
+
+// use mounts every row of ad but those that have one of skip among the words of their name.
+func use(ad *httpwire.Adapter, admits bool, skip ...string) httpwire.AdapterUse {
+	u := httpwire.AdapterUse{Adapter: ad, Admits: admits}
+	for i := range ad.Endpoints {
+		name := ad.Endpoints[i].Name
+		words := strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '_' })
+		if slices.ContainsFunc(skip, func(word string) bool { return slices.Contains(words, word) }) {
+			u.Skip = append(u.Skip, name)
+		} else {
+			u.Mount = append(u.Mount, name)
+		}
+	}
+	return u
+}
+
+// may reports whether whoever makes the call has right.
+func may(ctx context.Context, right string) bool {
+	p, ok := accesswire.Principal(ctx)
+	return ok && p.May(right)
+}
+
+// who is what the history calls whoever makes the call.
+func who(ctx context.Context) string {
+	p, ok := accesswire.Principal(ctx)
+	switch {
+	case !ok || p.User == nil:
+		return ""
+	case p.IsAPIKey():
+		return p.User.Username + " (" + cmp.Or(p.KeyLabel, "API key") + ")"
+	}
+	return p.User.Username
+}
+
+func everybody() []string { return []string{accesswire.SchemeSession, accesswire.SchemeKey} }
+
+// Scoped is for the owner, and for a key with right.
+func Scoped(right string) httpwire.Access { return scoped(right) }
+
+func scoped(right string) httpwire.Access {
+	return httpwire.Access{Class: httpwire.Scoped, Scope: right, Schemes: everybody()}
+}
+
+// byOwner is for the owner once they have just signed in in full, and for no key.
+func byOwner() httpwire.Access {
+	return httpwire.Access{Class: httpwire.Session, Scope: access.RightOwner, PersonOnly: true, RecentAuth: httpwire.RecentFullSignIn, Schemes: []string{accesswire.SchemeSession}}
+}

@@ -8,7 +8,7 @@ Each section below names one change a consumer has to act on, newest first, and 
 
 The Go module now requires `github.com/cplieger/go/core` v1.0.0-dev.4, one module that holds what `errcode`, `jsonx`, `ratelimit`, `textsafe` and eleven more were on their own. `WithErrors` takes an `httpserver.ErrorResponder`, whose code is core's `errcode.Code`, so your own code has to use core's packages too.
 
-1. In the same change, raise `github.com/cplieger/go/httpserver/v3` to a version that stands on core (after v3.0.0-dev.88), and every other library of yours that stands on the single modules to a version that stands on core.
+1. In the same change, raise `github.com/cplieger/go/httpserver/v3` to v3.0.0-dev.89 or later, and every other library of yours that stands on the single modules to a version that stands on core.
 2. Change your imports of the single modules, as [core's upgrading page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) describes.
 
 ## The session routes refuse pages of other origins

@@ -18,6 +18,7 @@ func TestAnswers_onlyForAProgramThatReadsKeys(t *testing.T) {
 	// Asks and waits as a prompt does, with no other program running.
 	const prompt = `stty min 0 time 10; ` + query + `IFS= read -r got; printf %s "$got" >"$0.part"; mv "$0.part" "$0"`
 	const carried = `"$1" -c "$2" "$0"; :`
+	const beside = `sleep 60 </dev/null & eval "$2"`
 	const recorded = `GOT=$0 ASK=$2; export GOT ASK; exec "$1" -qec 'sh -c "$ASK" "$GOT"' /dev/null`
 	const edited = `GOT=$0 ASK=$2; export GOT ASK; exec "$1" -qec 'exec "${GOT%/*}/editor" -c "$ASK" "$GOT"' /dev/null`
 	const helped = `sleep 60 | "$1" -c "read line" & sleep 0.2; eval "$2"`
@@ -30,6 +31,7 @@ func TestAnswers_onlyForAProgramThatReadsKeys(t *testing.T) {
 		"a prompt that echoes":             {tty: "stty -icanon -isig", comm: "shell"},
 		"an editor that keeps signals on":  {tty: "stty -icanon -echo intr ^G", comm: "editor", answered: true},
 		"a prompt of BusyBox":              {tty: "stty raw -echo", comm: "ash", ask: prompt},
+		"BusyBox beside a job of its own":  {tty: "stty raw -echo", comm: "ash", ask: prompt, around: beside, child: "tail"},
 		"a program in line mode":           {tty: "stty -echo -isig", comm: "cat"},
 		"a shell on another machine":       {tty: "stty raw -echo", comm: "ssh"},
 		"a shell that reads as an editor":  {tty: "stty raw -echo", comm: "ksh"},

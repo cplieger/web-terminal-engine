@@ -6,7 +6,7 @@ This page lists the VT and DEC features the engine leaves out on purpose, the de
 
 The engine reads the bytes of these sequences and does nothing with them. They are never echoed or half-drawn.
 
-Two rows leave out less than their name suggests. For window geometry, DECCOLM's clear and home effects work, and so do XTWINOPS operations 22 and 23 for the title stack and 18 and 19 for the size reports. The label reports, 20 and 21, need a setting, as [Device queries the engine answers](#device-queries-the-engine-answers) describes. For X11 colors, the `rgb:` and `#hex` forms work, as do setting and resetting the palette and the dynamic colors. Querying a color needs the same setting as the label reports.
+Two rows leave out less than their name suggests. For window geometry, DECCOLM's clear and home effects work, and so do XTWINOPS operations 22 and 23 for the title stack and 18 and 19 for the size reports. The label reports, 20 and 21, need a setting, as [Device queries the engine answers](#device-queries-the-engine-answers) describes. For X11 colors, the `rgb:` and `#hex` forms work, as do setting and resetting the palette and the dynamic colors. Querying a color works while the program in front takes every key for itself.
 
 | Category | Sequences | Reason |
 | --- | --- | --- |

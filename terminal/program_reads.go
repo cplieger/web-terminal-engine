@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,8 @@ var carriesAShell = map[string]bool{
 }
 
 // plainShell names what BusyBox's shell runs as. Its prompt takes every key too. While it
-// runs a script, the program that the script waits for is its child.
+// runs a script, the program that the script waits for is its child and reads the terminal.
+// What it runs beside its prompt does not.
 var plainShell = map[string]bool{"sh": true, "ash": true, "hush": true, "busybox": true}
 
 // otherShells names the shells whose prompt leaves Ctrl+C a signal. One of them counts only
@@ -76,16 +78,13 @@ func shellBehind(pgid int) bool {
 	group := []int{pgid}
 	for i := 0; i < len(group) && i < maxGroupLooked; i++ {
 		pid := group[i]
-		started, elsewhere := leader.startedBy(pid)
-		if elsewhere {
-			return true
-		}
+		started, ok := leader.startedBy(pid)
 		comm := readComm(pid)
-		if comm == "" && pid == pgid {
+		if !ok || comm == "" && pid == pgid {
 			return true
 		}
-		prompt := carriesAShell[comm] || len(started) == 0 && plainShell[comm]
-		if prompt && (pid == pgid || !inputIsNoTerminal(pid)) {
+		prompt := carriesAShell[comm] || plainShell[comm] && !slices.ContainsFunc(started, readsTerminal)
+		if prompt && (pid == pgid || readsTerminal(pid)) {
 			return true
 		}
 		group = append(group, started...)
@@ -96,21 +95,26 @@ func shellBehind(pgid int) bool {
 // procTTY is a process's group and the device number of its terminal, 0 for none.
 type procTTY struct{ pgid, tty int }
 
-// startedBy is what pid has started in the group at this terminal, and whether it has
-// started a shell in another terminal.
-func (at procTTY) startedBy(pid int) (group []int, elsewhere bool) {
-	for _, child := range procChildren(pid) {
+// startedBy is what pid has started in the group at this terminal. It is false when pid has
+// started a shell in another terminal, or when nobody can say, as on a kernel without
+// CONFIG_PROC_CHILDREN.
+func (at procTTY) startedBy(pid int) (group []int, ok bool) {
+	children, ok := procChildren(pid)
+	if !ok {
+		return nil, pid != at.pgid
+	}
+	for _, child := range children {
 		switch of, ok := readProcTTY(child); {
 		case !ok:
 		case of.pgid == at.pgid:
 			group = append(group, child)
 		case of.tty != 0 && of.tty != at.tty:
 			if comm := readComm(child); otherShells[comm] || plainShell[comm] || carriesAShell[comm] {
-				return nil, true
+				return nil, false
 			}
 		}
 	}
-	return group, false
+	return group, true
 }
 
 // readComm is "" for a process that is gone.
@@ -122,9 +126,10 @@ func readComm(pid int) string {
 	return string(bytes.TrimSpace(comm))
 }
 
-func inputIsNoTerminal(pid int) bool {
+// readsTerminal is true in doubt: another user's process does not show its input.
+func readsTerminal(pid int) bool {
 	in, err := os.Readlink(procPath(pid, "fd/0"))
-	return err == nil && (in == os.DevNull || strings.HasPrefix(in, "pipe:") || strings.HasPrefix(in, "socket:"))
+	return err != nil || in != os.DevNull && !strings.HasPrefix(in, "pipe:") && !strings.HasPrefix(in, "socket:")
 }
 
 func readProcTTY(pid int) (procTTY, bool) {
@@ -143,23 +148,22 @@ func readProcTTY(pid int) (procTTY, bool) {
 	return procTTY{pgid: pgid, tty: tty}, pgidErr == nil && ttyErr == nil
 }
 
-// procChildren is empty on a kernel without CONFIG_PROC_CHILDREN.
-func procChildren(pid int) []int {
+func procChildren(pid int) (pids []int, ok bool) {
 	threads, err := os.ReadDir(procPath(pid, "task"))
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var pids []int
 	for _, thread := range threads {
 		list, err := readProcBounded(procPath(pid, "task/"+thread.Name()+"/children"))
 		if err != nil {
-			continue
+			continue // a thread that has ended, or a kernel that has no such file
 		}
+		ok = true
 		for field := range strings.FieldsSeq(string(list)) {
 			if child, err := strconv.Atoi(field); err == nil {
 				pids = append(pids, child)
 			}
 		}
 	}
-	return pids
+	return pids, ok
 }

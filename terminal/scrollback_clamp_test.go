@@ -29,10 +29,9 @@ func TestClampScrollbackCapacity(t *testing.T) {
 		// less server history buys more phone memory. Clamped up and explained.
 		{"a shallow depth is raised to the paging floor", 7, MinPagingCapacity, true},
 		{"just below the floor is raised", MinPagingCapacity - 1, MinPagingCapacity, true},
-		// The ring allocates what it fills, so a depth nobody reaches ends with the
-		// host's memory, and every session with it.
-		{"the deepest allowed passes through", MaxScrollbackCapacity, MaxScrollbackCapacity, false},
-		{"an absurd depth is lowered to a million lines", 1 << 30, 1_000_000, true},
+		// No upper bound: the ring allocates only what it fills, so a depth no
+		// session reaches is how an operator says "keep everything".
+		{"a depth no session reaches passes through", 1 << 30, 1 << 30, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

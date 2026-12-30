@@ -118,6 +118,15 @@ func (s *sessionSaver) changed() uint64 {
 	return gen
 }
 
+// newest returns the gen of the last change, 0 without a saver: a save covering it holds
+// what there is now.
+func (s *sessionSaver) newest() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.gen.Load()
+}
+
 // removedSession records a session's removal as changed does; once a save
 // covering it returns nil, r reports no record. Called under the lock that
 // removed the session, so a capture covering the gen cannot hold it.
@@ -401,8 +410,39 @@ type restoreProgress struct {
 	trusted bool
 }
 
-func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64) *restoreProgress {
+// kept returns the index of the stored entry with id when it has no session and stays
+// saved for the next start, else -1. Nil-safe. Caller holds the manager's mu.
+func (p *restoreProgress) kept(id TerminalID) int {
+	if p == nil {
+		return -1
+	}
+	i := slices.IndexFunc(p.entries, func(e SessionSetEntry) bool { return e.ID == id })
+	if i < 0 || p.created[i] != nil || (i < p.next && !p.failed[i] && !p.deferred[i]) {
+		return -1
+	}
+	return i
+}
+
+// forget leaves the kept entry with id out of every later save, and reports whether
+// there was one. Nil-safe. Caller holds the manager's mu.
+func (p *restoreProgress) forget(id TerminalID) bool {
+	i := p.kept(id)
+	if i >= 0 {
+		p.created[i] = new(SessionID) // names no session, as if its own were closed
+	}
+	return i >= 0
+}
+
+// newRestoreProgress is a restore of set. taken reports the ids of terminals there are:
+// an entry with one of them gets a new id.
+func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint64, taken func(TerminalID) bool) *restoreProgress {
 	entries := slices.Clone(set.Sessions)
+	nameEntries(entries)
+	for i := range entries {
+		if taken(entries[i].ID) {
+			entries[i].ID = NewTerminalID()
+		}
+	}
 	stored := make([]*ProgramResume, len(entries))
 	for i := range entries {
 		if rec := entries[i].ProgramResume; rec != nil {
@@ -418,6 +458,18 @@ func newRestoreProgress(set *SessionSet, trusted bool, orderGen, layoutGen uint6
 		deferred: make([]bool, len(entries)), trusted: trusted, layout: layout,
 		orderGen: orderGen, layoutGen: layoutGen,
 	}
+}
+
+// overEntry reports whether entry i, planned, has nothing to bring back: it ended and
+// left no record, or somebody closed the terminal before the restore reached it.
+func (m *SessionManager) overEntry(p *restoreProgress, i int, planned *SessionSetEntry) bool {
+	if planned.Exited && planned.ProgramResume == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, closed := m.list.closed.get(p.entries[i].ID, time.Now())
+	return closed || p.created[i] != nil
 }
 
 // passRestoreEntry records that the restore passed entry i without a session.

@@ -50,8 +50,10 @@ type SessionInfo struct {
 	// a copy; nil when it holds none. Never on the wire: a record is a
 	// command line, and may carry secrets.
 	ProgramResume *ProgramResume `json:"-"`
-	ID            SessionID      `json:"id"`    // see SessionID
-	Title         string         `json:"title"` // resolved display title (effectiveTitle)
+	// Terminal is the session's public id for its whole life, a restart included.
+	Terminal TerminalID `json:"-"`
+	ID       SessionID  `json:"id"`    // see SessionID
+	Title    string     `json:"title"` // resolved display title (effectiveTitle)
 	// Alias is the session's short public name, safe to show in a URL: 1 to 64
 	// characters of [A-Za-z0-9_-], unique among live sessions, and NOT a
 	// capability (nothing attaches with it; only ID does). The manager mints a
@@ -199,8 +201,8 @@ func WithMaxSessions(n int) ManagerOption {
 	return func(c *managerConfig) { c.maxSessions = max(n, 0) }
 }
 
-// WithIdleReaper enables the ownership-keyed idle reaper: when no client (WS or
-// status stream) has been connected to the manager for d, all sessions are
+// WithIdleReaper enables the ownership-keyed idle reaper: when no client (WS,
+// status stream or PageOpen) has been connected to the manager for d, all sessions are
 // reaped (the operator's browser closed without deleting them). Zero (the
 // default) disables reaping. This is keyed on client presence, not on a
 // per-session socket, so a backgrounded tab with no live socket is not reaped
@@ -260,6 +262,8 @@ type session struct {
 	createdAt   time.Time
 	handler     *Handler
 	id          SessionID
+	terminal    TerminalID
+	program     string // Terminal.Program
 	alias       string // public URL name; see SessionInfo.Alias
 	clientTitle string // client-derived automatic title, below the OSC title
 	pinnedTitle string // the user's explicit name; outranks every automatic source
@@ -312,6 +316,7 @@ type SessionManager struct {
 	classifier   func(string) (string, bool)
 	// activityPanicked is set once activity's first panic is logged.
 	activityPanicked atomic.Bool
+	readyPanicked    atomic.Bool // the same for ready
 	// activity is the consumer's source (nil when unset). Set once in
 	// NewSessionManager and never mutated, which is what makes the lock-free read
 	// in diffStatuses phase 2 safe.
@@ -338,8 +343,13 @@ type SessionManager struct {
 	idleSince time.Time
 	// order holds exactly the keys of sessions; every site that changes the
 	// set (Create, Close, the reaper, Shutdown) must update it.
-	order         []SessionID
-	layout        PaneLayout
+	order  []SessionID
+	layout PaneLayout
+	// opening holds each create that has not inserted yet, by its terminal's id.
+	opening map[TerminalID]*building
+	list    terminalList
+	// notReady is what ready said at the last sweep, "" for ready.
+	notReady      string
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	subsMu        sync.Mutex
@@ -402,13 +412,15 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		ready:        cfg.ready,
 		createEvery:  cfg.createEvery,
 		saver:        newSessionSaver(&cfg),
+		opening:      make(map[TerminalID]*building),
+		list:         newTerminalList(cfg.save != nil && cfg.pending != nil && len(cfg.pending.Sessions) > 0, cfg.ready != nil),
 	}
 	if cfg.createBurst > 0 {
 		m.creates = ratelimit.NewBucket(cfg.createEvery, cfg.createBurst)
 	}
 	if m.saver != nil {
 		if cfg.pending != nil {
-			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.orderGen, m.layoutGen)
+			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.orderGen, m.layoutGen, m.takenLocked)
 		}
 		go m.saver.run(m.saveCapture)
 	}
@@ -437,7 +449,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 // and returns its id. It returns ErrSessionLimit at the limit and ErrManagerClosed
 // after Shutdown.
 func (m *SessionManager) Create() (SessionID, error) {
-	info, err := m.createWith(CreateSpec{}, createByHost, nil)
+	info, err := m.createWith(CreateSpec{}, createByHost, nil, nil)
 	return info.ID, err
 }
 
@@ -476,30 +488,51 @@ func (m *SessionManager) CreateWith(spec CreateSpec) (SessionInfo, error) {
 	if spec.Defer {
 		return SessionInfo{}, errDeferOutsideRestore
 	}
-	return m.createWith(spec, createByHost, nil)
+	return m.createWith(spec, createByHost, nil, nil)
 }
 
 // createStartedHook runs between the start and the insert; a test seam for a
 // Shutdown that lands while a create forks. A no-op in production.
 var createStartedHook = func() {}
 
-// buildHandler runs build, or the manager's factory when nil, for a new id under m.mu, or
-// refuses as gateLocked does. The caller ends t,
+// admitTerminal says under m.mu whether a create may go on, and under which id; ""
+// has one made.
+type admitTerminal func() (TerminalID, error)
+
+// building is a create between its first step and its insert.
+type building struct {
+	handler  *Handler
+	ending   *teardown
+	opened   chan struct{} // closed once it is inserted or has failed
+	id       SessionID
+	terminal TerminalID
+}
+
+// buildHandler asks admit, runs build, or the manager's factory when nil, for a new id
+// under m.mu, or refuses as gateLocked does. The terminal's id is taken from here on,
+// so a second open under it waits (m.opening). The caller ends the building's ending,
 // or takes it out of m.ending as it inserts the session: a Shutdown waits for a create it
 // did not see, and the limit counts it. The unlock is deferred so a factory that panics
 // does not leave the manager locked for every later call.
-func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from createSource) (id SessionID, h *Handler, t *teardown, err error) {
+func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from createSource, admit admitTerminal) (*building, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ending = slices.DeleteFunc(m.ending, (*teardown).finished)
+	b := &building{opened: make(chan struct{})}
+	if admit != nil {
+		var err error
+		if b.terminal, err = admit(); err != nil {
+			return nil, err
+		}
+	}
 	if err := m.gateLocked(from); err != nil {
-		return "", nil, nil, err
+		return nil, err
 	}
 	if build == nil {
 		build = m.factory
 	}
-	id = newSessionID()
-	h = build(id)
+	b.id = newSessionID()
+	h := build(b.id)
 	// The manager owns the WebSocket route, so its refusal writer answers a
 	// session handler's origin refusal too. Set before the handler serves.
 	h.cfg.errs = m.errs
@@ -507,7 +540,20 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from creat
 		h.setChanged = m.saver.changed
 		h.resume.attachSaver(m.saver.changed, m.saver.saved.Load)
 	}
-	return id, h, m.trackLocked(1)[0], nil
+	if b.terminal == "" {
+		b.terminal = NewTerminalID()
+	}
+	b.handler, b.ending = h, m.trackLocked(1)[0]
+	m.opening[b.terminal] = b
+	return b, nil
+}
+
+// openedBuildingLocked ends b for those who wait for it. Caller holds m.mu.
+func (m *SessionManager) openedBuildingLocked(b *building) {
+	if m.opening[b.terminal] == b {
+		delete(m.opening, b.terminal)
+		close(b.opened)
+	}
 }
 
 // createWith returns the inserted session's creation time, initial position and
@@ -515,11 +561,17 @@ func (m *SessionManager) buildHandler(build func(SessionID) *Handler, from creat
 // create starts at once at 80x24; the route's starts on its first client's first
 // resize or at the Handler.deferStart fallback. onInsert is a restore's: it runs
 // under m.mu as the session is inserted.
-func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert func(SessionID, *Handler)) (SessionInfo, error) {
-	id, h, ending, err := m.buildHandler(spec.Build, from)
+func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert func(SessionID, *Handler), admit admitTerminal) (SessionInfo, error) {
+	b, err := m.buildHandler(spec.Build, from, admit)
 	if err != nil {
 		return SessionInfo{}, err
 	}
+	defer func() {
+		m.mu.Lock()
+		m.openedBuildingLocked(b)
+		m.mu.Unlock()
+	}()
+	id, h, ending := b.id, b.handler, b.ending
 	inserted := false
 	defer func() {
 		if !inserted {
@@ -565,7 +617,8 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	// before the first sweep must still name the session. The alias and pin are
 	// written in this same block so no reader sees the session without them.
 	stored := &session{
-		id: id, alias: alias, pinnedTitle: pinned, handler: h, createdAt: now, autoTitle: h.commandBase(),
+		id: id, terminal: b.terminal, program: programName(h), alias: alias, pinnedTitle: pinned,
+		handler: h, createdAt: now, autoTitle: h.commandBase(),
 	}
 	m.sessions[id] = stored
 	// Read under m.mu: the sweep's confirmAutoTitle may write autoTitle as soon
@@ -580,6 +633,7 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 		m.layout.Selected = PaneLeft
 	}
 	n := len(m.sessions)
+	m.publishLocked()
 	if onInsert != nil {
 		onInsert(id, h)
 	}
@@ -593,7 +647,7 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	// A new session reports idle until its process produces output; the status
 	// stream corrects that within a tick if the process died instantly.
 	return SessionInfo{
-		ID: id, Alias: alias, PinnedTitle: pinned,
+		ID: id, Terminal: b.terminal, Alias: alias, PinnedTitle: pinned,
 		Title:  title,
 		Status: StatusIdle, CreatedAt: now, Order: order,
 		ProgramResume: h.programResumeInfo(),
@@ -703,6 +757,7 @@ func (m *SessionManager) SetSessionOrder(ids []SessionID) bool {
 	m.order = slices.Clone(ids)
 	m.orderGen++
 	m.saver.changed()
+	m.publishLocked()
 	return true
 }
 
@@ -900,7 +955,7 @@ func (m *SessionManager) listItemsLocked(layout *PaneLayout) []listItem {
 		rec := committedOf(m.trackers[s.id])
 		items = append(items, listItem{
 			info: SessionInfo{
-				ID: s.id, Alias: s.alias, ClientTitle: s.clientTitle, PinnedTitle: s.pinnedTitle,
+				ID: s.id, Terminal: s.terminal, Alias: s.alias, ClientTitle: s.clientTitle, PinnedTitle: s.pinnedTitle,
 				CreatedAt: s.createdAt, Status: rec.status,
 				Title: effectiveTitle(&titleSources{
 					pinned: s.pinnedTitle, osc: rec.oscTitle,
@@ -973,23 +1028,34 @@ var closeRemovedHook = func() {}
 func (m *SessionManager) closeSession(id SessionID) (closed bool, gen uint64) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
-	var ending *teardown
-	if ok {
-		delete(m.sessions, id)
-		ending = m.trackLocked(1)[0]
-		m.dropFromOrderLocked(id)
-		m.dropFromLayoutLocked(id)
-		// Under m.mu, so a Shutdown that follows the removal saves this gen.
-		gen = m.saver.removedSession(s.handler.resume)
-	}
-	m.mu.Unlock()
 	if !ok {
+		m.mu.Unlock()
 		return false, 0
 	}
+	ending, gen := m.removeLocked(s)
+	m.mu.Unlock()
+	m.endRemoved(s, ending)
+	return true, gen
+}
+
+// removeLocked takes s out of the set and the list; the caller hands the ending to
+// endRemoved once it has released m.mu.
+func (m *SessionManager) removeLocked(s *session) (ending *teardown, gen uint64) {
+	delete(m.sessions, s.id)
+	ending = m.trackLocked(1)[0]
+	m.dropFromOrderLocked(s.id)
+	m.dropFromLayoutLocked(s.id)
+	// Under m.mu, so a Shutdown that follows the removal saves this gen.
+	gen = m.saver.removedSession(s.handler.resume)
+	m.list.closed.add(s.terminal, gen, time.Now())
+	m.publishLocked()
+	return ending, gen
+}
+
+func (m *SessionManager) endRemoved(s *session, ending *teardown) {
 	closeRemovedHook()
 	ending.end(s.handler)
-	m.logger.Info("session: closed", "session", LogID(id))
-	return true, gen
+	m.logger.Info("session: closed", "session", LogID(s.id))
 }
 
 // SetSessionTitle sets a per-session client-derived automatic title, shown as
@@ -1005,6 +1071,7 @@ func (m *SessionManager) SetSessionTitle(id SessionID, title string) bool {
 		return false
 	}
 	s.clientTitle = sanitizeTitle(title, maxClientTitleRunes)
+	m.publishLocked()
 	return true
 }
 
@@ -1027,6 +1094,7 @@ func (m *SessionManager) SetSessionAlias(id SessionID, alias string) bool {
 	}
 	s.alias = alias
 	m.saver.changed()
+	m.publishLocked()
 	return true
 }
 
@@ -1042,6 +1110,7 @@ func (m *SessionManager) ResetSessionAlias(id SessionID) bool {
 	}
 	s.alias = m.mintAliasLocked()
 	m.saver.changed()
+	m.publishLocked()
 	return true
 }
 
@@ -1106,6 +1175,7 @@ func (m *SessionManager) SetSessionPinnedTitle(id SessionID, title string) bool 
 	}
 	s.pinnedTitle = sanitizeTitle(title, maxPinnedTitleRunes)
 	m.saver.changed()
+	m.publishLocked()
 	return true
 }
 
@@ -1340,6 +1410,9 @@ func (m *SessionManager) closeLocked() (victims []*session, loopsDone chan struc
 	m.order = nil
 	m.layout = defaultPaneLayout()
 	m.closed = true
+	for w := range m.list.watchers {
+		m.unwatchLocked(w)
+	}
 	return victims, m.loopsDone
 }
 
@@ -1424,7 +1497,7 @@ func (m *SessionManager) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if m.refuseUnready(w, r, false) {
 		return
 	}
-	info, err := m.createWith(CreateSpec{}, createByRoute, nil)
+	info, err := m.createWith(CreateSpec{}, createByRoute, nil, nil)
 	if err != nil {
 		m.refuseCreate(w, r, err)
 		return
@@ -1616,6 +1689,7 @@ func (m *SessionManager) markSessionSeen(id SessionID, seq uint64) bool {
 	}
 	if tr := m.trackers[id]; tr != nil {
 		tr.seenSeq = max(tr.seenSeq, min(seq, tr.statusSeq))
+		m.publishLocked()
 	}
 	return true
 }
@@ -1783,6 +1857,14 @@ func (m *SessionManager) clientConnected() {
 	m.mu.Unlock()
 }
 
+// PageOpen counts a page that shows the terminals as a client until end is called, so
+// that the idle reaper (WithIdleReaper) takes none from it. The WebSocket and the
+// status stream count themselves.
+func (m *SessionManager) PageOpen() (end func()) {
+	m.clientConnected()
+	return sync.OnceFunc(m.clientDisconnected)
+}
+
 // clientDisconnected records a client leaving; when the last one leaves, the
 // idle window starts counting from now.
 func (m *SessionManager) clientDisconnected() {
@@ -1824,11 +1906,12 @@ func (m *SessionManager) maybeReap() {
 	endings := m.trackLocked(len(m.sessions))
 	for _, s := range m.sessions {
 		victims = append(victims, s)
-		m.saver.removedSession(s.handler.resume)
+		m.list.closed.add(s.terminal, m.saver.removedSession(s.handler.resume), time.Now())
 	}
 	m.sessions = make(map[SessionID]*session)
 	m.order = nil
 	m.layout = defaultPaneLayout()
+	m.publishLocked()
 	m.mu.Unlock()
 	for i, s := range victims {
 		endings[i].end(s.handler)

@@ -140,6 +140,7 @@ func soundJSON(notes []vt.SoundNote) []soundNoteJSON {
 type statusTracker struct {
 	candidateSince  time.Time // when candidatePGID was first observed
 	lastStatus      string
+	lastEndReason   string // of a lastStatus StatusEnded
 	lastTitle       string
 	lastClientTitle string // last emitted raw client title (to detect a title-only PUT)
 	lastPinnedTitle string // last emitted raw pinned name (to detect a rename / clear)
@@ -201,6 +202,7 @@ func (tr *statusTracker) numberOccurrence(status string, fresh bool) {
 // carries a value no sweep emitted, which no later frame would correct.
 type committedRecord struct {
 	status        string
+	endReason     string
 	activity      string
 	oscTitle      string
 	statusSeq     uint64
@@ -218,7 +220,7 @@ func committedOf(tr *statusTracker) committedRecord {
 		return committedRecord{status: StatusIdle, progressValue: progressAbsent}
 	}
 	return committedRecord{
-		status: tr.lastStatus, activity: tr.lastActivity, oscTitle: tr.lastOSCTitle,
+		status: tr.lastStatus, endReason: tr.lastEndReason, activity: tr.lastActivity, oscTitle: tr.lastOSCTitle,
 		statusSeq: tr.statusSeq, seenSeq: tr.seenSeq, activityCount: tr.lastActivityCount,
 		progressValue: tr.lastProgressValue, reports: tr.lastReports,
 	}
@@ -407,6 +409,7 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 		m.classify(&items[i])
 		items[i].activity = m.sessionActivity(items[i].id)
 	}
+	unready := m.askReady()
 	if hold := testDiffPhaseHold.Load(); hold != nil {
 		(*hold)()
 	}
@@ -439,6 +442,9 @@ func (m *SessionManager) diffStatuses() []statusEvent {
 			})
 		}
 	}
+	m.readyLocked(unready)
+	m.publishLocked()
+	m.sayLocked(events, time.Now())
 	m.mu.Unlock()
 	return events
 }
@@ -491,13 +497,15 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 		it.progressValue == tr.lastProgressValue && it.order == tr.lastOrder &&
 		it.activity.State == tr.lastActivity && it.activity.Count == tr.lastActivityCount &&
 		tr.seenSeq == tr.lastSeenSeq && !notifNew && !fresh
+	// Also when a name hides it: whoever takes the name away reads this title at once.
+	tr.lastOSCTitle = it.oscTitle
 	if unchanged && len(it.sound) == 0 {
 		return statusEvent{}, false
 	}
 	tr.numberOccurrence(status, fresh)
 	tr.lastSeenSeq = tr.seenSeq
-	tr.lastOSCTitle = it.oscTitle
 	tr.lastStatus = status
+	tr.lastEndReason = it.endReason
 	tr.lastTitle = title
 	tr.lastClientTitle = clientTitle
 	tr.lastPinnedTitle = pinnedTitle

@@ -145,7 +145,7 @@ func reapMembership(pid int, want, scratch []byte) reapState {
 		return readFailed(err)
 	}
 	if len(buf) == 0 {
-		stat, err := readProcBounded(dir+"/stat", reapStatusMaxBytes)
+		stat, err := readProcBounded(dir + "/stat")
 		if err != nil {
 			return readFailed(err)
 		}
@@ -215,13 +215,13 @@ func readEnvironOnce(path string, buf []byte) ([]byte, error) {
 	return buf[:n], nil
 }
 
-func readProcBounded(path string, limit int64) ([]byte, error) {
+func readProcBounded(path string) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- procfs path built from a numeric pid
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	buf, err := io.ReadAll(io.LimitReader(f, limit))
+	buf, err := io.ReadAll(io.LimitReader(f, reapStatusMaxBytes))
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,6 @@ package terminal
 import (
 	"bytes"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -12,16 +11,25 @@ import (
 
 // carriesAShell names the programs that take every key for themselves although a shell's
 // prompt can be behind them: those that carry another machine's, user's or container's
-// terminal, those that put a terminal of their own around a shell, and the shells that
-// read keys as an editor does. The names are comm's, which the kernel cuts at 15 bytes.
+// terminal, those that show a terminal kept elsewhere and hand its queries on, and the
+// shells that read keys as an editor does. The names are comm's, which the kernel cuts at
+// 15 bytes.
 var carriesAShell = map[string]bool{
-	"ssh": true, "autossh": true, "sshpass": true, "dbclient": true, "mosh-client": true, "et": true, "telnet": true, "session-manager": true, "adb": true,
-	"sudo": true, "su": true, "runuser": true, "doas": true, "run0": true, "systemd-run": true, "machinectl": true,
-	"docker": true, "podman": true, "nerdctl": true, "ctr": true, "crictl": true, "kubectl": true, "oc": true, "lxc": true, "incus": true, "distrobox": true, "virsh": true,
-	"script": true, "screen": true, "dtach": true, "abduco": true, "expect": true, "unbuffer": true, "asciinema": true, "rlwrap": true,
+	"ssh": true, "autossh": true, "sshpass": true, "dbclient": true, "mosh-client": true, "et": true, "telnet": true, "tsh": true, "session-manager": true, "adb": true,
+	"sudo": true, "run0": true, "systemd-run": true, "systemd-nspawn": true, "machinectl": true,
+	"docker": true, "podman": true, "nerdctl": true, "ctr": true, "crictl": true, "kubectl": true, "k3s": true, "oc": true, "lxc": true, "lxc-attach": true, "incus": true, "distrobox": true, "virsh": true,
+	"tmux: client": true, "tmate: client": true, "screen": true, "dtach": true, "abduco": true,
 	"picocom": true, "minicom": true, "tio": true, "cu": true, "socat": true, "nc": true,
 	"ksh": true, "ksh93": true, "mksh": true, "nu": true, "elvish": true, "xonsh": true, "pwsh": true,
 }
+
+// plainShell names what BusyBox's shell runs as. Its prompt takes every key too. While it
+// runs a script, the program that the script waits for is its child.
+var plainShell = map[string]bool{"sh": true, "ash": true, "hush": true, "busybox": true}
+
+// otherShells names the shells whose prompt leaves Ctrl+C a signal. One of them counts only
+// in a terminal that the program in front has opened for it.
+var otherShells = map[string]bool{"bash": true, "dash": true, "zsh": true, "fish": true, "csh": true, "tcsh": true, "yash": true}
 
 // maxGroupLooked bounds the processes shellBehind looks at.
 const maxGroupLooked = 64
@@ -42,7 +50,8 @@ func (h *Handler) programReads() bool {
 	keys := false
 	err = rc.Control(func(fd uintptr) {
 		t, ctlErr := unix.IoctlGetTermios(int(fd), unix.TCGETS)
-		keys = ctlErr == nil && t.Lflag&(unix.ICANON|unix.ISIG|unix.ECHO) == 0
+		keys = ctlErr == nil && t.Lflag&(unix.ICANON|unix.ECHO) == 0 &&
+			(t.Lflag&unix.ISIG == 0 || t.Cc[unix.VINTR] == ctrlG)
 	})
 	if err != nil || !keys {
 		return false
@@ -51,24 +60,66 @@ func (h *Handler) programReads() bool {
 	return err == nil && !shellBehind(pgid)
 }
 
-// shellBehind reports whether one of carriesAShell is in front: the group's leader, or a
-// program that the leader started in its group, as a script or make does. One that has no
-// terminal for its input is a helper that an agent talks to through a pipe. A leader that
-// cannot be read is a doubt, and the answer is yes.
+// ctrlG is where an editor that keeps signals on moves the interrupt key.
+const ctrlG = 7
+
+// shellBehind reports whether a shell's prompt can be behind the program in front. It
+// looks at the group's leader and at what the leader started in its group, as a script or
+// make does. A process that has started a shell in another terminal carries that one,
+// whatever its own name is. One that has no terminal for its input is a helper that an agent
+// talks to through a pipe. A leader that cannot be read is a doubt, and the answer is yes.
 func shellBehind(pgid int) bool {
-	group := []int{pgid}
-	for i := 0; i < len(group); i++ {
-		pid := group[i]
-		comm, err := os.ReadFile(procPath(pid, "comm")) // #nosec G304 -- procPath(int, literal)
-		if pid == pgid && err != nil || len(group) > maxGroupLooked {
-			return true
-		}
-		if carriesAShell[string(bytes.TrimSpace(comm))] && (pid == pgid || !inputIsNoTerminal(pid)) {
-			return true
-		}
-		group = append(group, childrenInGroup(pid, pgid)...)
+	leader, ok := readProcTTY(pgid)
+	if !ok {
+		return true
 	}
-	return false
+	group := []int{pgid}
+	for i := 0; i < len(group) && i < maxGroupLooked; i++ {
+		pid := group[i]
+		started, elsewhere := leader.startedBy(pid)
+		if elsewhere {
+			return true
+		}
+		comm := readComm(pid)
+		if comm == "" && pid == pgid {
+			return true
+		}
+		prompt := carriesAShell[comm] || len(started) == 0 && plainShell[comm]
+		if prompt && (pid == pgid || !inputIsNoTerminal(pid)) {
+			return true
+		}
+		group = append(group, started...)
+	}
+	return len(group) > maxGroupLooked
+}
+
+// procTTY is a process's group and the device number of its terminal, 0 for none.
+type procTTY struct{ pgid, tty int }
+
+// startedBy is what pid has started in the group at this terminal, and whether it has
+// started a shell in another terminal.
+func (at procTTY) startedBy(pid int) (group []int, elsewhere bool) {
+	for _, child := range procChildren(pid) {
+		switch of, ok := readProcTTY(child); {
+		case !ok:
+		case of.pgid == at.pgid:
+			group = append(group, child)
+		case of.tty != 0 && of.tty != at.tty:
+			if comm := readComm(child); otherShells[comm] || plainShell[comm] || carriesAShell[comm] {
+				return nil, true
+			}
+		}
+	}
+	return group, false
+}
+
+// readComm is "" for a process that is gone.
+func readComm(pid int) string {
+	comm, err := os.ReadFile(procPath(pid, "comm")) // #nosec G304 -- procPath(int, literal)
+	if err != nil {
+		return ""
+	}
+	return string(bytes.TrimSpace(comm))
 }
 
 func inputIsNoTerminal(pid int) bool {
@@ -76,15 +127,31 @@ func inputIsNoTerminal(pid int) bool {
 	return err == nil && (in == os.DevNull || strings.HasPrefix(in, "pipe:") || strings.HasPrefix(in, "socket:"))
 }
 
-// childrenInGroup is empty on a kernel without CONFIG_PROC_CHILDREN.
-func childrenInGroup(pid, pgid int) []int {
+func readProcTTY(pid int) (procTTY, bool) {
+	stat, err := readProcBounded(procPath(pid, "stat"))
+	if err != nil {
+		return procTTY{}, false
+	}
+	// The name in brackets can hold anything, a bracket too: state, ppid, pgrp, session and
+	// tty_nr follow the last one.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 5 {
+		return procTTY{}, false
+	}
+	pgid, pgidErr := strconv.Atoi(fields[2])
+	tty, ttyErr := strconv.Atoi(fields[4])
+	return procTTY{pgid: pgid, tty: tty}, pgidErr == nil && ttyErr == nil
+}
+
+// procChildren is empty on a kernel without CONFIG_PROC_CHILDREN.
+func procChildren(pid int) []int {
 	threads, err := os.ReadDir(procPath(pid, "task"))
 	if err != nil {
 		return nil
 	}
 	var pids []int
 	for _, thread := range threads {
-		list, err := readProcBounded(procPath(pid, "task/"+thread.Name()+"/children"), 4<<10)
+		list, err := readProcBounded(procPath(pid, "task/"+thread.Name()+"/children"))
 		if err != nil {
 			continue
 		}
@@ -94,8 +161,5 @@ func childrenInGroup(pid, pgid int) []int {
 			}
 		}
 	}
-	return slices.DeleteFunc(pids, func(child int) bool {
-		of, err := unix.Getpgid(child)
-		return err != nil || of != pgid
-	})
+	return pids
 }

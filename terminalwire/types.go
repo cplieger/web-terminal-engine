@@ -156,15 +156,33 @@ type Message struct {
 
 // Note is one note of a sound, as DECPS gives it.
 type Note struct {
-	Volume   int `json:"volume"`   // 0 to 7
-	Duration int `json:"duration"` // in 1/32 of a second
-	Note     int `json:"note"`     // 0 is a rest, 1 to 25 are C5 to C7
+	Volume   Volume `json:"volume"`
+	Duration Beats  `json:"duration"`
+	Note     Pitch  `json:"note"`
 }
+
+// Volume is how loud a note is, 0 to 7.
+type Volume int
+
+// Range bounds a Volume.
+func (Volume) Range() (lo, hi int64) { return 0, 7 }
+
+// Beats is how long a note lasts, in 1/32 of a second.
+type Beats int
+
+// Range bounds Beats.
+func (Beats) Range() (lo, hi int64) { return 0, 255 }
+
+// Pitch is which note it is: 0 is a rest, 1 to 25 are C5 to C7.
+type Pitch int
+
+// Range bounds a Pitch.
+func (Pitch) Range() (lo, hi int64) { return 0, 25 }
 
 func messageOf(m *terminal.TerminalMessage) Message {
 	out := Message{At: m.At, ID: ID(m.ID), Text: m.Text, Number: countOf(m.Number)}
 	for _, n := range m.Notes {
-		out.Notes = append(out.Notes, Note{Volume: int(n.Volume), Duration: int(n.Duration), Note: int(n.Note)})
+		out.Notes = append(out.Notes, Note{Volume: Volume(n.Volume), Duration: Beats(n.Duration), Note: Pitch(n.Note)})
 	}
 	return out
 }

@@ -42,6 +42,16 @@ List the adapter in your table's `Adapters`, name each row in `Mount` or `Skip`,
 
 Put the API behind one of the gates of [`httpserver`](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3). The gate alone decides which page a WebSocket may come from, and the row does not run without one. `WithOriginPolicy` and `WithManagerOriginPolicy` do not count here, so a page of another website that embeds a terminal has to be allowed at the gate. Call the API's `Shutdown` beside the server's own. That one leaves the sockets open, and it would wait for the open lines of the live lists.
 
+Your generator needs the three closed lists of the rows beside your own ones:
+
+```go
+Enums: []wiregen.EnumRef{
+	wiregen.StringEnum[terminalwire.Status](),
+	wiregen.StringEnum[terminalwire.Activity](),
+	wiregen.StringEnum[terminalwire.EndReason](),
+},
+```
+
 Two options of the engine belong to it:
 
 - **When a sign-in ends,** your guard ends the context of the socket's request. Give each handler `WithAccessEnded`, so that the page hears that it has to sign in and does not take it for a lost connection ([Signing in](sign-in.md#when-the-sign-in-ends)).

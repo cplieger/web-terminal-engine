@@ -13,9 +13,11 @@ import (
 func TestAnswers_onlyForAProgramThatReadsKeys(t *testing.T) {
 	t.Parallel()
 	const ask = `printf '\033]11;?\033\\\033[>c\033[>q\033[21t'; sleep 0.3; stty -icanon min 0 time 5; cat >"$0.part"; mv "$0.part" "$0"`
+	const carried = `"$1" -c "$2" "$0"; :`
+	const helped = `sleep 60 | "$1" -c "read line" & sleep 0.2; eval "$2"`
 	for name, tc := range map[string]struct {
-		tty, comm string
-		answered  bool
+		tty, comm, around, child string
+		answered                 bool
 	}{
 		"an editor or an agent":           {tty: "stty raw -echo", comm: "editor", answered: true},
 		"the prompt of bash, zsh, fish":   {tty: "stty -icanon -echo", comm: "bash"},
@@ -23,15 +25,27 @@ func TestAnswers_onlyForAProgramThatReadsKeys(t *testing.T) {
 		"a program in line mode":          {tty: "stty -echo -isig", comm: "cat"},
 		"a shell on another machine":      {tty: "stty raw -echo", comm: "ssh"},
 		"a shell that reads as an editor": {tty: "stty raw -echo", comm: "ksh"},
+		"a script that runs ssh":          {tty: "stty raw -echo", comm: "connect", around: carried, child: "ssh"},
+		"a script that runs an editor":    {tty: "stty raw -echo", comm: "edit", around: carried, child: "editor", answered: true},
+		"an agent with a helper":          {tty: "stty raw -echo", comm: "agent", around: helped, child: "docker", answered: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			program, got := filepath.Join(dir, tc.comm), filepath.Join(dir, "got")
-			if err := os.Symlink("/bin/sh", program); err != nil {
-				t.Fatal(err)
+			command := []string{program, "-c", tc.tty + "; " + ask, got}
+			programs := []string{program}
+			if tc.child != "" {
+				child := filepath.Join(dir, tc.child)
+				programs = append(programs, child)
+				command = []string{program, "-c", tc.around, got, child, tc.tty + "; " + ask}
 			}
-			h := NewHandler([]string{program, "-c", tc.tty + "; " + ask, got}, WithLogger(nil))
+			for _, name := range programs {
+				if err := os.Symlink("/bin/sh", name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := NewHandler(command, WithLogger(nil))
 			shutdownOnCleanup(t, h)
 			if err := h.StartEager(); err != nil {
 				t.Fatal(err)

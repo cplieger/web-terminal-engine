@@ -27,6 +27,13 @@ import (
 // through New is mandatory: the zero Screen has no cell grid and its methods
 // index out of range.
 type Screen struct {
+	// ProgramReads says whether the program in front takes every key for itself, so that
+	// an answer cannot stand at a shell's prompt. It is asked at the first query in a
+	// Write that depends on it. While it says so, colors, the secondary device attributes,
+	// the macro space and every query with an answer in DCS form are answered also with
+	// AllowScreenReport off. Titles, the clipboard and checksums never are. nil never says
+	// so.
+	ProgramReads    func() bool
 	FlushHoldUntil  time.Time
 	ansiModeState   map[int]bool
 	paletteOverride map[uint8]int32
@@ -179,6 +186,8 @@ type Screen struct {
 	// and a shell can act on them (docs/security-model.md). ProgramReads turns on a
 	// part of them where no shell can.
 	AllowScreenReport bool
+	readsAsked        bool
+	reads             bool
 	paletteChanged    bool
 	programResume     bool
 }
@@ -285,25 +294,26 @@ type altScreenState struct {
 	// InAltScreen indicates the alternate screen buffer is active.
 	InAltScreen          bool
 	savedMainPendingWrap bool
-	// ProgramReads says, as a query is read, whether the program in front takes every
-	// key for itself, so that an answer cannot stand at a shell's prompt. While it says
-	// so, colors, the secondary device attributes, the macro space and every query with an
-	// answer in DCS form are answered also with AllowScreenReport off. Titles, the
-	// clipboard and checksums never are. nil never says so.
-	ProgramReads func() bool
 }
 
 // answers reports whether a query is answered whose answer a shell could act on.
+// ProgramReads is asked once in a Write, since shown text can hold thousands of queries.
 func (s *Screen) answers() bool {
-	return s.AllowScreenReport || (s.ProgramReads != nil && s.ProgramReads())
+	if s.AllowScreenReport {
+		return true
+	}
+	if !s.readsAsked {
+		s.readsAsked, s.reads = true, s.ProgramReads != nil && s.ProgramReads()
+	}
+	return s.reads
 }
 
 // Option configures a Screen at construction time. Pass options to New.
 type Option func(*Screen)
 
 // WithTheme sets the default foreground, background, and cursor colors, which
-// OSC 110/111/112 restore and which OSC 10/11/12 queries report. Consumers should pass their real rendering
-// colors. Defaults to DefaultTheme.
+// OSC 110/111/112 restore and which OSC 10/11/12 queries report. Consumers should
+// pass their real rendering colors. Defaults to DefaultTheme.
 func WithTheme(t Theme) Option {
 	return func(s *Screen) { s.theme = t }
 }
@@ -379,6 +389,7 @@ func New(rows, cols int, opts ...Option) *Screen {
 
 // Write processes raw PTY output one byte at a time, updating the screen buffer.
 func (s *Screen) Write(dt []byte) (int, error) {
+	s.readsAsked = false
 	for _, b := range dt {
 		s.feed(b)
 	}

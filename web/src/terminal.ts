@@ -16,8 +16,8 @@ export interface TerminalEngineOptions {
    * and the connection has applied `modes` and `supersede` frames.
    */
   callbacks: ConnectionCallbacks;
-  /** WebSocket endpoint path (default "/ws"). */
-  wsPath?: string;
+  /** WebSocket endpoint path (default "/ws"), or one for each session; see `ConnectionOptions.wsPath`. */
+  wsPath?: string | ((sessionId: string) => string);
   /** The `sessionStorage` key of the unmanaged session id; distinct per engine on one page. */
   sessionIdKey?: string;
   /** Retained-line cap for the renderer's implicit store; see `RendererOptions.maxLines`. */

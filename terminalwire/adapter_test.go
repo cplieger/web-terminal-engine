@@ -51,9 +51,10 @@ type noRate struct{}
 func (noRate) Take(string) (time.Duration, bool) { return 0, true }
 
 type server struct {
-	t   *testing.T
-	m   *terminal.SessionManager
-	api *httpwire.API
+	t       *testing.T
+	m       *terminal.SessionManager
+	api     *httpwire.API
+	adapter *httpwire.Adapter
 }
 
 func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
@@ -99,7 +100,7 @@ func newServer(t *testing.T, opts ...terminal.ManagerOption) *server {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() { _ = api.Shutdown(context.Background()) })
-	return &server{t: t, m: m, api: api}
+	return &server{t: t, m: m, api: api, adapter: adapter}
 }
 
 func (s *server) request(method, path, key string, body any) *http.Request {
@@ -294,6 +295,11 @@ func TestRows_theHostIsNotReady(t *testing.T) {
 	if status, code := s.call(http.MethodPost, "/terminals", "tabs", create, nil); status != http.StatusServiceUnavailable || code != terminalwire.CodeRestoring {
 		t.Errorf("a create answers %d %s, want 503 %s", status, code, terminalwire.CodeRestoring)
 	}
+	w := httptest.NewRecorder()
+	s.api.ServeHTTP(w, s.request(http.MethodPost, "/terminals", "tabs", create))
+	if !strings.Contains(w.Body.String(), "reading the disk") || w.Header().Get("Retry-After") != "1" {
+		t.Errorf("a create answers %s and Retry-After %q, want the host's words and 1", w.Body, w.Header().Get("Retry-After"))
+	}
 }
 
 // Whoever may open the socket reads the terminal. Only who may type changes it.
@@ -432,6 +438,24 @@ func TestRows_aStatusIsAWord(t *testing.T) {
 		}
 		if status := s.list().Terminals[0].Status; status != want {
 			t.Errorf("the classifier's %q is shown as %q, want %q", word, status, want)
+		}
+	}
+}
+
+// A page that shows the list holds no socket when no terminal is open in it.
+func TestAdapter_anOpenPageKeepsTheTerminals(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, terminal.WithIdleReaper(30*time.Millisecond))
+	end := s.adapter.PageOpen("")
+	s.create()
+	time.Sleep(200 * time.Millisecond) // the idle time, several times over
+	if n := len(s.list().Terminals); n != 1 {
+		t.Errorf("%d terminals are left while a page is open, want 1", n)
+	}
+	end()
+	for deadline := time.Now().Add(20 * time.Second); len(s.list().Terminals) > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal stays when no page is open")
 		}
 	}
 }

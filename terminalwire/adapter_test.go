@@ -157,9 +157,9 @@ func (s *server) call(method, path, key string, body, into any) (status int, cod
 	return w.Code, ""
 }
 
-func (s *server) list() terminalwire.List {
+func (s *server) list() terminalwire.TerminalList {
 	s.t.Helper()
-	var list terminalwire.List
+	var list terminalwire.TerminalList
 	if status, code := s.call(http.MethodGet, "/terminals/all", "view", nil, &list); status != http.StatusOK {
 		s.t.Fatalf("the list answers %d %s", status, code)
 	}
@@ -187,8 +187,8 @@ func (s *server) say(id terminalwire.ID, text string) {
 func (s *server) create() terminalwire.ID {
 	s.t.Helper()
 	id := terminalwire.ID(terminal.NewTerminalID())
-	var got terminalwire.Created
-	if status, code := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: id}, &got); status != http.StatusCreated || got.ID != id {
+	var got terminalwire.CreatedTerminal
+	if status, code := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: id}, &got); status != http.StatusCreated || got.ID != id {
 		s.t.Fatalf("a create answers %d %s and %q, want 201 and %s", status, code, got.ID, id)
 	}
 	return id
@@ -199,11 +199,11 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	id, other := s.create(), s.create()
-	var again terminalwire.Created
-	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: id}, &again); status != http.StatusCreated || again.ID != id {
+	var again terminalwire.CreatedTerminal
+	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: id}, &again); status != http.StatusCreated || again.ID != id {
 		t.Errorf("the same create again answers %d and %s, want the same terminal", status, again.ID)
 	}
-	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID()), IfNone: true}, &again); status != http.StatusCreated || again.ID != id {
+	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: terminalwire.ID(terminal.NewTerminalID()), IfNone: true}, &again); status != http.StatusCreated || again.ID != id {
 		t.Errorf("a create if none lives answers %d and %s, want %s", status, again.ID, id)
 	}
 	at := "/terminals/" + string(id)
@@ -212,10 +212,10 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 		path, key string
 		body      any
 	}{
-		{"/rename", "tabs", terminalwire.Rename{Name: "build"}},
-		{"/hint", "tabs", terminalwire.Hint{Title: "a guess"}},
-		{"/seen", "view", terminalwire.Seen{Program: first.Program, StatusSeq: 1}},
-		{"/move", "tabs", terminalwire.Move{}},
+		{"/rename", "tabs", terminalwire.TerminalName{Name: "build"}},
+		{"/hint", "tabs", terminalwire.TerminalHint{Title: "a guess"}},
+		{"/seen", "view", terminalwire.TerminalSeen{Program: first.Program, StatusSeq: 1}},
+		{"/move", "tabs", terminalwire.TerminalMove{}},
 	} {
 		if status, code := s.call(http.MethodPost, at+step.path, step.key, step.body, nil); status != http.StatusNoContent {
 			t.Errorf("%s answers %d %s, want 204", step.path, status, code)
@@ -228,14 +228,14 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	if got := list.Terminals[1]; got.Status != terminal.StatusIdle || got.Progress != nil || got.CreatedAt.IsZero() || got.Alias == "" {
 		t.Errorf("the row is %+v, want an idle one without a percentage", got)
 	}
-	if status, code := s.call(http.MethodPost, "/terminals/"+string(other)+"/move", "tabs", terminalwire.Move{Before: new(terminalwire.ID(terminal.NewTerminalID()))}, nil); code != terminalwire.CodeOrderStale {
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(other)+"/move", "tabs", terminalwire.TerminalMove{Before: new(terminalwire.ID(terminal.NewTerminalID()))}, nil); code != terminalwire.CodeOrderStale {
 		t.Errorf("a move in front of an unknown one answers %d %s, want %s", status, code, terminalwire.CodeOrderStale)
 	}
 	if status, code := s.call(http.MethodPost, at+"/close", "tabs", nil, nil); status != http.StatusNoContent {
 		t.Errorf("the close answers %d %s, want 204", status, code)
 	}
 	for _, path := range []string{"/close", "/rename"} {
-		if status, code := s.call(http.MethodPost, at+path, "tabs", map[string]any{"/rename": terminalwire.Rename{}}[path], nil); status != http.StatusNotFound || code != terminalwire.CodeUnknown {
+		if status, code := s.call(http.MethodPost, at+path, "tabs", map[string]any{"/rename": terminalwire.TerminalName{}}[path], nil); status != http.StatusNotFound || code != terminalwire.CodeUnknown {
 			t.Errorf("%s of a closed terminal answers %d %s, want %s", path, status, code, terminalwire.CodeUnknown)
 		}
 	}
@@ -289,11 +289,11 @@ func TestRows_answerWhatTheyDeclare(t *testing.T) {
 	httpwiretest.Contract(t, s.api, []httpwiretest.Case{
 		row("terminals.all", http.MethodGet, "/terminals/all", "view", nil),
 		row("terminals.messages", http.MethodGet, "/terminals/messages", "screen", nil),
-		row("terminals.create", http.MethodPost, "/terminals", "tabs", terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID())}),
-		row("terminals.rename", http.MethodPost, at+"/rename", "tabs", terminalwire.Rename{Name: "a"}),
-		row("terminals.hint", http.MethodPost, at+"/hint", "tabs", terminalwire.Hint{Title: "b"}),
-		row("terminals.move", http.MethodPost, at+"/move", "tabs", terminalwire.Move{}),
-		row("terminals.seen", http.MethodPost, at+"/seen", "view", terminalwire.Seen{Program: "1"}),
+		row("terminals.create", http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: terminalwire.ID(terminal.NewTerminalID())}),
+		row("terminals.rename", http.MethodPost, at+"/rename", "tabs", terminalwire.TerminalName{Name: "a"}),
+		row("terminals.hint", http.MethodPost, at+"/hint", "tabs", terminalwire.TerminalHint{Title: "b"}),
+		row("terminals.move", http.MethodPost, at+"/move", "tabs", terminalwire.TerminalMove{}),
+		row("terminals.seen", http.MethodPost, at+"/seen", "view", terminalwire.TerminalSeen{Program: "1"}),
 		row("terminals.close", http.MethodPost, at+"/close", "tabs", nil),
 		row("terminals.close", http.MethodPost, at+"/close", "tabs", nil),
 	})
@@ -306,7 +306,7 @@ func TestRows_theHostIsNotReady(t *testing.T) {
 	if list := s.list(); !list.Restoring || len(list.Terminals) != 0 {
 		t.Errorf("the list is %+v, want that it is restoring", list)
 	}
-	create := terminalwire.New{ID: terminalwire.ID(terminal.NewTerminalID())}
+	create := terminalwire.NewTerminal{ID: terminalwire.ID(terminal.NewTerminalID())}
 	if status, code := s.call(http.MethodPost, "/terminals", "tabs", create, nil); status != http.StatusServiceUnavailable || code != terminalwire.CodeRestoring {
 		t.Errorf("a create answers %d %s, want 503 %s", status, code, terminalwire.CodeRestoring)
 	}
@@ -388,7 +388,7 @@ func TestRows_theListsMove(t *testing.T) {
 	if only := at("view"); len(before) != 2 || len(only) != 1 || only[terminalwire.ListTerminals] == "" {
 		t.Errorf("a page hears of %v, one that may only see the terminals of %v", before, only)
 	}
-	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/rename", "tabs", terminalwire.Rename{Name: "new"}, nil); status != http.StatusNoContent {
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/rename", "tabs", terminalwire.TerminalName{Name: "new"}, nil); status != http.StatusNoContent {
 		t.Fatalf("the rename answers %d %s", status, code)
 	}
 	for deadline := time.Now().Add(20 * time.Second); at("view")[terminalwire.ListTerminals] == before[terminalwire.ListTerminals]; time.Sleep(5 * time.Millisecond) {
@@ -438,11 +438,11 @@ func readUntil(t *testing.T, ws *websocket.Conn, is func(msg []byte) bool) []byt
 // terminals must not read.
 func TestRows_aStatusIsOneOfTheEngines(t *testing.T) {
 	t.Parallel()
-	for word, want := range map[string]terminalwire.Status{"input": "input", "hunter2": terminal.StatusIdle} {
+	for word, want := range map[string]terminalwire.TerminalStatus{"input": "input", "hunter2": terminal.StatusIdle} {
 		s := newServer(t, terminal.WithStatusClassifier(func(string) (string, bool) { return word, true }))
 		id := s.create()
 		s.say(id, "\x1b]9;a message\x07")
-		var got terminalwire.Messages
+		var got terminalwire.TerminalMessages
 		for deadline := time.Now().Add(20 * time.Second); len(got.Messages) == 0; time.Sleep(5 * time.Millisecond) {
 			if status, code := s.call(http.MethodGet, "/terminals/messages", "screen", nil, &got); status != http.StatusOK || time.Now().After(deadline) {
 				t.Fatalf("no message: %d %s", status, code)
@@ -481,7 +481,7 @@ func TestRows_openToEverybody(t *testing.T) {
 	everybody := httpwire.Access{Class: httpwire.Public}
 	s := newServerFor(t, func(string) httpwire.Access { return everybody }, everybody)
 	id := s.create()
-	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/seen", "", terminalwire.Seen{Program: "1"}, nil); status != http.StatusNoContent {
+	if status, code := s.call(http.MethodPost, "/terminals/"+string(id)+"/seen", "", terminalwire.TerminalSeen{Program: "1"}, nil); status != http.StatusNoContent {
 		t.Errorf("seen answers %d %s, want 204", status, code)
 	}
 	if n := len(s.list().Terminals); n != 1 {

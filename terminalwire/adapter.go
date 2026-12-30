@@ -53,24 +53,24 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 	}
 	s := &service{m: cfg.Manager, mayType: cfg.MayType, prefix: cfg.Prefix}
 	view, tabs, screen := cfg.View, cfg.Tabs, cfg.Screen
-	params := reflect.TypeFor[Params]()
+	params := reflect.TypeFor[TerminalParams]()
 	// A page tells what it saw by itself, so that is no sign of the person.
 	seen := view
 	seen.Passive = view.Class != httpwire.Public
 	rows := []httpwire.Endpoint{
 		{
-			Name: "terminals.all", Method: http.MethodGet, Path: "/terminals/all", Access: view, Response: reflect.TypeFor[List](), Changes: []string{ListTerminals}, Codes: []errcode.Code{CodeStopping},
+			Name: "terminals.all", Method: http.MethodGet, Path: "/terminals/all", Access: view, Response: reflect.TypeFor[TerminalList](), Changes: []string{ListTerminals}, Codes: []errcode.Code{CodeStopping},
 			Summary:     "List all terminals",
 			Description: "Answers every terminal in the order each page shows. While the server brings its saved terminals back, `restoring` is `true` and the list is empty.",
 		},
 		{
-			Name: "terminals.messages", Method: http.MethodGet, Path: "/terminals/messages", Access: screen, Response: reflect.TypeFor[Messages](), Changes: []string{ListMessages}, Codes: []errcode.Code{CodeStopping},
+			Name: "terminals.messages", Method: http.MethodGet, Path: "/terminals/messages", Access: screen, Response: reflect.TypeFor[TerminalMessages](), Changes: []string{ListMessages}, Codes: []errcode.Code{CodeStopping},
 			Summary:     "List what programs said",
 			Description: "Answers the messages and sounds of the last minute, at most the newest 100. Each has a number: show those above the last one you know.",
 		},
 		{
 			Name: "terminals.create", Method: http.MethodPost, Path: "/terminals", Access: tabs, Status: http.StatusCreated,
-			Request: reflect.TypeFor[New](), Response: reflect.TypeFor[Created](),
+			Request: reflect.TypeFor[NewTerminal](), Response: reflect.TypeFor[CreatedTerminal](),
 			Codes:       []errcode.Code{CodeUnknown, CodeLimit, CodeRateLimited, CodeNotReady, CodeRestoring, CodeStopping},
 			Summary:     "Open a terminal",
 			Description: "The caller makes the `id`. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
@@ -82,25 +82,25 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 			Description: "Ends the program and everything it started. `terminal_unknown` means that the terminal is gone, so after a repeat it means done.",
 		},
 		{
-			Name: "terminals.rename", Method: http.MethodPost, Path: "/terminals/{id}/rename", Access: tabs, Params: params, Request: reflect.TypeFor[Rename](),
+			Name: "terminals.rename", Method: http.MethodPost, Path: "/terminals/{id}/rename", Access: tabs, Params: params, Request: reflect.TypeFor[TerminalName](),
 			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeStopping},
 			Summary:     "Give a terminal a name",
 			Description: "The name goes before the title of the program. An empty one gives the automatic title back.",
 		},
 		{
-			Name: "terminals.hint", Method: http.MethodPost, Path: "/terminals/{id}/hint", Access: tabs, Params: params, Request: reflect.TypeFor[Hint](),
+			Name: "terminals.hint", Method: http.MethodPost, Path: "/terminals/{id}/hint", Access: tabs, Params: params, Request: reflect.TypeFor[TerminalHint](),
 			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeStopping},
 			Summary:     "Guess a title for a terminal",
 			Description: "Shown while the terminal has no name and its program sets no title.",
 		},
 		{
-			Name: "terminals.move", Method: http.MethodPost, Path: "/terminals/{id}/move", Access: tabs, Params: params, Request: reflect.TypeFor[Move](),
+			Name: "terminals.move", Method: http.MethodPost, Path: "/terminals/{id}/move", Access: tabs, Params: params, Request: reflect.TypeFor[TerminalMove](),
 			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeOrderStale, CodeStopping},
 			Summary:     "Move a terminal",
 			Description: "Puts it in front of the terminal `before`, or last without one. It moves one terminal, so two moves on two devices both count.",
 		},
 		{
-			Name: "terminals.seen", Method: http.MethodPost, Path: "/terminals/{id}/seen", Access: seen, Params: params, Request: reflect.TypeFor[Seen](),
+			Name: "terminals.seen", Method: http.MethodPost, Path: "/terminals/{id}/seen", Access: seen, Params: params, Request: reflect.TypeFor[TerminalSeen](),
 			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeStopping},
 			Summary:     "Say that a terminal was seen",
 			Description: "Marks its state as seen up to `status_seq`, for all devices. For a `program` that is no longer there it changes nothing.",
@@ -153,43 +153,43 @@ type service struct {
 
 // The calls of rows with an id in the path, by their body.
 type (
-	noBody          = httpwire.Call[Params, httpwire.None, httpwire.None, httpwire.None]
-	withBody[B any] = httpwire.Call[Params, httpwire.None, B, httpwire.None]
+	noBody          = httpwire.Call[TerminalParams, httpwire.None, httpwire.None, httpwire.None]
+	withBody[B any] = httpwire.Call[TerminalParams, httpwire.None, B, httpwire.None]
 )
 
-func (s *service) all(context.Context, httpwire.NoParts) (List, error) {
+func (s *service) all(context.Context, httpwire.NoParts) (TerminalList, error) {
 	list, err := s.m.Terminals()
 	if refusal, ok := errors.AsType[*terminal.RetryError](err); ok {
-		return List{Restoring: true, NotReady: refusal.Message, Terminals: []Terminal{}}, nil
+		return TerminalList{Restoring: true, NotReady: refusal.Message, Terminals: []Terminal{}}, nil
 	}
 	if err != nil {
-		return List{}, err
+		return TerminalList{}, err
 	}
-	out := List{NotReady: list.NotReady, Terminals: make([]Terminal, len(list.Terminals))}
+	out := TerminalList{NotReady: list.NotReady, Terminals: make([]Terminal, len(list.Terminals))}
 	for i := range list.Terminals {
 		out.Terminals[i] = terminalOf(&list.Terminals[i])
 	}
 	return out, nil
 }
 
-func (s *service) messages(context.Context, httpwire.NoParts) (Messages, error) {
+func (s *service) messages(context.Context, httpwire.NoParts) (TerminalMessages, error) {
 	said, err := s.m.TerminalMessages()
 	if err != nil {
-		return Messages{}, err
+		return TerminalMessages{}, err
 	}
-	out := Messages{Run: said.Run, Last: countOf(said.Last), Messages: make([]Message, len(said.Messages))}
+	out := TerminalMessages{Run: said.Run, Last: countOf(said.Last), Messages: make([]TerminalMessage, len(said.Messages))}
 	for i := range said.Messages {
 		out.Messages[i] = messageOf(&said.Messages[i])
 	}
 	return out, nil
 }
 
-func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, New, httpwire.None]) (httpwire.Status[Created], error) {
+func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, NewTerminal, httpwire.None]) (httpwire.Status[CreatedTerminal], error) {
 	id, err := s.m.OpenTerminal(ctx, terminal.TerminalID(c.Body.ID), c.Body.IfNone)
 	if err != nil {
-		return httpwire.Status[Created]{}, err
+		return httpwire.Status[CreatedTerminal]{}, err
 	}
-	return httpwire.Status[Created]{Location: s.prefix + "/terminals/" + string(id), Body: Created{ID: ID(id)}}, nil
+	return httpwire.Status[CreatedTerminal]{Location: s.prefix + "/terminals/" + string(id), Body: CreatedTerminal{ID: ID(id)}}, nil
 }
 
 func (s *service) close(ctx context.Context, c noBody) (httpwire.None, error) {
@@ -200,15 +200,15 @@ func (s *service) close(ctx context.Context, c noBody) (httpwire.None, error) {
 	return httpwire.None{}, err
 }
 
-func (s *service) rename(_ context.Context, c withBody[Rename]) (httpwire.None, error) {
+func (s *service) rename(_ context.Context, c withBody[TerminalName]) (httpwire.None, error) {
 	return httpwire.None{}, s.m.NameTerminal(c.Params.id(), string(c.Body.Name))
 }
 
-func (s *service) hint(_ context.Context, c withBody[Hint]) (httpwire.None, error) {
+func (s *service) hint(_ context.Context, c withBody[TerminalHint]) (httpwire.None, error) {
 	return httpwire.None{}, s.m.HintTerminal(c.Params.id(), string(c.Body.Title))
 }
 
-func (s *service) move(_ context.Context, c withBody[Move]) (httpwire.None, error) {
+func (s *service) move(_ context.Context, c withBody[TerminalMove]) (httpwire.None, error) {
 	var before terminal.TerminalID
 	if c.Body.Before != nil {
 		before = terminal.TerminalID(*c.Body.Before)
@@ -216,7 +216,7 @@ func (s *service) move(_ context.Context, c withBody[Move]) (httpwire.None, erro
 	return httpwire.None{}, s.m.MoveTerminal(c.Params.id(), before)
 }
 
-func (s *service) seen(_ context.Context, c withBody[Seen]) (httpwire.None, error) {
+func (s *service) seen(_ context.Context, c withBody[TerminalSeen]) (httpwire.None, error) {
 	return httpwire.None{}, s.m.SeenTerminal(c.Params.id(), string(c.Body.Program), uint64(max(c.Body.StatusSeq, 0)))
 }
 

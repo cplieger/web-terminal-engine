@@ -46,9 +46,9 @@ Your generator needs the three closed lists of the rows beside your own ones:
 
 ```go
 Enums: []wiregen.EnumRef{
-	wiregen.StringEnum[terminalwire.Status](),
-	wiregen.StringEnum[terminalwire.Activity](),
-	wiregen.StringEnum[terminalwire.EndReason](),
+	wiregen.StringEnum[terminalwire.TerminalStatus](),
+	wiregen.StringEnum[terminalwire.TerminalActivity](),
+	wiregen.StringEnum[terminalwire.TerminalEndReason](),
 },
 ```
 

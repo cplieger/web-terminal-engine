@@ -600,6 +600,7 @@ describe.each(["synchronous", "deferred"] as const)(
       render.bind(store, { view: { abs: OLD_ROWS + 500, screenTop: 0, following: false } });
       pump();
       termWrap.scrollTop = termWrap.scrollHeight - termWrap.clientHeight; // the browser's clamp
+      expect(render.captureViewMemory()).toMatchObject({ abs: OLD_ROWS + 500 });
       render.updateFontMetrics();
       expect(render.pendingRestoreAbs()).toBe(OLD_ROWS + 500);
     });

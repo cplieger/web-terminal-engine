@@ -1580,9 +1580,13 @@ export function createRenderer(
     return p.lastWrote !== null && Math.abs(offset - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX;
   }
 
-  // Whether the reader went elsewhere since, or the line did not come in time.
+  // Whether the reader went elsewhere since, or the line did not come in time. An offset
+  // at the very end is no sign of a reader: a box or rows that changed their height make
+  // the browser put it there, and somebody who scrolls there follows again.
   function restoreIsOver(p: PendingRestore): boolean {
-    if (movedFrom(p, scroll.currentScrollTop())) {
+    const top = scroll.currentScrollTop();
+    const end = termWrap === null ? 0 : termWrap.scrollHeight - termWrap.clientHeight;
+    if (movedFrom(p, top) && top < end - RESTORE_OWN_WRITE_EPSILON_PX) {
       return true;
     }
     const abs = translateThrough(discardsPending, p.view.abs);
@@ -2033,14 +2037,7 @@ export function createRenderer(
       metricsOwed = true;
       return;
     }
-    // A reader who went elsewhere stays there. At the very end the browser may have
-    // moved the offset, for a box or rows that changed their height.
-    const end = termWrap.scrollHeight - termWrap.clientHeight - RESTORE_OWN_WRITE_EPSILON_PX;
-    if (
-      pendingRestore !== null &&
-      scroll.currentScrollTop() < end &&
-      restoreIsOver(pendingRestore)
-    ) {
+    if (pendingRestore !== null && restoreIsOver(pendingRestore)) {
       clearPendingRestore();
     }
     const before = captureViewMemory();

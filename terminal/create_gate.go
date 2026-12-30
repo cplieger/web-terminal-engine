@@ -21,6 +21,12 @@ const (
 // new try beats a guess of how long an installation takes.
 const notReadyRetry = 5 * time.Second
 
+// restoringRetry is the same while a restore runs.
+const restoringRetry = time.Second
+
+// notReadyMessage is the text of a NotReady without one.
+const notReadyMessage = "the server cannot start a session yet"
+
 // NoCreateRate is the burst that lifts WithCreateRate's limit.
 const NoCreateRate = -1
 
@@ -45,14 +51,17 @@ type NotReady struct {
 	// RetryAfter is when to ask again; 0 means 5 seconds, or 1 for a bare Restoring.
 	RetryAfter time.Duration
 	// Restoring says that the host has yet to call RestoreSessionSet: GET
-	// /api/sessions/layout waits too, or a page would take the sessions there are for all.
+	// /api/sessions/layout and Terminals wait too, or a page would take the sessions there
+	// are for all.
 	// Without a Message the answer is the one of a running restore.
 	Restoring bool
 }
 
-// WithReady asks check before each POST /api/sessions. While it answers non-nil the route
-// answers 503 with the reason and starts nothing; every other route goes on, so the
-// sessions there are stay in reach. check runs on each request and must not block.
+// WithReady asks check before each POST /api/sessions and each OpenTerminal. While it
+// answers non-nil they start nothing and answer with the reason, the route with 503;
+// everything else goes on, so the sessions there are stay in reach. The status sweep asks
+// it too, four times a second, so that the list says when it is over: check has to be
+// cheap, and one that blocks holds up the status of every session.
 func WithReady(check func() *NotReady) ManagerOption {
 	return func(c *managerConfig) { c.ready = check }
 }
@@ -108,14 +117,14 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 		return true
 	}
 	setRetryAfter(w, cmp.Or(why.RetryAfter, notReadyRetry))
-	m.errs(w, r, http.StatusServiceUnavailable, codeSessionNotReady, cmp.Or(why.Message, "the server cannot start a session yet"))
+	m.errs(w, r, http.StatusServiceUnavailable, codeSessionNotReady, cmp.Or(why.Message, notReadyMessage))
 	return true
 }
 
 // refuseRestoring answers a request that has to wait for the restore, a second unless
 // retry says otherwise. The body's message is for the page to show while it waits.
 func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request, retry time.Duration) {
-	setRetryAfter(w, cmp.Or(retry, time.Second))
+	setRetryAfter(w, cmp.Or(retry, restoringRetry))
 	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)
 }
 

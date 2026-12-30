@@ -459,7 +459,7 @@ func TestInput_outlivesItsConnection(t *testing.T) {
 	const frame, frames = 32 << 10, 16
 	free := filepath.Join(t.TempDir(), "free")
 	h, url, _ := accessHandler(t, []string{"/bin/sh", "-c", fmt.Sprintf(
-		"stty raw -echo; printf ready; while [ ! -e '%s' ]; do sleep 0.05; done; printf 'got <%%s>' $(head -c %d | wc -c)", free, frame*frames,
+		"stty raw -echo; printf ready; while [ ! -e '%s' ]; do sleep 0.05; done; printf 'got <%%s>' $(head -c %d | wc -c); exec cat", free, frame*frames,
 	)}, nil)
 	a := dialWS(t, url)
 	resumeAs(t, a, "a", 0)

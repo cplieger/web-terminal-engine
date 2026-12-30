@@ -98,10 +98,10 @@ const (
 	// Like 4001 it is definitive, and clients route both to the ended state.
 	statusUnknownSession websocket.StatusCode = 4004
 
-	// exitedAttachReplayGrace delays the 4001 close to a client attaching to an
-	// already-exited session, so its resumeAck and final-screen replay land
-	// first. A client sends resume as its first frame, so only a client that
-	// never speaks resume waits the full grace.
+	// exitedAttachReplayGrace is how long after its attach a client whose
+	// session has exited keeps the socket, so its resumeAck and final-screen
+	// replay land before the 4001 close. A client sends resume as its first
+	// frame, so only a client that never speaks resume waits the full grace.
 	exitedAttachReplayGrace = 3 * time.Second
 
 	// maxScrollLinesPerFrame keeps a scroll frame under the wire's uint16
@@ -1232,25 +1232,22 @@ func (h *Handler) exitReason() string {
 // closeOnProcExit closes the client WS with statusProcessExited when the child
 // exits, or returns when ctx is done. It closes the socket directly: canceling
 // the read's context makes coder/websocket fail with 1006 instead of a clean
-// 4001. A client attaching to an already-exited session gets up to
-// exitedAttachReplayGrace for resumeServed (closed once handleResume wrote the
-// final state) before the close; a client attached at exit is closed at once.
+// 4001. A client whose resume is still on its way, because it attached after the
+// exit or a moment before, gets until exitedAttachReplayGrace after its attach for
+// resumeServed (closed once handleResume wrote the final state) before the close.
 func (h *Handler) closeOnProcExit(ctx, access context.Context, ws *websocket.Conn, resumeServed <-chan struct{}) {
-	alreadyExited := h.Exited()
+	grace := time.NewTimer(exitedAttachReplayGrace)
+	defer grace.Stop()
 	select {
 	case <-ctx.Done():
 		return
 	case <-h.procExitCh:
 	}
-	if alreadyExited {
-		t := time.NewTimer(exitedAttachReplayGrace)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-resumeServed:
-		case <-t.C:
-		}
+	select {
+	case <-ctx.Done():
+		return
+	case <-resumeServed:
+	case <-grace.C:
 	}
 	code, reason := h.closeFor(access)
 	ws.Close(code, reason) // #nosec G104 -- best-effort

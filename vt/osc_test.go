@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/textsafe"
 )
 
 func TestOSC2SetsTitleBEL(t *testing.T) {

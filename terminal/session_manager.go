@@ -25,9 +25,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cplieger/go/core/ratelimit"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/ratelimit"
-	"github.com/cplieger/go/textsafe"
 )
 
 // SessionID identifies one session: the value Create mints (128-bit

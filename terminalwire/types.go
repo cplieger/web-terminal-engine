@@ -99,9 +99,9 @@ type Terminal struct {
 	// terminal.
 	Alias string `json:"alias"`
 	// Program names the run that StatusSeq and SeenSeq count for.
-	Program   Program   `json:"program"`
-	Title     Title     `json:"title"` // what to show
-	Name      Title     `json:"name"`  // what a person called it, "" for none
+	Program   Program           `json:"program"`
+	Title     Title             `json:"title"` // what to show
+	Name      Title             `json:"name"`  // what a person called it, "" for none
 	Status    TerminalStatus    `json:"status"`
 	EndReason TerminalEndReason `json:"end_reason,omitempty"`
 	Activity  TerminalActivity  `json:"activity,omitempty"`
@@ -147,11 +147,11 @@ type TerminalList struct {
 
 // TerminalMessage is what a program said once: a text or a sound.
 type TerminalMessage struct {
-	At     time.Time `json:"at"`
-	ID     ID        `json:"id"`
-	Text   string    `json:"text,omitempty"`
-	Notes  []SoundNote    `json:"notes,omitempty"`
-	Number Count     `json:"number"`
+	At     time.Time   `json:"at"`
+	ID     ID          `json:"id"`
+	Text   string      `json:"text,omitempty"`
+	Notes  []SoundNote `json:"notes,omitempty"`
+	Number Count       `json:"number"`
 }
 
 // SoundNote is one note of a sound, as DECPS gives it.
@@ -190,7 +190,7 @@ func messageOf(m *terminal.TerminalMessage) TerminalMessage {
 // TerminalMessages is what the programs said in the last minute, oldest first.
 type TerminalMessages struct {
 	// Run changes when the server starts, and the numbers begin again with it.
-	Run      string    `json:"run"`
+	Run      string            `json:"run"`
 	Messages []TerminalMessage `json:"messages"`
 	// Last is the newest number, also when its message is no longer kept.
 	Last Count `json:"last"`

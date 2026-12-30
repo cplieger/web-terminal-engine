@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -17,8 +18,9 @@ import (
 
 // TerminalID names a terminal for its whole life. Whoever opens the terminal makes
 // it (NewTerminalID); it never changes, is never given to another terminal, and is
-// saved with the session set, so a terminal that a restart brings back keeps it. It
-// is public: unlike a SessionID, nothing attaches with it.
+// saved with the session set, so a terminal that a restart brings back keeps it. Unlike
+// a SessionID it is no secret, and pages, logs and addresses show it: whoever may call
+// ServeTerminal with it is connected, so a check of the caller goes before that call.
 type TerminalID string //nolint:revive // an ID alone would read as a SessionID
 
 // terminalIDLen is 80 random bits in aliasEncoding.
@@ -109,6 +111,9 @@ type TerminalMessage struct { //nolint:revive // beside Terminal
 	Text   string         // "" for a sound
 	Notes  []vt.SoundNote // nil for a message
 	Number uint64         // one more than that of the message before
+	// StatusSeq is the terminal's StatusSeq at that moment: once somebody has seen that,
+	// they know what the message was about.
+	StatusSeq uint64
 }
 
 // TerminalMessages is what the programs said in the last minute, oldest first, and at
@@ -340,14 +345,14 @@ func (m *SessionManager) sayLocked(events []statusEvent, now time.Time) {
 			continue
 		}
 		if ev.Notification != "" {
-			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Text: ev.Notification})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, StatusSeq: ev.StatusSeq, Text: ev.Notification})
 		}
 		if len(ev.Sound) > 0 {
 			notes := make([]vt.SoundNote, len(ev.Sound))
 			for k, n := range ev.Sound {
 				notes[k] = vt.SoundNote{Volume: n.Volume, Duration: n.Duration, Note: n.Note}
 			}
-			m.list.say(&TerminalMessage{At: now, ID: s.terminal, Notes: notes})
+			m.list.say(&TerminalMessage{At: now, ID: s.terminal, StatusSeq: ev.StatusSeq, Notes: notes})
 		}
 	}
 	if m.list.last != before {
@@ -647,6 +652,31 @@ func (m *SessionManager) closeTerminal(id TerminalID) (end func(), gen uint64, w
 	}
 	m.list.closed.add(id, gen, now)
 	return nil, gen, nil, ErrTerminalUnknown
+}
+
+// CheckTerminal says why no connection to the terminal can be opened, nil when one can.
+func (m *SessionManager) CheckTerminal(id TerminalID) error {
+	if !id.Valid() {
+		return ErrTerminalID
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.listedLocked(); err != nil {
+		return err
+	}
+	if m.byTerminalLocked(id) == nil {
+		return ErrTerminalUnknown
+	}
+	return nil
+}
+
+// ServeTerminal attaches the WebSocket that r asks for to the terminal and returns when
+// it is over. It is what WebSocketHandler does for a session id, for a caller that has
+// asked CheckTerminal. It checks no origin, so mount it behind a gate that does: a page
+// of another website could otherwise type into the terminal.
+func (m *SessionManager) ServeTerminal(w http.ResponseWriter, r *http.Request, id TerminalID) {
+	r = r.WithContext(context.WithValue(r.Context(), originCheckedKey{}, true))
+	m.serveSession(w, r, func() *session { return m.byTerminalLocked(id) })
 }
 
 // change runs f on the terminal under the lock and gives the list what it changed.

@@ -287,6 +287,9 @@ func TestTerminalMessages(t *testing.T) {
 		t.Fatalf("TerminalMessages = %+v, %v, want two of the run %s", said, err, before.Run)
 	}
 	text, sound := said.Messages[0], said.Messages[1]
+	if seq := terminalsNow(t, m)[0].StatusSeq; seq == 0 || text.StatusSeq != seq || sound.StatusSeq != seq {
+		t.Errorf("the messages belong to states %d and %d, want the terminal's %d", text.StatusSeq, sound.StatusSeq, seq)
+	}
 	if text.Number != 1 || text.ID != id || text.Text != "Task finished" || text.Notes != nil {
 		t.Errorf("the message is %+v", text)
 	}

@@ -559,6 +559,63 @@ describe.each(["synchronous", "deferred"] as const)(
       expect(termWrap.scrollTop).toBe(termWrap.scrollHeight - termWrap.clientHeight);
     });
 
+    it("answers with the line on its way back, not with the rows drawn so far", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      const store = render.boundStore();
+      const view = render.captureViewMemory();
+      expect(view).toMatchObject({ abs: 60, following: false });
+      render.bind(new LineStore(), { view: null });
+      render.bind(store, { view });
+      expect(render.captureViewMemory()).toEqual(view);
+      pump();
+      expect(screenPosOf(rowAt(60)!)).toBe(0);
+    });
+
+    it("answers with where the reader went when they scroll before their line is back", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics(); // arms the line the reader is on
+      userScrollTo(rowAt(20)!.offsetTop);
+      expect(render.captureViewMemory()).toMatchObject({ abs: 20, following: false });
+    });
+
+    it("answers with the bottom once the reader asked for it", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics();
+      scroll.scrollToBottom();
+      expect(render.captureViewMemory()).toMatchObject({ following: true });
+    });
+
+    it("leaves a reader where they scrolled while their line was still to be fetched", () => {
+      const store = render.boundStore();
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.bind(store, { view: { abs: OLD_ROWS + 500, screenTop: 0, following: false } });
+      pump();
+      userScrollTo(rowAt(20)!.offsetTop);
+      render.updateFontMetrics(); // a socket opens, or a resize settles
+      expect(render.pendingRestoreAbs()).toBe(20);
+    });
+
+    it("keeps fetching the line when a resize moved the end of the output", () => {
+      const store = render.boundStore();
+      render.bind(store, { view: { abs: OLD_ROWS + 500, screenTop: 0, following: false } });
+      pump();
+      termWrap.scrollTop = termWrap.scrollHeight - termWrap.clientHeight; // the browser's clamp
+      expect(render.captureViewMemory()).toMatchObject({ abs: OLD_ROWS + 500 });
+      render.updateFontMetrics();
+      expect(render.pendingRestoreAbs()).toBe(OLD_ROWS + 500);
+    });
+
+    it("holds the line over a rebuild off the screen", () => {
+      userScrollTo(rowAt(60)!.offsetTop);
+      render.updateFontMetrics();
+      render.setShown!(false);
+      termWrap.scrollTop = 0; // an element without a layout loses its offset
+      render.rebuild();
+      render.setShown!(true);
+      pump();
+      expect(screenPosOf(rowAt(60)!)).toBe(0);
+    });
+
     it("holds the line the reader was on at its re-joined row", () => {
       const reading = rowAt(60);
       expect(reading?.textContent).toBe("L30a");

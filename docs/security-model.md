@@ -16,7 +16,7 @@ The engine allows same-origin connections only, by default, on the WebSocket, th
 
 Browsers send `Sec-Fetch-Site` only to an `https` address and to your own computer, such as `localhost`. On plain `http` at any other address, a website that someone has open can hold all ten places of the status stream with frames, and your page then shows no status until that website is closed. It cannot read the stream. Serve the terminal over `https` to prevent it.
 
-That default matters. A WebSocket handshake is a `GET`, and `net/http.CrossOriginProtection`, the standard library's CSRF middleware, lets `GET`, `HEAD` and `OPTIONS` through as safe methods. It therefore never checks the upgrade. An app-level cross-origin middleware does not protect this socket, and the engine's own check is the only gate.
+That default matters. A WebSocket handshake is a `GET`, and `net/http.CrossOriginProtection`, the standard library's CSRF middleware, lets `GET`, `HEAD` and `OPTIONS` through as safe methods. It therefore never checks the upgrade. An app-level cross-origin middleware does not protect this socket, and the engine's own check is the only gate. `ServeTerminal` is the one exception: it leaves this check to its caller, because it belongs behind a gate that already checks each WebSocket ([The terminals in an API of your own](terminal-api.md#mounting-them)).
 
 To embed a terminal in a page served from another origin, build one policy and pass it to both the handler and the manager:
 
@@ -34,7 +34,7 @@ Each entry is a complete origin, with a scheme, a host and an optional port and 
 
 `NewOriginPolicy` reports a malformed entry instead of storing it, so a typo cannot widen or narrow the policy without notice. A list where every entry is malformed leaves same-origin only.
 
-The policy has no wildcards, accepts no `Origin: null`, and cannot be switched off. A wildcard pattern would make `*` mean "allow everything". A sandboxed iframe and a `file://` page both send `null`.
+The policy has no wildcards, accepts no `Origin: null`, and has no switch that turns it off. A wildcard pattern would make `*` mean "allow everything". A sandboxed iframe and a `file://` page both send `null`.
 
 The policy decides who may send a request, not who may read the answer. A browser gives a page of another origin a REST answer or the status stream only when your own middleware adds the CORS headers for that origin.
 
@@ -66,7 +66,7 @@ A session id lets whoever holds it attach to the session and resume it. The engi
 
 In logs, pass every session id through `LogID(id)`. It keeps the first 8 bytes, cut back to a whole UTF-8 character, and adds an ellipsis. A client can send any bytes as a resume id, so `LogID` also replaces line breaks, control characters and bidirectional-text controls with spaces, and invalid UTF-8 with U+FFFD. A hostile id cannot start a fake log line or reorder the text around it.
 
-A `TerminalID` is not a credential, and `Terminals` returns no session id. Its rows do hold each terminal's title, which a program or the first line somebody typed can set. `TerminalMessages` holds the text a program wrote, such as the command it asks about, so give it only to someone who may read the screen.
+A `TerminalID` is not a credential, and `Terminals` returns no session id. `ServeTerminal` connects whoever calls it with one, so check the caller first, as `terminalwire` does with the right to the screen. Its rows do hold each terminal's title, which a program or the first line somebody typed can set. `TerminalMessages` holds the text a program wrote, such as the command it asks about, so give it only to someone who may read the screen.
 
 In caches, the engine sets `Cache-Control: no-store` on the whole session surface:
 

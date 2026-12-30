@@ -208,6 +208,7 @@ export interface Renderer {
   /**
    * Capture the current view as per-view scroll memory a consumer can hand back
    * to `bind`; null when there are no content rows or the alternate screen is active.
+   * While a view is on its way back after a `bind`, the answer is that view.
    */
   captureViewMemory(): ViewMemory | null;
   /** The absolute index of an ARMED view restore, or null. */
@@ -1016,6 +1017,7 @@ export function createRenderer(
       if (view !== null && !view.following) {
         pendingRestore = { view, gen: bindGen, lastWrote: null, deadline: restoreDeadline() };
       } else if (pendingRestore !== null) {
+        pendingRestore.lastWrote = null;
         pendingRestore.deadline = restoreDeadline();
       }
       syncCursorBlink();
@@ -1524,6 +1526,13 @@ export function createRenderer(
     if (!shown) {
       return restingView(store);
     }
+    if (
+      pendingRestore !== null &&
+      scroll.isUserScrolledUp() && // following again, they asked for the bottom
+      !restoreIsOver(pendingRestore)
+    ) {
+      return heldView(pendingRestore);
+    }
     const el = rowAtViewportTop();
     if (el === null) {
       return null;
@@ -1544,10 +1553,11 @@ export function createRenderer(
     if (restFollowing || !scroll.isUserScrolledUp()) {
       return { abs: Math.max(0, of.highestIndex()), screenTop: 0, following: true };
     }
-    if (pendingRestore === null) {
-      return null;
-    }
-    const { view } = pendingRestore;
+    return pendingRestore === null ? null : heldView(pendingRestore);
+  }
+
+  // The line the reader is about to be back on: the rows drawn so far stand elsewhere.
+  function heldView({ view }: PendingRestore): ViewMemory | null {
     const abs = translateThrough(discardsPending, view.abs);
     return abs === null ? null : { ...view, abs };
   }
@@ -1570,9 +1580,13 @@ export function createRenderer(
     return p.lastWrote !== null && Math.abs(offset - p.lastWrote) > RESTORE_OWN_WRITE_EPSILON_PX;
   }
 
-  // Whether the reader went elsewhere since, or the line did not come in time.
+  // Whether the reader went elsewhere since, or the line did not come in time. An offset
+  // at the very end is no sign of a reader: a box or rows that changed their height make
+  // the browser put it there, and somebody who scrolls there follows again.
   function restoreIsOver(p: PendingRestore): boolean {
-    if (movedFrom(p, scroll.currentScrollTop())) {
+    const top = scroll.currentScrollTop();
+    const end = termWrap === null ? 0 : termWrap.scrollHeight - termWrap.clientHeight;
+    if (movedFrom(p, top) && top < end - RESTORE_OWN_WRITE_EPSILON_PX) {
       return true;
     }
     const abs = translateThrough(discardsPending, p.view.abs);
@@ -2022,6 +2036,9 @@ export function createRenderer(
     if (!shown) {
       metricsOwed = true;
       return;
+    }
+    if (pendingRestore !== null && restoreIsOver(pendingRestore)) {
+      clearPendingRestore();
     }
     const before = captureViewMemory();
     const cs = window.getComputedStyle(termWrap);

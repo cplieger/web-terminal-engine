@@ -1446,27 +1446,33 @@ func awaitTeardown(ctx context.Context, teardowns []*teardown, loopsDone chan st
 // MountSessionRoutes / MountAPI; exported so consumer tests can stub it.
 func (m *SessionManager) WebSocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("session")
-		m.mu.Lock()
-		s, ok := m.sessions[SessionID(id)] // URL boundary: convert the raw query value once
-		if ok {
-			m.activeClients++ // mark present atomically with the lookup
-		}
-		m.mu.Unlock()
-		if !ok {
-			// statusUnknownSession owns why this accepts and then closes. A
-			// non-WebSocket GET gets Accept's 426 on both paths, so a probe cannot
-			// tell whether a session exists.
-			ws, err := acceptWS(w, r, m.originPolicy, m.errs)
-			if err != nil {
-				return // acceptWS or Accept already wrote the response (403/426)
-			}
-			_ = ws.Close(statusUnknownSession, "")
-			return
-		}
-		defer m.clientDisconnected()
-		s.handler.ServeHTTP(w, r) // blocks for the WS lifetime
+		id := SessionID(r.URL.Query().Get("session")) // URL boundary: convert the raw query value once
+		m.serveSession(w, r, func() *session { return m.sessions[id] })
 	})
+}
+
+// serveSession attaches the socket r asks for to the session find gives under m.mu,
+// for the socket's lifetime.
+func (m *SessionManager) serveSession(w http.ResponseWriter, r *http.Request, find func() *session) {
+	m.mu.Lock()
+	s := find()
+	if s != nil {
+		m.activeClients++ // mark present atomically with the lookup
+	}
+	m.mu.Unlock()
+	if s == nil {
+		// statusUnknownSession owns why this accepts and then closes. A
+		// non-WebSocket GET gets Accept's 426 on both paths, so a probe cannot
+		// tell whether a session exists.
+		ws, err := acceptWS(w, r, m.originPolicy, m.errs)
+		if err != nil {
+			return // acceptWS or Accept already wrote the response (403/426)
+		}
+		_ = ws.Close(statusUnknownSession, "")
+		return
+	}
+	defer m.clientDisconnected()
+	s.handler.ServeHTTP(w, r) // blocks for the WS lifetime
 }
 
 // RESTHandler serves the session REST API: create, list, close, the shared

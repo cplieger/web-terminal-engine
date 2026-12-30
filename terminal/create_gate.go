@@ -21,6 +21,9 @@ const (
 // new try beats a guess of how long an installation takes.
 const notReadyRetry = 5 * time.Second
 
+// restoringRetry is the same while a restore runs.
+const restoringRetry = time.Second
+
 // notReadyMessage is the text of a NotReady without one.
 const notReadyMessage = "the server cannot start a session yet"
 
@@ -121,7 +124,7 @@ func (m *SessionManager) refuseUnready(w http.ResponseWriter, r *http.Request, l
 // refuseRestoring answers a request that has to wait for the restore, a second unless
 // retry says otherwise. The body's message is for the page to show while it waits.
 func (m *SessionManager) refuseRestoring(w http.ResponseWriter, r *http.Request, retry time.Duration) {
-	setRetryAfter(w, cmp.Or(retry, time.Second))
+	setRetryAfter(w, cmp.Or(retry, restoringRetry))
 	m.errs(w, r, http.StatusServiceUnavailable, ErrorCodeRestoring, RestoringMessage)
 }
 

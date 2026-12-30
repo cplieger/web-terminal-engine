@@ -111,8 +111,10 @@ type TerminalMessage struct { //nolint:revive // beside Terminal
 	Number uint64         // one more than that of the message before
 }
 
-// TerminalMessages is what the programs said in the last minute, oldest first. A page
-// that knows the number of the last one it showed finds what is new to it.
+// TerminalMessages is what the programs said in the last minute, oldest first, and at
+// most the newest 100. Of messages one program sends within a quarter of a second it
+// has the last. A page that knows the number of the last one it showed finds what is new
+// to it.
 type TerminalMessages struct { //nolint:revive // beside Terminals
 	// Run is made anew when the server starts, and the numbers begin anew with it.
 	Run      string
@@ -140,7 +142,7 @@ var (
 
 // RetryError is a refusal that ends by itself.
 type RetryError struct {
-	Err error // ErrTerminalNotReady or ErrTerminalRate
+	Err error // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
 	// Message is what to show meanwhile, "" for none.
 	Message string
 	After   time.Duration // when to ask again
@@ -186,8 +188,10 @@ func (m *SessionManager) listedLocked() error {
 	switch {
 	case m.closed:
 		return ErrManagerClosed
+	case m.list.hostWaiting && m.notReady != "":
+		return &RetryError{Err: ErrTerminalsRestoring, Message: m.notReady, After: restoringRetry}
 	case !m.list.complete():
-		return ErrTerminalsRestoring
+		return &RetryError{Err: ErrTerminalsRestoring, Message: RestoringMessage, After: restoringRetry}
 	}
 	return nil
 }
@@ -210,9 +214,10 @@ type terminalsWatcher struct {
 }
 
 // OnTerminals calls f after the list changed (Terminals), the messages
-// (TerminalMessages), or both, once everybody can read it. What changes while f runs
-// gives one more call. f runs on a goroutine of its own, so it holds up nobody, and a
-// panic in it is logged and ends nothing.
+// (TerminalMessages), or both, once everybody can read it. Call it before the first
+// read, so that no change falls in between. What changes while f runs gives one more
+// call. f runs on a goroutine of its own, so it holds up nobody, and a panic in it is
+// logged and ends nothing.
 //
 // stop ends it: what changed until then is told, and stop returns when the last call
 // of f has. f does not call it. Shutdown ends it in the same way and waits for none;
@@ -399,7 +404,10 @@ func (m *SessionManager) askReady() *NotReady {
 		return nil
 	}
 	own := *why
-	own.Message = rowText(cmp.Or(why.Message, notReadyMessage))
+	if own.Message == "" && own.Restoring {
+		own.Message = RestoringMessage
+	}
+	own.Message = rowText(cmp.Or(own.Message, notReadyMessage))
 	return &own
 }
 
@@ -462,17 +470,17 @@ func (c *closedTerminals) get(id TerminalID, now time.Time) (gen uint64, ok bool
 
 // OpenTerminal opens a terminal under id, which the caller made, and returns once it
 // stands in the list. The same id again gives the same terminal, also while the
-// first call is still under way. With ifNone it opens one only when none lives, and
-// returns the first living one otherwise. An id closed a short while ago gives
-// ErrTerminalUnknown. While the host is not ready, or when terminals are opened too
-// fast, it is refused with a RetryError; at the limit with ErrSessionLimit.
+// first call is still under way or its program has ended. With ifNone and an id that
+// names none, it opens one only when none lives, and returns the first living one
+// otherwise. An id closed a short while ago gives ErrTerminalUnknown. While the host is
+// not ready, or when terminals are opened too fast, it is refused with a RetryError; at
+// the limit with ErrSessionLimit.
 func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, error) {
 	if !id.Valid() {
 		return "", ErrTerminalID
 	}
-	unready := m.askReady()
 	for ctx.Err() == nil {
-		opened, wait, err := m.tryOpen(id, ifNone, unready)
+		opened, wait, err := m.tryOpen(id, ifNone, m.askReady())
 		if err != nil || wait == nil {
 			return opened, err
 		}
@@ -489,6 +497,8 @@ func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone
 func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened TerminalID, wait <-chan struct{}, err error) {
 	opened = id
 	_, err = m.createWith(CreateSpec{}, createByRoute, nil, func() (TerminalID, error) {
+		m.readyLocked(unready) // the list and this answer say the same
+		m.publishLocked()
 		if refused := m.admitLocked(id); refused != nil {
 			return "", refused
 		}
@@ -535,7 +545,7 @@ func (m *SessionManager) openRefusal(err error) error {
 	case errors.Is(err, errCreateRate):
 		return &RetryError{Err: ErrTerminalRate, After: m.createEvery}
 	case errors.Is(err, errRestoring):
-		return ErrTerminalsRestoring
+		return &RetryError{Err: ErrTerminalsRestoring, Message: RestoringMessage, After: restoringRetry}
 	}
 	return err
 }
@@ -564,13 +574,10 @@ func (m *SessionManager) openedLocked(id TerminalID, ifNone bool) (there *sessio
 	return nil, nil
 }
 
-// restoredIDLocked is a stored entry's id, or "" for a new one when a terminal opened
-// before the restore holds it. Caller holds m.mu.
-func (m *SessionManager) restoredIDLocked(id TerminalID) TerminalID {
-	if _, taken := m.opening[id]; taken || m.byTerminalLocked(id) != nil {
-		return ""
-	}
-	return id
+// takenLocked reports whether a terminal has id or is being opened under it. Caller
+// holds m.mu.
+func (m *SessionManager) takenLocked(id TerminalID) bool {
+	return m.opening[id] != nil || m.byTerminalLocked(id) != nil
 }
 
 func (m *SessionManager) byTerminalLocked(id TerminalID) *session {

@@ -497,7 +497,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	m.waitLocked(true, false)
 	orderGen, layoutGen := m.orderGen, m.layoutGen
 	trusted := ownsSet(set.UID)
-	progress := newRestoreProgress(set, trusted, orderGen, layoutGen)
+	progress := newRestoreProgress(set, trusted, orderGen, layoutGen, m.takenLocked)
 	if m.saver != nil {
 		if old := m.restore; old != nil && old.trusted == trusted && slices.EqualFunc(old.entries, progress.entries, sameEntry) {
 			// Shared, so this restore publishes the records the last save
@@ -570,7 +570,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			progress.created[i] = &id
 			progress.next = i + 1
 			h.resume.publishStored(progress.stored[i])
-		}, func() (TerminalID, error) { return m.restoredIDLocked(entry.ID), nil })
+		}, func() (TerminalID, error) { return entry.ID, nil })
 		switch {
 		case errors.Is(err, ErrManagerClosed):
 			res.Skipped += len(set.Sessions) - i

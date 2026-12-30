@@ -420,7 +420,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 	}
 	if m.saver != nil {
 		if cfg.pending != nil {
-			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.orderGen, m.layoutGen)
+			m.restore = newRestoreProgress(cfg.pending, ownsSet(cfg.pending.UID), m.orderGen, m.layoutGen, m.takenLocked)
 		}
 		go m.saver.run(m.saveCapture)
 	}

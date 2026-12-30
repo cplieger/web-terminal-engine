@@ -68,6 +68,12 @@ func terminalsManager(t *testing.T, opts ...ManagerOption) *SessionManager {
 	return m
 }
 
+// quiet ends the background sweep and waits for one under way.
+func quiet(m *SessionManager) {
+	m.stopSweep()
+	<-m.loopsDone
+}
+
 func openTerminal(t *testing.T, m *SessionManager) TerminalID {
 	t.Helper()
 	id := NewTerminalID()
@@ -173,8 +179,8 @@ func TestTerminals_everyChangeIsReadAndTold(t *testing.T) {
 			t.Fatalf("seed %d, round %d, call %d: %v, and the list has the change: %v", seed, round, what, err, ok)
 		}
 	}
-	m.stopSweep()
-	m.diffStatuses() // waits for a sweep that was under way
+	quiet(m)
+	m.diffStatuses()
 	quick.showsTheServers(t, m)
 	slow.showsTheServers(t, m)
 	got, want := slices.Sorted(slices.Values(terminalIDs(quick.list))), slices.Sorted(slices.Values(ids))
@@ -186,7 +192,7 @@ func TestTerminals_everyChangeIsReadAndTold(t *testing.T) {
 func TestTerminals_theReaderOwnsWhatItGets(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	terminalHandler(t, m, id).handlePTYData([]byte("\x1b[7;8;1;3,~"))
 	m.diffStatuses()
@@ -208,7 +214,7 @@ func TestTerminals_theReaderOwnsWhatItGets(t *testing.T) {
 func TestOnTerminals_whatComesMeanwhileGivesOneMoreCall(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	m.diffStatuses()
 	in, goOn := make(chan struct{}), make(chan struct{})
@@ -253,7 +259,7 @@ func TestOnTerminals_whatComesMeanwhileGivesOneMoreCall(t *testing.T) {
 func TestTerminalMessages(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	m.diffStatuses()
 	if row := terminalsNow(t, m)[0]; row.Progress != -1 {
@@ -319,7 +325,7 @@ func TestTerminalMessagesAreForgotten(t *testing.T) {
 // show an empty list until it is back. Serial: the hold is the package's.
 func TestTerminals_aShutdownIsNoTerminalsEnd(t *testing.T) {
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	openTerminal(t, m)
 	openTerminal(t, m)
 	m.diffStatuses()
@@ -464,7 +470,7 @@ func TestOpenTerminal_ifNoneLooksAtTheProgram(t *testing.T) {
 	t.Parallel()
 	m := NewSessionManager(func(SessionID) *Handler { return NewHandler([]string{"true"}, WithLogger(nil)) }, WithManagerLogger(nil))
 	t.Cleanup(func() { shutdownManager(t, m) })
-	m.stopSweep()
+	quiet(m)
 	h := terminalHandler(t, m, openTerminal(t, m))
 	if err := h.StartEager(); err != nil {
 		t.Fatal(err)
@@ -570,7 +576,7 @@ func TestMoveTerminal(t *testing.T) {
 func TestSeenTerminal_countsForItsProgramAlone(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	m.mu.Lock()
 	m.trackers[m.byTerminalLocked(id).id] = &statusTracker{lastStatus: StatusDone, statusSeq: 5, lastProgressValue: progressAbsent}
@@ -605,7 +611,7 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 		}
 		return why.Load()
 	}))
-	m.stopSweep()
+	quiet(m)
 	shows := func(message string) {
 		t.Helper()
 		p := follow(m, 0)
@@ -817,12 +823,93 @@ func TestRestoreSessionSet_aTerminalClosedBetweenTwoRuns(t *testing.T) {
 	}
 }
 
+// A page opened a terminal under a stored id before the host restored. The stored one,
+// brought back or left for the next start, gets an id of its own.
+func TestRestoreSessionSet_anIDThatIsTaken(t *testing.T) {
+	t.Parallel()
+	set := storedTerminals(t, `{"alias":"a"}`, `{"alias":"later"}`)
+	ids := storedIDs(set)
+	l := newSaveLog()
+	m := terminalsManager(t, WithSessionSetSave(l.save, nil))
+	for _, id := range ids {
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
+			t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
+		}
+	}
+	if _, err := m.RestoreSessionSet(t.Context(), &set, func(_ context.Context, i int, _ SessionSetEntry) (CreateSpec, bool) {
+		return CreateSpec{Defer: i == 1}, true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved := l.awaitSaved(t, "holding all four", func(s SessionSet) bool { return len(s.Sessions) == 4 })
+	seen := map[TerminalID]int{}
+	for _, id := range storedIDs(saved) {
+		seen[id]++
+	}
+	if len(seen) != 4 || seen[ids[0]] != 1 || seen[ids[1]] != 1 {
+		t.Errorf("the saved set holds %v, want four ids and %v among them", storedIDs(saved), ids)
+	}
+	for _, id := range ids {
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
+			t.Errorf("a repeat of the open under %s = %s, %v", id, got, err)
+		}
+	}
+}
+
+// A host may restore the same set again. A terminal somebody closed since then stays
+// closed.
+func TestRestoreSessionSet_aSecondRunAfterAClose(t *testing.T) {
+	t.Parallel()
+	set := storedTerminals(t, `{"alias":"a"}`)
+	m := terminalsManager(t)
+	for run := range 2 {
+		if _, err := m.RestoreSessionSet(t.Context(), &set, func(context.Context, int, SessionSetEntry) (CreateSpec, bool) { return CreateSpec{}, true }); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(terminalsNow(t, m)); n != 1-run {
+			t.Fatalf("run %d leaves %d terminals, want %d", run+1, n, 1-run)
+		}
+		if _, err := m.CloseTerminal(t.Context(), storedIDs(set)[0]); err != nil && run == 0 {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The first call may come before the first sweep has asked the host. What an open hears
+// from the host the list says too.
+func TestOpenTerminal_asksTheHostItself(t *testing.T) {
+	t.Parallel()
+	var why atomic.Pointer[NotReady]
+	why.Store(&NotReady{Restoring: true, Message: "reading the disk"})
+	m := terminalsManager(t, WithReady(func() *NotReady { return why.Load() }))
+	quiet(m)
+	_, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
+	_, listErr := m.Terminals()
+	for what, err := range map[string]error{"an open": err, "the list": listErr} {
+		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalsRestoring) || refusal.Message != "reading the disk" {
+			t.Errorf("%s = %v, want %v with the host's words", what, err, ErrTerminalsRestoring)
+		}
+	}
+	why.Store(&NotReady{Message: "installing"})
+	if _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false); !errors.Is(err, ErrTerminalNotReady) {
+		t.Errorf("an open = %v, want %v", err, ErrTerminalNotReady)
+	}
+	if list, err := m.Terminals(); err != nil || list.NotReady != "installing" {
+		t.Errorf("Terminals = %+v, %v, want it whole and not ready", list, err)
+	}
+	why.Store(nil)
+	openTerminal(t, m)
+	if list, err := m.Terminals(); err != nil || list.NotReady != "" || len(list.Terminals) != 1 {
+		t.Errorf("Terminals = %+v, %v, want one and ready", list, err)
+	}
+}
+
 // The host says "still to restore" until it has called the restore, and a sweep may have
 // asked it just before. The list does not go back to waiting for that.
 func TestTerminals_theHostHasYetToRestore(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t, WithReady(func() *NotReady { return &NotReady{Restoring: true} }))
-	m.stopSweep()
+	quiet(m)
 	m.diffStatuses()
 	if _, err := m.Terminals(); !errors.Is(err, ErrTerminalsRestoring) {
 		t.Errorf("before the restore Terminals = %v, want %v", err, ErrTerminalsRestoring)
@@ -866,7 +953,7 @@ func TestMoveTerminal_isSavedBesideAWaitingOne(t *testing.T) {
 func TestNameTerminal_theTitleBehindItIsToday(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	h := terminalHandler(t, m, id)
 	h.handlePTYData([]byte("\x1b]2;old\x07"))
@@ -918,7 +1005,7 @@ func TestPageOpen_keepsTheTerminals(t *testing.T) {
 func TestTerminal_row(t *testing.T) {
 	t.Parallel()
 	m := terminalsManager(t)
-	m.stopSweep()
+	quiet(m)
 	id := openTerminal(t, m)
 	m.diffStatuses()
 	row := func() Terminal {

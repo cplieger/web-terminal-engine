@@ -261,6 +261,9 @@ func TestRows_eachAsksForItsRight(t *testing.T) {
 	}
 	for i := range rows {
 		row := &rows[i]
+		if passive := strings.HasPrefix(row.Name, "terminals.open") || row.Name == "terminals.seen"; row.Access.Passive != passive {
+			t.Errorf("%s is no sign of the person: %v, want %v", row.Name, row.Access.Passive, passive)
+		}
 		if row.Access.Scope != want[row.Name] {
 			t.Errorf("%s asks for %q, want %q", row.Name, row.Access.Scope, want[row.Name])
 		}
@@ -433,9 +436,9 @@ func readUntil(t *testing.T, ws *websocket.Conn, is func(msg []byte) bool) []byt
 
 // A word of the host's own can hold what a program wrote, which whoever only sees the
 // terminals must not read.
-func TestRows_aStatusIsAWord(t *testing.T) {
+func TestRows_aStatusIsOneOfTheEngines(t *testing.T) {
 	t.Parallel()
-	for word, want := range map[string]terminalwire.Status{"in_review": "in_review", "Run rm -rf?": terminal.StatusIdle, strings.Repeat("a", 33): terminal.StatusIdle} {
+	for word, want := range map[string]terminalwire.Status{"input": "input", "hunter2": terminal.StatusIdle} {
 		s := newServer(t, terminal.WithStatusClassifier(func(string) (string, bool) { return word, true }))
 		id := s.create()
 		s.say(id, "\x1b]9;a message\x07")
@@ -524,9 +527,23 @@ func TestRows_eachNamesItsOwnRefusals(t *testing.T) {
 	}
 }
 
-func TestAdapter_needsAManager(t *testing.T) {
+// Whoever may type runs commands, so nobody gets that by a line left out.
+func TestAdapter_whatItNeeds(t *testing.T) {
 	t.Parallel()
-	if _, err := terminalwire.Adapter(terminalwire.Config{}); err == nil {
-		t.Error("an adapter without a manager is made")
+	m := newServer(t).m
+	yes := func(context.Context) bool { return true }
+	for name, tc := range map[string]struct {
+		cfg terminalwire.Config
+		ok  bool
+	}{
+		"all of it":                    {terminalwire.Config{Manager: m, MayType: yes, Prefix: "/api"}, true},
+		"a table with no prefix":       {terminalwire.Config{Manager: m, MayType: yes}, true},
+		"no manager":                   {terminalwire.Config{MayType: yes}, false},
+		"nobody says who may type":     {terminalwire.Config{Manager: m}, false},
+		"a prefix with a slash behind": {terminalwire.Config{Manager: m, MayType: yes, Prefix: "/api/"}, false},
+	} {
+		if _, err := terminalwire.Adapter(tc.cfg); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, want an adapter: %v", name, err, tc.ok)
+		}
 	}
 }

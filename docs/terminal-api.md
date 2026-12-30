@@ -38,14 +38,14 @@ List the adapter in your table's `Adapters`, name each row in `Mount` or `Skip`,
 - `View` is who sees the terminals, their names and their state. A name can come from the program or from the first line somebody typed.
 - `Tabs` is who opens, closes, names and moves them.
 - `Screen` is who reads what a terminal shows. A program's message belongs to it, because the text is the program's own, such as the command it asks about.
-- `MayType` says whether the caller of a socket may type. It is asked once, when the socket opens. End the context of the request when the rights of a caller change, and the page connects again. Without `MayType`, everybody who may open the socket types.
+- `MayType` says whether the caller of a socket may type. Whoever types runs commands, so the adapter does not start without it. It is asked once, when the socket opens. End the context of the request when the rights of a caller change, and the page connects again.
 
-Put the API behind one of the gates of [`httpserver`](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3). The gate alone decides which page a WebSocket may come from, and the row does not run without one. `WithOriginPolicy` and `WithManagerOriginPolicy` do not count here, so a page of another website that embeds a terminal has to be allowed at the gate. Call the API's `Shutdown` beside the server's, or the open sockets hold up its end.
+Put the API behind one of the gates of [`httpserver`](https://pkg.go.dev/github.com/cplieger/go/httpserver/v3). The gate alone decides which page a WebSocket may come from, and the row does not run without one. `WithOriginPolicy` and `WithManagerOriginPolicy` do not count here, so a page of another website that embeds a terminal has to be allowed at the gate. Call the API's `Shutdown` beside the server's own. That one leaves the sockets open, and it would wait for the open lines of the live lists.
 
 Two options of the engine belong to it:
 
 - **When a sign-in ends,** your guard ends the context of the socket's request. Give each handler `WithAccessEnded`, so that the page hears that it has to sign in and does not take it for a lost connection ([Signing in](sign-in.md#when-the-sign-in-ends)).
-- **With `WithIdleReaper`,** a page that shows the list keeps the terminals. A program with an API key is no page: a terminal it opens ends after the idle time unless it holds a socket.
+- **With `WithIdleReaper`,** a page that shows the list keeps the terminals. A program with an API key is no page. When nobody has a page or a socket open, the terminals it opened end after the idle time.
 
 ## What a page does with them
 
@@ -53,7 +53,7 @@ Two options of the engine belong to it:
 
 - While the server brings its saved terminals back, `restoring` is `true` and the list is empty. Keep what you show, and read again when the list changes.
 - `terminals.messages` has the messages and sounds of the last minute. Remember `last` at your first read, and show what has a higher `number`. When `run` is another one, the server has started again and the numbers begin anew.
-- After a socket that did not open or that ended, ask `terminals.open.check`. It answers `204` when the page may connect again, or says why not.
+- After a socket that did not open or that ended, ask `terminals.open.check`, a `GET` at the socket's path with `/check` behind it. It answers `204` when the page may connect again, or says why not.
 
 ## Refusals
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/cplieger/go/core/errcode"
@@ -15,9 +16,10 @@ import (
 // Config is a manager and who may do what with its terminals.
 type Config struct {
 	Manager *terminal.SessionManager
-	// MayType says whether the caller of a socket may type; without it everybody who
-	// may open one can. It is asked once, as the socket opens: end the context of the
-	// request when a caller's rights change, and the page connects again.
+	// MayType says whether the caller of a socket may type, which runs commands. It is
+	// needed, also where the answer is always yes. It is asked once, as the socket opens:
+	// end the context of the request when a caller's rights change, and the page connects
+	// again.
 	MayType func(ctx context.Context) bool
 	// Prefix is the table's, for the address of a new terminal.
 	Prefix string
@@ -41,8 +43,13 @@ const adapterName = "terminals"
 // Adapter serves the terminals of cfg.Manager, for the Adapters of a table. Mount the
 // table's API behind one of httpserver's gates: the socket checks no origin itself.
 func Adapter(cfg Config) (*httpwire.Adapter, error) {
-	if cfg.Manager == nil {
+	switch {
+	case cfg.Manager == nil:
 		return nil, errors.New("terminalwire: Config needs a Manager")
+	case cfg.MayType == nil:
+		return nil, errors.New("terminalwire: Config needs MayType: whoever opens a socket and may type runs commands")
+	case cfg.Prefix != "" && (cfg.Prefix[0] != '/' || strings.HasSuffix(cfg.Prefix, "/")):
+		return nil, errors.New("terminalwire: Config.Prefix is the table's, such as /api")
 	}
 	s := &service{m: cfg.Manager, mayType: cfg.MayType, prefix: cfg.Prefix}
 	view, tabs, screen := cfg.View, cfg.Tabs, cfg.Screen
@@ -216,17 +223,20 @@ func (s *service) seen(_ context.Context, c withBody[Seen]) (httpwire.None, erro
 func (s *service) mayOpen(_ context.Context, c noBody) error { return s.m.CheckTerminal(c.Params.id()) }
 
 func (s *service) open(w http.ResponseWriter, r *http.Request, c noBody) {
-	if s.mayType != nil && !s.mayType(r.Context()) {
+	if !s.mayType(r.Context()) {
 		r = r.WithContext(terminal.WithReadOnly(r.Context()))
 	}
 	s.m.ServeTerminal(w, r, c.Params.id())
 }
 
-// codeWord is s where it has the form of a code, else fallback: a host's own word can
-// hold anything, also what a program wrote.
-func codeWord(s, fallback string) string {
-	if s == "" || len(s) > maxWord || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-		return fallback
+// oneOf is word where the engine has it, else fallback. A server's own word can hold what
+// a program wrote, which whoever only sees the terminals must not read.
+func oneOf[W interface {
+	~string
+	Values() []string
+}](word string, fallback W) W {
+	if slices.Contains(fallback.Values(), word) {
+		return W(word)
 	}
-	return s
+	return fallback
 }

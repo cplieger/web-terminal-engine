@@ -64,16 +64,10 @@ type Program string
 // Bytes bounds a Program.
 func (Program) Bytes() (lo, hi int) { return 0, 20 }
 
-// maxWord bounds a Status, an EndReason and an Activity.
-const maxWord = 32
-
 // Status is what a terminal's program is doing.
 type Status string
 
-// Bytes bounds a Status.
-func (Status) Bytes() (lo, hi int) { return 1, maxWord }
-
-// Values are the engine's own. A server can add words of its own.
+// Values are the engine's statuses. One of the server's own is shown as idle.
 func (Status) Values() []string {
 	return []string{
 		terminal.StatusIdle, terminal.StatusWorking, terminal.StatusInput, terminal.StatusDone, terminal.StatusWarning,
@@ -81,36 +75,21 @@ func (Status) Values() []string {
 	}
 }
 
-// Open says that an answer can hold another word.
-func (Status) Open() bool { return true }
-
 // EndReason is why a terminal ended before its program ran.
 type EndReason string
-
-// Bytes bounds an EndReason.
-func (EndReason) Bytes() (lo, hi int) { return 1, maxWord }
 
 // Values are the reasons.
 func (EndReason) Values() []string {
 	return []string{terminal.EndReasonStartFailed, terminal.EndReasonInputOverflow}
 }
 
-// Open says that an answer can hold another word.
-func (EndReason) Open() bool { return true }
-
 // Activity is what goes on beside the status.
 type Activity string
 
-// Bytes bounds an Activity.
-func (Activity) Bytes() (lo, hi int) { return 1, maxWord }
-
-// Values are the engine's own. A server can add words of its own.
+// Values are the engine's activities.
 func (Activity) Values() []string {
 	return []string{terminal.ActivityWorking, terminal.ActivityWaiting, terminal.ActivityInput}
 }
-
-// Open says that an answer can hold another word.
-func (Activity) Open() bool { return true }
 
 // Terminal is one terminal of the list.
 type Terminal struct {
@@ -147,8 +126,8 @@ func (Percent) Range() (lo, hi int64) { return 0, 100 }
 func terminalOf(t *terminal.Terminal) Terminal {
 	out := Terminal{
 		CreatedAt: t.CreatedAt, ID: ID(t.ID), Alias: t.Alias, Program: Program(t.Program), Title: Title(t.Title), Name: Title(t.Name),
-		Status: Status(codeWord(t.Status, terminal.StatusIdle)), EndReason: EndReason(codeWord(t.EndReason, "")),
-		Activity: Activity(codeWord(t.Activity, "")), ActivityCount: countOf(uint64(max(t.ActivityCount, 0))),
+		Status: oneOf(t.Status, Status(terminal.StatusIdle)), EndReason: oneOf(t.EndReason, EndReason("")),
+		Activity: oneOf(t.Activity, Activity("")), ActivityCount: countOf(uint64(max(t.ActivityCount, 0))),
 		StatusSeq: countOf(t.StatusSeq), SeenSeq: countOf(t.SeenSeq), ReportsActivity: t.ReportsActivity,
 	}
 	if t.Progress >= 0 {

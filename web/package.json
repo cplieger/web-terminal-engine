@@ -18,7 +18,7 @@
     "@cplieger/ui": "~1.3.0-dev.106"
   },
   "devDependencies": {
-    "@cplieger/ui": "1.3.0-dev.147",
+    "@cplieger/ui": "1.3.0-dev.154",
     "@cplieger/web-terminal-engine-v3": "npm:@cplieger/web-terminal-engine@2.8.0",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.66.1",
@@ -42,7 +42,7 @@
   },
   "overrides": {
     "qs": "^6.17.2",
-    "minimatch": "^11.0.27"
+    "minimatch": "^11.0.28"
   },
   "description": "Browser terminal engine: VT500 screen buffer, DOM renderer, and binary wire protocol",
   "license": "MPL-2.0",

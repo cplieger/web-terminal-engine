@@ -501,8 +501,12 @@ export interface ConnectionOptions {
   /** `dropPress`, when given, runs before the socket moves to another session. */
   scroll?: Partial<Pick<HistoryScrollController, "dropPress">>;
   callbacks: ConnectionCallbacks;
-  /** WebSocket endpoint path (default "/ws"). */
-  wsPath?: string;
+  /**
+   * WebSocket endpoint path (default "/ws"), or a function that gives the whole path of
+   * one session's socket. A path of your own names the session itself, so nothing is
+   * added to it. It is asked at each connect.
+   */
+  wsPath?: string | ((sessionId: string) => string);
   /**
    * The `sessionStorage` key of the unmanaged session id (default
    * "vterm-session-id"). Two unmanaged connections on one page need distinct
@@ -593,7 +597,7 @@ export interface Connection {
   reconnectNow(): void;
   /**
    * Switch the live socket to server session `id`, keeping every session's resume
-   * state; marks the connection managed (the URL carries `?session=`). A no-op
+   * state; marks the connection managed (the URL names the session). A no-op
    * when `id` is already the active, connected session; an ended one reconnects.
    */
   setSession(id: string): void;
@@ -659,9 +663,9 @@ export function createConnection(
   // The session the live socket serves; null until the first connect or
   // setSession, when the unmanaged path mints a sessionStorage-backed id.
   let activeId: string | null = null;
-  // managed = a consumer selected sessions through setSession, so the URL
-  // carries ?session=<id>. Unmanaged keeps the bare wsPath and a sessionStorage
-  // id, which survives iOS tab-suspend, BFCache and reload.
+  // managed = a consumer selected sessions through setSession, so the URL names
+  // the session. Unmanaged keeps the bare wsPath and a sessionStorage id, which
+  // survives iOS tab-suspend, BFCache and reload.
   let managed = false;
 
   // Several live pages can share one routing id (every device on a managed
@@ -1531,8 +1535,9 @@ export function createConnection(
     if (isDisposed() || attempt !== mine) {
       return;
     }
-    let url = wsURL(location.protocol, location.host, wsPath);
-    if (managed) {
+    const own = typeof wsPath === "function";
+    let url = wsURL(location.protocol, location.host, own ? wsPath(st.id) : wsPath);
+    if (managed && !own) {
       url += (url.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(st.id);
     }
     const sock = new WebSocket(url);

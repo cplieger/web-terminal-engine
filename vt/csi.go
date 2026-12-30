@@ -751,7 +751,7 @@ func (s *Screen) deviceAttributes() {
 		// at VT level 5); Pv is the firmware/patch level. daFirmwareVersion sits
 		// in xterm's plausible range so version-probing apps get a sane answer.
 		// Its > sends output into the file 64 at a prompt without a line editor.
-		if s.AllowScreenReport && s.paramVal(0, 0) == 0 {
+		if s.paramVal(0, 0) == 0 && s.answers() {
 			s.response = fmt.Appendf(s.response, "\x1b[>64;%d;0c", daFirmwareVersion)
 		}
 	case '=':
@@ -931,7 +931,7 @@ func (s *Screen) deviceStatusReport() {
 // (printer, keyboard, locator, UDK, data integrity, session, macro space,
 // memory checksum); we answer each with a legal "not available / ready / empty"
 // response so probing apps get a valid reply instead of stalling. The two on
-// macros are answered only with AllowScreenReport ([Screen.reportDCS]).
+// macros are answered only when [Screen.answers] says so.
 func (s *Screen) decDeviceStatus(row, col int) {
 	switch s.paramVal(0, 0) {
 	case 6: // DECXCPR — extended cursor position: CSI ? Pl ; Pc ; Pp R. The page
@@ -952,7 +952,7 @@ func (s *Screen) decDeviceStatus(row, col int) {
 		s.response = append(s.response, "\x1b[?57;0n"...)
 	case 62: // DECMSR — macro space report (none available)
 		// The star is bash's vi-mode key for inserting every matching file name.
-		if s.AllowScreenReport {
+		if s.answers() {
 			s.response = append(s.response, "\x1b[0*{"...)
 		}
 	case 63: // DECCKSR — memory checksum of macro Pid (we hold none -> 0000)

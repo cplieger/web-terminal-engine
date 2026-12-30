@@ -284,6 +284,17 @@ type altScreenState struct {
 	// InAltScreen indicates the alternate screen buffer is active.
 	InAltScreen          bool
 	savedMainPendingWrap bool
+	// ProgramReads says, as a query is read, whether the program in front takes every
+	// key for itself, so that an answer cannot stand at a shell's prompt. While it says
+	// so, colors, the secondary device attributes, the macro space and every query with an
+	// answer in DCS form are answered also with AllowScreenReport off. Titles, the
+	// clipboard and checksums never are. nil never says so.
+	ProgramReads func() bool
+}
+
+// answers reports whether a query is answered whose answer a shell could act on.
+func (s *Screen) answers() bool {
+	return s.AllowScreenReport || (s.ProgramReads != nil && s.ProgramReads())
 }
 
 // Option configures a Screen at construction time. Pass options to New.

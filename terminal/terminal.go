@@ -637,7 +637,7 @@ func NewHandler(command []string, opts ...Option) *Handler {
 	if resume != nil {
 		vtOpts = append(vtOpts, vt.WithProgramResume(true))
 	}
-	return &Handler{
+	h := &Handler{
 		command:     command,
 		cfg:         cfg,
 		resume:      resume,
@@ -651,6 +651,8 @@ func NewHandler(command []string, opts ...Option) *Handler {
 		dirty:       make(chan struct{}, 1),
 		replyWake:   make(chan struct{}, 1),
 	}
+	h.screen.ProgramReads = h.programReads
+	return h
 }
 
 // noteSetChange tells a saving manager the session's exit may change the

@@ -303,10 +303,10 @@ func sanitizeNotification(data string) string {
 }
 
 // reportColor answers a color query for the register named as in the query,
-// only with AllowScreenReport: shown text can set the digits, and with its
+// only when [Screen.answers] says so: shown text can set the digits, and with its
 // slashes the answer is a path that a shell runs as a command.
 func (s *Screen) reportColor(register string, rgb int32) {
-	if !s.AllowScreenReport {
+	if !s.answers() {
 		return
 	}
 	// xterm reports 16-bit-per-channel; duplicate each 8-bit value.

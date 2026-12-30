@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +83,44 @@ func TestExitedAttachServesReplayBefore4001(t *testing.T) {
 	}
 }
 
+// TestExit_beforeTheResumeArrives: a page connects over a slow line, and the program
+// ends before the page's resume is there. The page still gets the last output before
+// the close.
+func TestExit_beforeTheResumeArrives(t *testing.T) {
+	const marker = "lastwords"
+	free := filepath.Join(t.TempDir(), "free")
+	h, url, _ := accessHandler(t, []string{"/bin/sh", "-c", fmt.Sprintf("while [ ! -e '%s' ]; do sleep 0.02; done; echo %s", free, marker)}, nil)
+	if err := h.StartEager(); err != nil {
+		t.Fatalf("StartEager: %v", err)
+	}
+	ws := dialWS(t, url)
+	if !awaitAttached(h, 1) {
+		t.Fatal("the connection is not attached")
+	}
+	if err := os.WriteFile(free, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(waitPatience); !h.Exited(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the program does not end")
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // the slow line
+	resumeAs(t, ws, "late", 0)
+	awaitResumeAck(t, ws)
+	readUntil(t, ws, []byte(marker), waitPatience)
+	ctx, cancel := context.WithTimeout(t.Context(), waitPatience)
+	defer cancel()
+	for {
+		if _, _, err := ws.Read(ctx); err != nil {
+			if got := websocket.CloseStatus(err); got != statusProcessExited {
+				t.Errorf("close status = %d, want %d (%v)", got, statusProcessExited, err)
+			}
+			return
+		}
+	}
+}
+
 // TestProcessExitClosesWith4001 verifies the terminal WS closes with
 // statusProcessExited (4001), not a normal closure, when the child process
 // exits. The command stays alive for a short sleep so the client is fully
@@ -94,7 +135,7 @@ func TestProcessExitClosesWith4001(t *testing.T) {
 	defer cancel()
 
 	// The first resize starts the process; the exit arrives via the sleep.
-	sendControl(t, ws, map[string]any{"type": "resize", "cols": 80, "rows": 24})
+	resumeAs(t, ws, "attached", 0)
 
 	// Read until the server closes; the close code must be 4001.
 	for {

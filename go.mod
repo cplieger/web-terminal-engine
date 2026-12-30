@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/cplieger/go/core v1.0.0-dev.4
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.89
-	github.com/cplieger/go/httpwire v1.0.0-dev.120.0.20261230020004-ec2fe5c8108f
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.90
+	github.com/cplieger/go/httpwire v1.0.0-dev.121
 	github.com/creack/pty v1.1.24
 	golang.org/x/sys v0.51.0
 )

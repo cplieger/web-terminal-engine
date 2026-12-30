@@ -12,6 +12,7 @@ import {
   ACCESS_ENDED_CLOSE_CODE,
   type Connection,
   type ConnectionCallbacks,
+  type ConnectionOptions,
   createConnection,
 } from "./connection.js";
 import {
@@ -1260,7 +1261,7 @@ describe("connection: an unmanaged connection's defaults", () => {
     vi.useRealTimers();
   });
 
-  function unmanaged(opts: { wsPath?: string } = {}): Connection {
+  function unmanaged(opts: Pick<ConnectionOptions, "wsPath"> = {}): Connection {
     return registerForDispose(
       createConnection({
         ...connectionDeps(),
@@ -1291,6 +1292,25 @@ describe("connection: an unmanaged connection's defaults", () => {
     // A host can serve its terminal at /api/term/ws. Ignoring the override sends
     // every consumer to /ws, where nothing is listening.
     expect(new URL(latest().url).pathname).toBe("/api/term/ws");
+  });
+
+  it("a path of its own for each session is the whole path", () => {
+    const wsPath = vi.fn((id: string) => `/api/terminals/${id}/open?account=a`);
+    const conn = unmanaged({ wsPath });
+    conn.setSession("first");
+    conn.setSession("second");
+
+    const { pathname, search } = new URL(latest().url);
+    // A second name for the session in the query would be refused as an unknown field.
+    expect({ pathname, search }).toEqual({
+      pathname: "/api/terminals/second/open",
+      search: "?account=a",
+    });
+    expect(wsPath.mock.calls).toEqual([["first"], ["second"]]);
+
+    // Asked again for a new socket, so what the path carries is of now.
+    conn.connect();
+    expect(wsPath).toHaveBeenCalledTimes(3);
   });
 
   it("a connection whose renderer holds nothing asks for a full retained replay", () => {

@@ -34,18 +34,25 @@ func lineText(data []byte, cut bool) string {
 	return b.String()
 }
 
-// writeLines writes data into s as lineText has it and answers what it wrote. A row that
-// is full takes a wide character by autowrap: with autowrap off it would replace the last
-// one of the row, and no layout could bring that back.
-func writeLines(t *testing.T, s *Screen, data []byte) string {
+// writeLines writes data into s as lineText has it, and answers what stands there then and
+// the same text with autowrap on throughout. A row that is full keeps no wide character
+// that comes with autowrap off, so neither has that one.
+func writeLines(t *testing.T, s *Screen, data []byte) (text, wrapped string) {
 	t.Helper()
-	var b strings.Builder
+	var cut, whole strings.Builder
 	for i := range data {
-		text := lineText(data[i:i+1], !s.pendingWrap)
-		writeString(t, s, text)
-		b.WriteString(text)
+		c := data[i : i+1]
+		if c[0] == 0x02 && s.pendingWrap {
+			writeString(t, s, lineText(c, true))
+			cut.WriteString("\r\n")
+			whole.WriteString("\r\n")
+			continue
+		}
+		writeString(t, s, lineText(c, true))
+		cut.WriteString(lineText(c, true))
+		whole.WriteString(lineText(c, false))
 	}
-	return b.String()
+	return cut.String(), whole.String()
 }
 
 // bufferLayout is history then the main screen as rows, with the cursor.
@@ -117,7 +124,7 @@ func FuzzResizeHistory_pathIndependent(f *testing.F) {
 		rows := int(h)%6 + 1
 		widths := []int{int(w0)%31 + 1, int(w1)%31 + 1, int(w2)%31 + 1}
 		s := New(rows, widths[0])
-		text, wrapped := writeLines(t, s, data), lineText(data, false)
+		text, wrapped := writeLines(t, s, data)
 		history := s.DrainScrollback()
 		for i, w := range widths[1:] {
 			if w != widths[i] {

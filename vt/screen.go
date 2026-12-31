@@ -824,13 +824,21 @@ func (s *Screen) putCombining(r rune) {
 	}
 }
 
-// takeWrap ends a pending wrap and reports whether to do it. As in xterm, DECAWM
-// is asked only now, for the program may have switched it since: with it off the
-// next character replaces the last one.
-func (s *Screen) takeWrap() bool {
-	wrap := s.pendingWrap && s.AutoWrap
+// takeWrap does a pending wrap before a character w columns wide and reports whether there
+// is room for it. As in xterm, DECAWM is asked only now, for the program may have switched
+// it since. With it off the row stays full: a narrow character replaces its last one, and
+// a wide one is dropped, as in xterm.js.
+func (s *Screen) takeWrap(w int) (room bool) {
+	pending := s.pendingWrap
 	s.pendingWrap = false
-	return wrap
+	switch {
+	case !pending:
+		return true
+	case s.AutoWrap:
+		s.autowrap()
+		return true
+	}
+	return w == 1
 }
 
 func (s *Screen) put(r rune) {
@@ -847,8 +855,8 @@ func (s *Screen) put(r rune) {
 	// Pending wrap: if the previous put landed the cursor on the wrap edge and
 	// another char arrives, wrap to the next line first (to the left margin when
 	// inside the box). xterm.js behavior.
-	if s.takeWrap() {
-		s.autowrap()
+	if !s.takeWrap(w) {
+		return
 	}
 
 	if w == 2 && s.wideWrapsFirst() {

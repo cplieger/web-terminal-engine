@@ -44,7 +44,7 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 		changed := make([]int, nc)
 		rows := make([][]vt.WireRun, h)
 		for i := range nc {
-			idx := i % h
+			idx := h - 1 - i // so that a row's place in the frame is not its place on the screen
 			changed[i] = idx
 			rows[idx] = []vt.WireRun{{T: txt, F: -1, B: -1, A: 0, Uc: -1}}
 		}
@@ -127,6 +127,9 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 			if marks[row] == nil {
 				marks[row] = map[int]string{}
 			}
+			if _, twice := marks[row][int(cell)]; twice || mlen == 0 {
+				t.Fatalf("row %d has %d bytes of marks for cell %d, want some, and once", row, mlen, cell)
+			}
 			marks[row][int(cell)] = string(buf[off : off+mlen])
 			off += mlen
 		}
@@ -138,10 +141,11 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 			for cell := 0; rest != ""; cell++ {
 				_, n := utf8.DecodeRuneInString(rest)
 				got += rest[:n] + marks[i][cell]
+				delete(marks[i], cell)
 				rest = rest[n:]
 			}
-			if got != txt {
-				t.Fatalf("changed row %d: decoded text %q with the marks %v, want %q (text must round-trip)", i, texts[i], marks[i], txt)
+			if got != txt || len(marks[i]) != 0 {
+				t.Fatalf("changed row %d: decoded text %q, with the marks %q, and %v left for no cell, want %q (text must round-trip)", i, texts[i], got, marks[i], txt)
 			}
 		}
 	})

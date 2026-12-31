@@ -138,6 +138,28 @@ func TestCombiningMarkStaysWithItsCharacter(t *testing.T) {
 	}
 }
 
+// With autowrap off a full row has no room for a wide character. xterm.js drops it, and the
+// row and the cursor stay.
+func TestWideCharFullRowWithoutAutowrap(t *testing.T) {
+	for _, tc := range []struct{ row, then, want string }{
+		{"abcd", "中", "abcd"},
+		{"中中", "中", "中\uffff中\uffff"},
+		{"abc中", "中", "abc"}, // that one stands in the next row, whose end is far
+		{"abcd", "中x", "abcx"},
+		{"abcd", "x", "abcx"},
+	} {
+		s := New(2, 4)
+		writeString(t, s, tc.row+"\x1b[?7l"+tc.then)
+		var got strings.Builder
+		for _, run := range s.RenderRowWire(0) {
+			got.WriteString(run.T)
+		}
+		if strings.TrimRight(got.String(), " ") != tc.want {
+			t.Errorf("%q and then %q without autowrap gives %q, want %q", tc.row, tc.then, got.String(), tc.want)
+		}
+	}
+}
+
 // --- Wide char split across writes and resizes ---
 
 func TestWideCharSplitWritesThenResize1Col(t *testing.T) {

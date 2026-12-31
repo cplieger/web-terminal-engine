@@ -7,7 +7,7 @@ require (
 	github.com/cplieger/go/core v1.0.0-dev.4
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.90
 	github.com/cplieger/go/httpwire v1.0.0-dev.121
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	golang.org/x/sys v0.51.0
 )
 

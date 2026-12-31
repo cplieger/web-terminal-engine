@@ -148,6 +148,12 @@ func (NotReadyReason) Values() []string {
 	}
 }
 
+// Open says that the list may grow: a page takes a word it does not know for starting.
+func (NotReadyReason) Open() bool { return true }
+
+// Bytes bounds such a word.
+func (NotReadyReason) Bytes() (lo, hi int) { return 1, 64 }
+
 // TerminalList is every terminal in the order each page shows.
 type TerminalList struct {
 	// NotReady says why no terminal can be opened yet, "" when one can.

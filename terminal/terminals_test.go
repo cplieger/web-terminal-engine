@@ -615,34 +615,40 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 		return why.Load()
 	}))
 	quiet(m)
-	shows := func(message string) {
+	shows := func(reason NotReadyReason, message string) {
 		t.Helper()
 		p := follow(m, 0)
 		m.diffStatuses()
 		p.stop()
-		if p.err != nil || p.reads != 1 || p.list.NotReady != message {
-			t.Errorf("the page read %d times and shows %+v (%v), want once, whole and %q", p.reads, p.list, p.err, message)
+		if p.err != nil || p.reads != 1 || p.list.NotReady != message || p.list.NotReadyReason != reason {
+			t.Errorf("the page read %d times and shows %+v (%v), want once, whole and %s %q", p.reads, p.list, p.err, reason, message)
 		}
 	}
-	refused := func(message string, after time.Duration) {
+	refused := func(reason NotReadyReason, message string, after time.Duration) {
 		t.Helper()
-		shows(message)
+		shows(reason, message)
 		_, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
-		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalNotReady) || refusal.Message != message || refusal.After != after {
-			t.Errorf("an open = %v, want a RetryError with %q after %v", err, message, after)
+		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalNotReady) || refusal.Reason != reason || refusal.Message != message || refusal.After != after {
+			t.Errorf("an open = %+v, want a RetryError with %s %q after %v", err, reason, message, after)
 		}
 	}
-	why.Store(&NotReady{Message: "installing", RetryAfter: 7 * time.Second})
-	refused("installing", 7*time.Second)
+	why.Store(&NotReady{Message: "the tools", RetryAfter: 7 * time.Second})
+	refused(NotReadyStarting, "the tools", 7*time.Second)
+	for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+		why.Store(&NotReady{Reason: reason, Message: "the tools"})
+		refused(reason, "the tools", notReadyRetry)
+	}
+	why.Store(&NotReady{Reason: "a word of the host's", Message: "the tools still"})
+	refused(NotReadyStarting, "the tools still", notReadyRetry)
 	broken.Store(true)
-	refused(notReadyMessage, notReadyRetry)
+	refused(NotReadyFailed, notReadyMessage, notReadyRetry)
 	m.diffStatuses()
 	if n := strings.Count(logs.String(), callbackPanicked); n != 1 {
 		t.Errorf("%d lines tell of the panic, want 1 for all sweeps", n)
 	}
 	broken.Store(false)
 	why.Store(nil)
-	shows("")
+	shows("", "")
 	openTerminal(t, m)
 }
 
@@ -904,6 +910,52 @@ func TestOpenTerminal_asksTheHostItself(t *testing.T) {
 	openTerminal(t, m)
 	if list, err := m.Terminals(); err != nil || list.NotReady != "" || len(list.Terminals) != 1 {
 		t.Errorf("Terminals = %+v, %v, want one and ready", list, err)
+	}
+}
+
+// While the saved terminals wait, a page hears each time that the server waits for something
+// else, however the host has said that there are some.
+func TestTerminals_whatTheyWaitForChanges(t *testing.T) {
+	t.Parallel()
+	saved := []ManagerOption{
+		WithPendingRestore(&SessionSet{Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "a"}}}),
+		WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil),
+	}
+	for name, tc := range map[string]struct {
+		restoring bool
+		options   []ManagerOption
+	}{
+		"by its check":    {restoring: true},
+		"by the set":      {options: saved},
+		"in both of them": {restoring: true, options: saved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var why atomic.Pointer[NotReady]
+			var broken atomic.Bool
+			m := terminalsManager(t, append(slices.Clone(tc.options), WithManagerLogger(slog.New(slog.DiscardHandler)), WithReady(func() *NotReady {
+				if broken.Load() {
+					panic("the host's own fault")
+				}
+				return why.Load()
+			}))...)
+			quiet(m)
+			waitsFor := func(reason NotReadyReason, message string) {
+				t.Helper()
+				p := follow(m, 0)
+				m.diffStatuses()
+				p.stop()
+				if refusal, ok := errors.AsType[*RetryError](p.err); !ok || p.reads == 0 || !errors.Is(p.err, ErrTerminalsRestoring) || refusal.Reason != reason || refusal.Message != message {
+					t.Errorf("the page read %d times and has %+v, want at least once and %v with %s %q", p.reads, p.err, ErrTerminalsRestoring, reason, message)
+				}
+			}
+			for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+				why.Store(&NotReady{Reason: reason, Message: "the tools", Restoring: tc.restoring})
+				waitsFor(reason, "the tools")
+			}
+			broken.Store(true)
+			waitsFor(NotReadyFailed, notReadyMessage)
+		})
 	}
 }
 

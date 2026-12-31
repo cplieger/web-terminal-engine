@@ -136,11 +136,32 @@ func terminalOf(t *terminal.Terminal) Terminal {
 	return out
 }
 
+// NotReadyReason is what the server waits for before it can open a terminal. failed does
+// not end by waiting: somebody has to repair the server.
+type NotReadyReason string
+
+// Values is what the document lists.
+func (NotReadyReason) Values() []string {
+	return []string{
+		string(terminal.NotReadyStarting), string(terminal.NotReadyInstalling),
+		string(terminal.NotReadyRetrying), string(terminal.NotReadyFailed),
+	}
+}
+
+// Open says that the list may grow: a page takes a word it does not know for starting.
+func (NotReadyReason) Open() bool { return true }
+
+// Bytes bounds such a word.
+func (NotReadyReason) Bytes() (lo, hi int) { return 1, 64 }
+
 // TerminalList is every terminal in the order each page shows.
 type TerminalList struct {
 	// NotReady says why no terminal can be opened yet, "" when one can.
-	NotReady  string     `json:"not_ready"`
-	Terminals []Terminal `json:"terminals"`
+	NotReady string `json:"not_ready"`
+	// NotReadyReason is what the server waits for. Without one, and while Restoring, the
+	// saved terminals are all it waits for.
+	NotReadyReason NotReadyReason `json:"not_ready_reason,omitempty"`
+	Terminals      []Terminal     `json:"terminals"`
 	// Limit is how many terminals the server keeps at once, 0 for no limit. While as many
 	// are in the list, terminals.create opens no new one. It says nothing while Restoring.
 	Limit Count `json:"limit"`

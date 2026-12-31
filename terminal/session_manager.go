@@ -207,8 +207,8 @@ func WithMaxSessions(n int) ManagerOption {
 // reaped (the operator's browser closed without deleting them). Zero (the
 // default) disables reaping. This is keyed on client presence, not on a
 // per-session socket, so a backgrounded tab with no live socket is not reaped
-// while any client of the same browser is still connected. SetIdleReaper changes d
-// later.
+// while any client of the same browser is still connected. While a restore is pending or
+// runs, nothing is reaped, and the time counts from its end. SetIdleReaper changes d later.
 func WithIdleReaper(d time.Duration) ManagerOption {
 	return func(c *managerConfig) { c.idleWindow = d }
 }
@@ -340,7 +340,7 @@ type SessionManager struct {
 	// loopsDone closes once reapLoop and sweepLoop have both returned, so
 	// Shutdown can wait for the manager's OWN goroutines and not only for its
 	// sessions'. Derived from m.wg by an observer started in NewSessionManager
-	// after both loops are counted.
+	// after sweepLoop is counted.
 	loopsDone chan struct{}
 	idleSince time.Time
 	// order holds exactly the keys of sessions; every site that changes the
@@ -1891,7 +1891,8 @@ func (m *SessionManager) clientDisconnected() {
 
 // SetMaxSessions changes WithMaxSessions while the manager runs, such as from a settings
 // page; 0 or less means no limit. It ends no session: with n of them or more, a new one is
-// refused until enough are closed.
+// refused until enough are closed. OnTerminals tells of the change; the Session-Limit header
+// is the limit at that read.
 func (m *SessionManager) SetMaxSessions(n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1910,23 +1911,21 @@ func (m *SessionManager) limit() int {
 
 // SetIdleReaper changes WithIdleReaper while the manager runs; with zero or less no session
 // is reaped any more, but for those whose end has begun. The time without a client until
-// now counts, so a short d ends the sessions of a browser that left long ago at once.
+// now counts: with nobody connected for longer than d, every session ends at once. An app
+// that wants to spare them holds a PageOpen for the page that makes the change.
 func (m *SessionManager) SetIdleReaper(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	was := m.idleWindow
-	m.idleWindow = max(d, 0)
-	switch {
-	case m.closed || m.idleWindow == was:
-	case m.reaperCancel == nil:
-		if m.idleWindow > 0 {
-			m.startReaper()
-		}
+	if d = max(d, 0); m.closed || d == m.idleWindow {
+		return
+	}
+	m.idleWindow = d
+	if m.reaperCancel == nil {
+		m.startReaper()
+	}
+	select {
+	case m.idleMoved <- struct{}{}:
 	default:
-		select {
-		case m.idleMoved <- struct{}{}:
-		default:
-		}
 	}
 }
 

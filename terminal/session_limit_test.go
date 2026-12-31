@@ -295,16 +295,32 @@ func TestReaper_leavesARestoreAlone(t *testing.T) {
 
 // A shorter time counts from when the last page left.
 func TestSetIdleReaper_countsTheTimeThatHasPassed(t *testing.T) {
-	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithIdleReaper(time.Hour))
-	t.Cleanup(func() { shutdownManager(t, m) })
-	if _, err := m.Create(); err != nil {
-		t.Fatal(err)
+	for name, options := range map[string][]ManagerOption{"from an hour": {WithIdleReaper(time.Hour)}, "from none": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := NewSessionManager(catFactory, append(options, WithManagerLogger(nil))...)
+			t.Cleanup(func() { shutdownManager(t, m) })
+			if _, err := m.Create(); err != nil {
+				t.Fatal(err)
+			}
+			m.forceIdleSince(time.Now().Add(-10 * time.Minute))
+			m.SetIdleReaper(time.Minute) // its own look comes after 30 seconds
+			for deadline := time.Now().Add(waitPatience); len(m.List()) > 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("a session that nobody has open for ten minutes stays, with a time of one")
+				}
+			}
+		})
 	}
-	m.forceIdleSince(time.Now().Add(-10 * time.Minute))
-	m.SetIdleReaper(time.Minute) // its own look comes after 30 seconds
-	for deadline := time.Now().Add(waitPatience); len(m.List()) > 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a session that nobody has open for ten minutes stays, with a time of one")
-		}
+}
+
+func TestSetIdleReaper_afterAShutdownStartsNothing(t *testing.T) {
+	m := NewSessionManager(catFactory, WithManagerLogger(nil))
+	shutdownManager(t, m)
+	m.SetIdleReaper(time.Millisecond)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reaperCancel != nil {
+		t.Error("a loop runs that nobody ends any more")
 	}
 }

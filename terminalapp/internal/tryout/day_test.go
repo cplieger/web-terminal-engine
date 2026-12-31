@@ -70,6 +70,22 @@ func (h app) backup(key string) (run string) {
 	return backup.Run
 }
 
+// asks is what somebody has to agree to before the backup run is brought back, by the list at
+// path.
+func (h app) asks(path, run string, header ...string) []string {
+	type kept struct {
+		Run  string
+		Asks []string
+	}
+	var all struct{ Runs []kept }
+	h.Call(200, "GET", path, "", nil, &all, header...)
+	at := slices.IndexFunc(all.Runs, func(one kept) bool { return one.Run == run })
+	if at < 0 {
+		panic("no backup " + run + " in " + path)
+	}
+	return all.Runs[at].Asks
+}
+
 // A program alone does the whole first day.
 func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
@@ -218,6 +234,45 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 	}
 }
 
+// Where only the app's own file is damaged, its owner signs in as ever and brings a backup back.
+func TestADamagedFileLeavesTheSignIn(t *testing.T) {
+	h := home(t)
+	h.Start()
+	secret := h.SetUp()
+	key := h.Key("everything", "view", "screen", "tabs", "commands", "settings")
+	h.Save(terminals, key, kit.Object{"max_open": 7, "kept_lines": 1000})
+	run := h.backup(key)
+	h.Stop()
+	if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.StartUntil("msg=store.files.open_failed ")
+	h.WaitFor("msg=app.service.ready ")
+	h.Eventually(h.Listens)
+	if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, "is damaged") {
+		t.Errorf("/healthz answers %d: %s", status, why)
+	}
+	if got := h.wrong(key); !slices.Contains(got, "store_unavailable") {
+		t.Errorf("the status says %v", got)
+	}
+	h.Refused(503, "terminals_restoring", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})
+	h.Refused(503, "store_damaged", "GET", terminals, key, nil)
+	h.SignIn(secret)
+	h.Call(202, "POST", "/backups/restore", "", kit.Object{"run": run, "agreed": append(h.asks("/backups/runs", run), "today_unreadable:tryout")}, nil)
+	h.Ended()
+	h.Start()
+	var view struct {
+		Value struct {
+			MaxOpen int `json:"max_open"`
+		}
+	}
+	h.Call(200, "GET", terminals, key, nil, &view)
+	if view.Value.MaxOpen != 7 {
+		t.Errorf("%d terminals may be open, want 7 as in the backup", view.Value.MaxOpen)
+	}
+	h.Open(key)
+}
+
 // A second copy on the same folder ends and says why, and the first goes on.
 func TestASecondCopyEnds(t *testing.T) {
 	h := home(t)
@@ -345,17 +400,7 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	h.Refused(401, "auth_key_invalid", "GET", "/backups/runs", key, nil)
 	h.Refused(403, "auth_setup_refused", "GET", "/backups/setup/runs", "", nil)
 	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}
-	type kept struct {
-		Run  string
-		Asks []string
-	}
-	var all struct{ Runs []kept }
-	h.Call(200, "GET", "/backups/setup/runs", "", nil, &all, code...)
-	at := slices.IndexFunc(all.Runs, func(one kept) bool { return one.Run == run })
-	if at < 0 {
-		t.Fatalf("the first setup shows %+v, want %s among them", all, run)
-	}
-	h.Call(202, "POST", "/backups/setup/restore", "", kit.Object{"run": run, "agreed": all.Runs[at].Asks}, nil, code...)
+	h.Call(202, "POST", "/backups/setup/restore", "", kit.Object{"run": run, "agreed": h.asks("/backups/setup/runs", run, code...)}, nil, code...)
 	h.Ended()
 	h.Start()
 	h.Refused(401, "auth_key_invalid", "GET", "/status", key, nil) // a backup lets nobody in

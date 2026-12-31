@@ -48,9 +48,11 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 		a.log.WarnContext(ctx, "app.admin_socket.not_open", "detail", "the commands of `"+a.c.Program+" admin` do not work, and everything else does; ADMIN_SOCKET can name a place on another disk", "path", a.env.AdminSocket, "error", err)
 	}
 	a.restart.Store(&stop)
-	limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
-	a.settings.changed.Store(&limits)
-	limits(*a.settings.now.Load()) // a save can have come since the manager was made
+	if a.noFile == nil {
+		limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
+		a.settings.changed.Store(&limits)
+		limits(*a.settings.now.Load()) // a save can have come since the manager was made
+	}
 	parts := append([]lifecycle.Part{
 		{Name: "ports", Run: serve},
 		{Name: "admin_socket", Run: func(ctx context.Context) error {
@@ -158,8 +160,12 @@ func (a *App) adminServer() *http.Server {
 }
 
 func (a *App) watchStore(ctx context.Context) error {
+	var own <-chan struct{}
+	if a.db != nil {
+		own = a.db.Stopped()
+	}
 	select {
-	case <-a.db.Stopped():
+	case <-own:
 		return errStoreStopped
 	case <-a.accounts.Stopped():
 		return errStoreStopped

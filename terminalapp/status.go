@@ -95,6 +95,9 @@ func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
 	}
 	if a.health.open.Load() {
 		for _, db := range []*sqlitestore.DB{a.db, a.accounts} {
+			if db == nil {
+				continue // which is said above
+			}
 			s, err := db.State(ctx)
 			if err != nil && ctx.Err() == nil {
 				a.log.WarnContext(ctx, "store.state.unread", "detail", "the list of what is wrong has only what is known without it", "error", err)
@@ -102,6 +105,8 @@ func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
 			all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 		}
 		all = append(all, a.backups.State(time.Now()).Conditions...)
+	}
+	if a.health.open.Load() && a.db != nil {
 		var waits []health.Condition
 		err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) (err error) {
 			waits, err = settingsapi.Conditions(ctx, t)

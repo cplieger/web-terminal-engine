@@ -59,6 +59,10 @@ const ownerSoon = 2 * time.Second
 // nights makes the nightly backups once the app has an owner. Before that nothing in it is
 // worth one, and one under way would keep the first setup from bringing an older one back.
 func (a *App) nights(ctx context.Context) error {
+	if a.noFile != nil { // a good backup is what brings it back, and none is to be pushed out
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	for {
 		_, err := a.people.Owner(ctx)
 		if err == nil {

@@ -68,6 +68,8 @@ func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 		}},
 		backups: backupapi.Section(),
 	}
+	s.now.Store(new(s.terminals.Default()))
+	s.zone.Store(time.UTC)
 	var err error
 	s.all, err = settings.New(c.ID, sealer, append([]settings.Definition{s.general, s.log, s.terminals, s.backups}, c.Sections...)...)
 	return s, err

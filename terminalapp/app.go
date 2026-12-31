@@ -46,7 +46,8 @@ type App struct {
 
 	key      *sealed.KeyFile
 	store    *sqlitestore.Set
-	db       *sqlitestore.DB // the app's own file
+	db       *sqlitestore.DB // the app's own file, nil where noFile says why
+	noFile   error
 	accounts *sqlitestore.DB
 	settings *appSettings
 	reach    *reachapi.Section
@@ -90,6 +91,13 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 		return a, err
 	}
 	switch err = a.openData(ctx); {
+	case err == nil && a.noFile != nil:
+		a.health.open.Store(true)
+		if err = a.withoutFile(ctx); err == nil {
+			err = ErrStopped
+		}
+		a.close = nil // Run has done it
+		return a, err
 	case err == nil:
 	case ctx.Err() != nil: // a stop says nothing about the files
 		return a, ErrStopped
@@ -192,21 +200,20 @@ func (a *App) openData(ctx context.Context) error {
 		return err
 	}
 	a.closes(a.store.Close)
-	var err1, err2 error
-	a.db, err1 = a.store.DB(a.c.ID)
-	a.accounts, err2 = a.store.DB(accountsFile)
-	err = errors.Join(err1, err2)
-	if err != nil {
+	if a.accounts, err = a.store.DB(accountsFile); err != nil {
 		return err
 	}
-	set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
-	err = a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
-	if err != nil {
-		return err
-	}
-	err = a.settings.follow(ctx, a.db)
-	if err != nil {
-		return err
+	// The other file can be damaged alone. Who the people are is known then.
+	if a.db, a.noFile = a.store.DB(a.c.ID); a.noFile == nil {
+		set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
+		err = a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
+		if err != nil {
+			return err
+		}
+		err = a.settings.follow(ctx, a.db)
+		if err != nil {
+			return err
+		}
 	}
 	hadKey := a.key.Sealer().KeyIDs().Current != ""
 	err = madeKey(ctx, a.key, a.accounts, a.log)
@@ -222,8 +229,26 @@ func (a *App) openData(ctx context.Context) error {
 		return err
 	}
 	a.closes(a.people.close)
-	a.openedBackups(ctx)
+	if a.noFile == nil {
+		a.openedBackups(ctx)
+	}
 	return nil
+}
+
+// withoutFile serves an app whose own file does not open, while the accounts do: the sign-in
+// and the backups, one of which brings the file back. No terminal opens before that.
+func (a *App) withoutFile(ctx context.Context) error {
+	o := outageOf(a.noFile)
+	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "nothing but the sign-in and the backups works until a backup has been brought back, on the page or by the command; the files stay as they are",
+		"file", a.c.ID, "error", a.noFile, "help", storecmd.Explain(a.c.Program, a.noFile))
+	a.health.broken.Store(o)
+	return a.Run(ctx, &Serving{Manager: terminal.NewSessionManager(
+		func(terminal.SessionID) *terminal.Handler { return nil },
+		terminal.WithManagerLogger(a.log),
+		terminal.WithReady(func() *terminal.NotReady {
+			return &terminal.NotReady{Reason: terminal.NotReadyFailed, Message: o.reason, Restoring: true}
+		}),
+	)})
 }
 
 // Close ends an app that is not to run. Run does it by itself.

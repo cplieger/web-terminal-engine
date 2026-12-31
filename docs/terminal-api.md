@@ -63,6 +63,7 @@ Two options of the engine belong to it:
 
 - While the server brings its saved terminals back, `restoring` is `true` and the list is empty. Keep what you show, and read again when the list changes.
 - `limit` says how many terminals the server keeps at once, `0` for no limit. While the list has that many, the page offers no new one.
+- `kept_in_browser` says whether a page may keep the last lines of a terminal in the browser for a quick start. `SetKeptInBrowser(false)` turns it off while the server runs, and each open page of web-terminal-ui deletes what it has kept.
 - `terminals.messages` has the messages and sounds of the last minute. Remember `last` at your first read, and show what has a higher `number`. When `run` is another one, the server has started again and the numbers begin anew.
 - After a socket that did not open or that ended, ask `terminals.open.check`, a `GET` at the socket's path with `/check` behind it. It answers `204` when the page may connect again, or says why not.
 

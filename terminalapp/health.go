@@ -81,6 +81,10 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 	members := map[string]json.RawMessage{}
 	if err := json.Unmarshal(answer.body.Bytes(), &members); err == nil {
 		for name, value := range more {
+			// The server's own members say what the status of the answer says.
+			if _, own := members[name]; own {
+				continue
+			}
 			if text, err := json.Marshal(value); err == nil {
 				members[name] = text
 			}

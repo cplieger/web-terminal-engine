@@ -41,11 +41,11 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	a.manager.Store(s.Manager)
 	ports, serve, err := a.site(ctx, s)
 	if err != nil {
-		return errors.Join(err, a.Close(ctx))
+		return errors.Join(err, a.endTerminals(ctx, s), a.Close(ctx))
 	}
 	admin, err := ownersock.Listen(ownersock.Config{Path: a.env.AdminSocket, Logger: a.log})
 	if err != nil {
-		return errors.Join(err, ports.Close(), a.Close(ctx))
+		a.log.WarnContext(ctx, "app.admin_socket.not_open", "detail", "the commands of `"+a.c.Program+" admin` do not work, and everything else does; ADMIN_SOCKET can name a place on another disk", "path", a.env.AdminSocket, "error", err)
 	}
 	a.restart.Store(&stop)
 	limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
@@ -53,7 +53,13 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	limits(*a.settings.now.Load()) // a save can have come since the manager was made
 	parts := append([]lifecycle.Part{
 		{Name: "ports", Run: serve},
-		{Name: "admin_socket", Run: func(ctx context.Context) error { return httpserver.Run(ctx, a.adminServer(), admin) }},
+		{Name: "admin_socket", Run: func(ctx context.Context) error {
+			if admin == nil {
+				<-ctx.Done()
+				return nil
+			}
+			return httpserver.Run(ctx, a.adminServer(), admin)
+		}},
 		{Name: "terminals", Run: func(ctx context.Context) error {
 			<-ctx.Done()
 			return a.endTerminals(ctx, s)

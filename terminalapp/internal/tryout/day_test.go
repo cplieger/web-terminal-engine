@@ -114,7 +114,9 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	reads.Type("echo no-$((6*7))\n")
 	types.Type("echo then-$((6*7))\n")
 	types.Shows("then-42")
-	reads.Shows("then-42")
+	if seen := reads.Shows("then-42"); strings.Contains(seen, "no-42") {
+		t.Errorf("a key that may only look has typed: %q", seen)
+	}
 	h.Call(204, "POST", "/auth/logout", "", nil, nil)
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 

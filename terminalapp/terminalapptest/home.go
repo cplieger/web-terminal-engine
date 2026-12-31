@@ -191,7 +191,13 @@ func (h *Home) Stop() (log string) {
 	h.running = nil
 	began := time.Now()
 	_ = r.cmd.Process.Signal(syscall.SIGTERM) // it can have ended
-	<-r.done
+	select {
+	case <-r.done:
+	case <-time.After(Patience):
+		_ = r.cmd.Process.Kill()
+		<-r.done
+		h.t.Errorf("the app does not end:\n%s", r.log.String())
+	}
 	if err := r.cmd.Wait(); err != nil {
 		h.t.Errorf("the app ends with %v:\n%s", err, r.log.String())
 	}

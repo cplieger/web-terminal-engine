@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,11 +37,11 @@ type App struct {
 	log     *slog.Logger
 	started time.Time
 	codes   health.Codes // what can be wrong
+	asking  sync.Mutex   // one looks at a time, so that begun follows the order of the looks
 	begun   begun
 
 	health  standing
 	ops     string // where the operations port listens
-	stopOps func()
 	opsDone chan error
 
 	key      *sealed.KeyFile
@@ -54,6 +55,9 @@ type App struct {
 	calls    *backupapi.Calls
 	ports    atomic.Pointer[httpserver.Ports]
 	manager  atomic.Pointer[terminal.SessionManager] // nil before Run
+
+	// lost says that the store began beside the key of one that was gone.
+	lost atomic.Bool
 
 	// renamed gets a value when the app's names have changed, and restart begins to end it.
 	renamed chan struct{}
@@ -69,7 +73,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	if a, err = newApp(c); err != nil {
 		return nil, err
 	}
-	if a.env, err = LoadEnv(c.Program, c.Ports); err != nil {
+	if a.env, err = LoadEnv(c.Ports); err != nil {
 		return nil, err
 	}
 	if set := setOf(c.Gone); len(set) > 0 {
@@ -116,7 +120,7 @@ func (a *App) openOps(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, a.stopOps = context.WithCancel(context.WithoutCancel(ctx))
+	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	healthz := a.health.handler(false)
 	if a.c.Health != nil {
 		healthz = http.HandlerFunc(a.healthz)
@@ -131,13 +135,19 @@ func (a *App) openOps(ctx context.Context) error {
 		},
 	})
 	if err != nil {
+		stop()
 		return err
 	}
 	a.ops = ops.Addr().String()
 	go func() { a.opsDone <- httpserver.RunWithOps(ctx, ops) }()
-	a.closes(func(context.Context) error {
-		a.stopOps()
-		return <-a.opsDone
+	a.closes(func(ctx context.Context) error {
+		stop()
+		select {
+		case err := <-a.opsDone:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	return nil
 }
@@ -196,11 +206,17 @@ func (a *App) openData(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hadKey := a.key.Sealer().KeyIDs().Current != ""
 	err = madeKey(ctx, a.key, a.accounts, a.log)
 	if err != nil {
 		return err
 	}
-	if a.people, err = openPeople(ctx, &a.c, a.accounts, signIn, a.key.Sealer(), a.clientAddr); err != nil {
+	keys, err := keysOf(ctx, a.accounts, a.key.Sealer(), hadKey)
+	if err != nil {
+		return err
+	}
+	a.lost.Store(keys.lost)
+	if a.people, err = openPeople(ctx, &a.c, a.accounts, signIn, keys, a.clientAddr); err != nil {
 		return err
 	}
 	a.closes(a.people.close)
@@ -220,8 +236,8 @@ func (a *App) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// closeWait is how long the store may take for the saves that are under way.
-const closeWait = 30 * time.Second
+// closeWait is how long an app that is not to run may take to end. Docker waits ten seconds.
+const closeWait = 5 * time.Second
 
 // DB is the file of the store that has the app's Parts.
 func (a *App) DB() *sqlitestore.DB { return a.db }
@@ -231,7 +247,8 @@ func (a *App) Draining() bool { return a.health.draining.Load() }
 
 // Confirmed reports whether the app may do effect by its settings. It may not while they are
 // younger than its data and nobody has looked at them, such as after a restore. It costs
-// nothing to ask.
+// nothing to ask, and is for what the app begins or waits with. A job that deletes asks
+// settingsapi.Confirmed in the save that deletes, since a restore can come in between.
 func (a *App) Confirmed(effect settingsapi.Effect) bool {
 	open := a.settings.open.Load()
 	return open != nil && !slices.Contains(*open, effect)

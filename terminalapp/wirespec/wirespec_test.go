@@ -37,9 +37,5 @@ func TestTheDocumentsAndTheClientCanBeWritten(t *testing.T) {
 			t.Errorf("the document does not know %s", path)
 		}
 	}
-	if keep := os.Getenv("KEEP_CLIENT"); keep != "" {
-		if err := os.CopyFS(keep, os.DirFS(dir)); err != nil {
-			t.Fatal(err)
-		}
-	}
+
 }

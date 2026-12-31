@@ -52,7 +52,7 @@ func Command(c *Config, args []string, stdout, stderr io.Writer) (code int, ok b
 
 func admin(ctx context.Context, c *Config, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && accessadmin.Has(args[0]) {
-		return accessadmin.Run(ctx, accessadmin.Command{Program: c.Program, Socket: adminSocket(c.Program), Args: args, Stdout: stdout, Stderr: stderr})
+		return accessadmin.Run(ctx, accessadmin.Command{Program: c.Program, Socket: adminSocket(), Args: args, Stdout: stdout, Stderr: stderr})
 	}
 	var b strings.Builder
 	b.WriteString("usage:\n")
@@ -71,7 +71,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err := own.check(); err != nil {
 			return nil, err
 		}
-		env, err := LoadEnv(own.Program, own.Ports)
+		env, err := LoadEnv(own.Ports)
 		if err != nil {
 			return nil, err
 		}

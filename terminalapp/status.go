@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/cplieger/access"
+	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
@@ -61,6 +61,7 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 	return []httpwire.Endpoint{
 		{
 			Name: "status.get", Method: http.MethodGet, Path: "/status", Access: scoped(access.RightView), Response: reflect.TypeFor[Status](),
+			Codes:   []errcode.Code{httpwire.CodeStoreUnavailable},
 			Summary: "Read what is wrong now", Description: "Answers what is wrong with the app now, each as a code with its facts and since when, and the version that runs. An empty list says that all is well.",
 		}, {
 			Name: "status.codes.all", Method: http.MethodGet, Path: "/status/codes/all", Access: scoped(access.RightView), Response: reflect.TypeFor[health.Codes](),
@@ -68,16 +69,22 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 		},
 	}, []httpwire.Binding{
 		httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status, error) {
-			return Status{StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()), Conditions: a.wrong(ctx)}, nil
+			all, unasked := a.wrong(ctx)
+			if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
+				return Status{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
+			}
+			return Status{StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()), Conditions: all}, nil
 		}),
 		httpwire.Bind("status.codes.all", func(context.Context, plainCall) (health.Codes, error) { return a.codes, nil }),
 	}
 }
 
-// wrong is what is wrong now, problems before warnings. It is asked for each time and kept
-// nowhere.
-func (a *App) wrong(ctx context.Context) Conditions {
-	all := Conditions{}
+// wrong is what is wrong now, problems before warnings, and the codes of which nobody can
+// tell. It is asked for each time and kept nowhere.
+func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
+	a.asking.Lock()
+	defer a.asking.Unlock()
+	all = Conditions{}
 	if o := a.health.broken.Load(); o != nil {
 		c := health.Condition{Code: codeStoreUnavailable, Level: health.LevelProblem, Since: a.started}
 		c.Facts.SetText(factReason, health.Text(o.class))
@@ -89,7 +96,7 @@ func (a *App) wrong(ctx context.Context) Conditions {
 			if err != nil && ctx.Err() == nil {
 				a.log.WarnContext(ctx, "store.state.unread", "detail", "the list of what is wrong has only what is known without it", "error", err)
 			}
-			all = append(all, s.Conditions...)
+			all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 		}
 		all = append(all, a.backups.State(time.Now()).Conditions...)
 		var waits []health.Condition
@@ -97,7 +104,8 @@ func (a *App) wrong(ctx context.Context) Conditions {
 			waits, err = settingsapi.Conditions(ctx, t)
 			return err
 		})
-		if err != nil && ctx.Err() == nil {
+		if err != nil {
+			unasked = append(unasked, settingsapi.CondUnconfirmed)
 			a.log.WarnContext(ctx, "store.state.unread", "detail", "nobody can say whether somebody has to confirm the settings", "error", err)
 		}
 		all = append(all, waits...)
@@ -118,31 +126,27 @@ func (a *App) wrong(ctx context.Context) Conditions {
 		}
 		return 1
 	})
-	return all
+	return all, unasked
 }
 
-// begun remembers since when a condition stands that does not say it itself.
-type begun struct {
-	at map[[2]string]time.Time // by code and id
-	mu sync.Mutex
-}
+// begun remembers since when a condition stands that does not say it itself, by its code and
+// its id.
+type begun map[[2]string]time.Time
 
 func (b *begun) date(all []health.Condition) {
-	now, still := time.Now().UTC().Truncate(time.Second), map[[2]string]time.Time{}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	now, still := time.Now().UTC().Truncate(time.Second), begun{}
 	for i := range all {
 		if !all[i].Since.IsZero() {
 			continue
 		}
 		key := [2]string{all[i].Code, all[i].ID}
-		since, ok := b.at[key]
+		since, ok := (*b)[key]
 		if !ok {
 			since = now
 		}
 		still[key], all[i].Since = since, since
 	}
-	b.at = still
+	*b = still
 }
 
 // metrics is the page of /metrics.
@@ -154,7 +158,12 @@ func (a *App) metrics() (http.Handler, error) {
 	open := measure.NewGaugeDesc("terminals", "Terminals that are open.", measure.UnitCount, nil)
 	now := measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
 		files := []string{a.c.ID, accountsFile}
-		for _, s := range a.codes.Series(a.wrong(ctx), map[string][]string{"store_file": files}) {
+		all, unasked := a.wrong(ctx)
+		for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
+			if !s.Active && slices.Contains(unasked, s.Code) {
+				e.EmitLast(condition, s.Code, s.ID) // nobody can tell, so an alarm does not end
+				continue
+			}
 			v := 0.0
 			if s.Active {
 				v = 1

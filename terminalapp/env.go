@@ -38,8 +38,10 @@ const (
 
 func opsAddr(p Ports) string { return httpserver.ListenAddr(envx.String(envx.K(varOps)), p.Ops) }
 
-func adminSocket(program string) string {
-	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), "/run/"+program+"/admin.sock")
+func dataDir() string { return cmp.Or(envx.String(envx.K(varData)), "/data") }
+
+func adminSocket() string {
+	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), filepath.Join(dataDir(), "admin", "admin.sock"))
 }
 
 // setOf answers those of names that the environment has, by their names alone.
@@ -52,14 +54,14 @@ func setOf(names []string) (set []string) {
 	return set
 }
 
-// LoadEnv reads the environment of program.
-func LoadEnv(program string, p Ports) (*Env, error) {
+// LoadEnv reads the environment.
+func LoadEnv(p Ports) (*Env, error) {
 	e := &Env{
-		DataDir:     cmp.Or(envx.String(envx.K(varData)), "/data"),
+		DataDir:     dataDir(),
 		Addr:        httpserver.ListenAddr(envx.String(envx.K(varProduct)), p.Product),
 		PlainAddr:   httpserver.ListenAddr(envx.String(envx.K(varPlain)), p.Plain),
 		OpsAddr:     opsAddr(p),
-		AdminSocket: adminSocket(program),
+		AdminSocket: adminSocket(),
 	}
 	// sealed makes this directory for the owner alone, whatever the mode of the volume.
 	e.KeyPath = cmp.Or(envx.String(envx.K(varKey)), filepath.Join(e.DataDir, "keys", "key"))

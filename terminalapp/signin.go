@@ -12,7 +12,6 @@ import (
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/access/ratelimit"
-	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -49,7 +48,7 @@ type people struct {
 func signInSet(a *App) (*signin.Set, error) {
 	return signin.New(signin.Config{
 		App: a.c.ID, Title: a.c.Title, ReadRight: access.RightSettings, Sealer: a.key.Sealer(), Logger: a.log,
-		Rules:    account.Rules{SetupTokenRequired: codeNeeded(func(ctx context.Context) bool { return a.calls.Found(ctx) }), KeyPrefix: a.c.ID + "_", MaxSessionsPerUser: 50},
+		Rules:    account.Rules{SetupTokenRequired: codeNeeded(func(ctx context.Context) bool { return a.lost.Load() || a.calls.Found(ctx) }), KeyPrefix: a.c.ID + "_", MaxSessionsPerUser: 50},
 		Sections: []settings.Definition{a.reach.Definition()}, Rows: []settingsapi.Row{a.reach.Row()}, Landed: a.reach.Apply,
 		// The first owner's save has no Landed, so the names of it follow in the background.
 		Named: func(signin.Address) {
@@ -81,7 +80,7 @@ func (a *App) clientAddr(r *http.Request) access.ClientAddr {
 	return c
 }
 
-func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.Set, sealer *sealed.Sealer, from func(*http.Request) access.ClientAddr) (p *people, err error) {
+func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.Set, keys *signInKeys, from func(*http.Request) access.ClientAddr) (p *people, err error) {
 	// close ends what follows, and not the end of ctx.
 	ctx = context.WithoutCancel(ctx)
 	p = &people{set: set, stop: func() {}}
@@ -90,10 +89,6 @@ func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.
 			err = errors.Join(err, p.close(ctx))
 		}
 	}()
-	keys, err := keysOf(ctx, db, sealer)
-	if err != nil {
-		return p, err
-	}
 	if p.stop, err = set.Open(ctx, db); err != nil {
 		p.stop = func() {}
 		return p, err

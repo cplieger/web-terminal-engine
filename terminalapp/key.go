@@ -18,7 +18,7 @@ import (
 // keyPart keeps the key of the sign-in beside the accounts, sealed with the key file.
 var keyPart = sqlitestore.Part{
 	Name:     "terminalapp_signin",
-	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_signin(name text not null primary key check(name = 'key'), sealed_key text not null) strict`}},
+	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_signin(name text not null primary key check(name = 'key'), sealed_key text not null, after_loss integer not null) strict`}},
 	NoBackup: []string{"terminalapp_signin"},
 	Restored: keepKey, WentBack: keepKey,
 }
@@ -29,11 +29,12 @@ func keepKey(ctx context.Context, today, tx *sqlitestore.Tx) error {
 	if today == nil {
 		return nil
 	}
-	key, err := sealedKeyIn(ctx, today)
-	if err != nil || key == "" {
+	key, err := keptKeyIn(ctx, today)
+	if err != nil || key.sealed == "" {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key) values('key', ?) on conflict do update set sealed_key = excluded.sealed_key`, key)
+	_, err = tx.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key, after_loss) values('key', ?, ?)
+		on conflict do update set sealed_key = excluded.sealed_key, after_loss = excluded.after_loss`, key.sealed, key.lost)
 	return err
 }
 
@@ -66,11 +67,11 @@ func madeKey(ctx context.Context, kf *sealed.KeyFile, accounts *sqlitestore.DB, 
 	if kf.Sealer().KeyIDs().Current != "" {
 		return nil
 	}
-	kept, err := sealedKey(ctx, accounts)
+	kept, err := keptKeyOf(ctx, accounts)
 	switch {
 	case err != nil:
 		return err
-	case kept != "":
+	case kept.sealed != "":
 		return fmt.Errorf("%w: %w", errKeyFile, errKeyLost)
 	}
 	if err := kf.Create(ctx); err != nil {
@@ -80,48 +81,60 @@ func madeKey(ctx context.Context, kf *sealed.KeyFile, accounts *sqlitestore.DB, 
 	return nil
 }
 
-func sealedKey(ctx context.Context, db *sqlitestore.DB) (key string, err error) {
+// keptKey is the row of keyPart, empty before the first start is through.
+type keptKey struct {
+	sealed string
+	// lost says that the key file was there before this store: one before it is gone.
+	lost bool
+}
+
+func keptKeyOf(ctx context.Context, db *sqlitestore.DB) (key keptKey, err error) {
 	err = db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		key, err = sealedKeyIn(ctx, t)
+		key, err = keptKeyIn(ctx, t)
 		return err
 	})
 	return key, err
 }
 
-func sealedKeyIn(ctx context.Context, t *sqlitestore.Tx) (string, error) {
-	key, _, err := sqlitestore.One(ctx, t, func(r *sql.Rows) (k string, err error) {
-		err = r.Scan(&k)
+func keptKeyIn(ctx context.Context, t *sqlitestore.Tx) (keptKey, error) {
+	key, _, err := sqlitestore.One(ctx, t, func(r *sql.Rows) (k keptKey, err error) {
+		err = r.Scan(&k.sealed, &k.lost)
 		return k, err
-	}, `select sealed_key from terminalapp_signin`)
+	}, `select sealed_key, after_loss from terminalapp_signin`)
 	return key, err
 }
 
 // signInKeys are what the sign-in seals and counts with.
-type signInKeys struct{ failures, codes []byte }
+type signInKeys struct {
+	failures, codes []byte
+	lost            bool // see keptKey
+}
 
 // keysOf derives them from the one key that db keeps, which the first start makes. One that
 // does not open is never replaced: the second factors of the people were sealed with it.
-func keysOf(ctx context.Context, db *sqlitestore.DB, sealer *sealed.Sealer) (*signInKeys, error) {
-	kept, err := sealedKey(ctx, db)
+// hadKey says that the key file was there at the start.
+func keysOf(ctx context.Context, db *sqlitestore.DB, sealer *sealed.Sealer, hadKey bool) (*signInKeys, error) {
+	kept, err := keptKeyOf(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	from := make([]byte, keyLen)
-	if kept == "" {
+	if kept.sealed == "" {
 		_, _ = rand.Read(from) // it never fails
-		if kept, err = sealer.SealAtRest(purposeSignIn, from); err == nil {
+		kept.lost = hadKey
+		if kept.sealed, err = sealer.SealAtRest(purposeSignIn, from); err == nil {
 			err = db.Save(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-				_, e := t.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key) values('key', ?)`, kept)
+				_, e := t.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key, after_loss) values('key', ?, ?)`, kept.sealed, kept.lost)
 				return e
 			})
 		}
-	} else {
-		from, _, err = sealer.OpenAtRest(purposeSignIn, kept)
+	} else if from, _, err = sealer.OpenAtRest(purposeSignIn, kept.sealed); err != nil {
+		err = fmt.Errorf("%w: it is not the one that this store was used with: %w", errKeyFile, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the key of the sign-in: %w", err)
 	}
-	k := &signInKeys{}
+	k := &signInKeys{lost: kept.lost}
 	for info, into := range map[string]*[]byte{"failures": &k.failures, "codes": &k.codes} {
 		if *into, err = hkdf.Expand(sha256.New, from, "terminalapp "+info, keyLen); err != nil {
 			return nil, err

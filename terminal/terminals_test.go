@@ -641,7 +641,7 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 	why.Store(&NotReady{Reason: "a word of the host's", Message: "the tools still"})
 	refused(NotReadyStarting, "the tools still", notReadyRetry)
 	broken.Store(true)
-	refused(NotReadyStarting, notReadyMessage, notReadyRetry)
+	refused(NotReadyFailed, notReadyMessage, notReadyRetry)
 	m.diffStatuses()
 	if n := strings.Count(logs.String(), callbackPanicked); n != 1 {
 		t.Errorf("%d lines tell of the panic, want 1 for all sweeps", n)

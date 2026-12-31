@@ -415,7 +415,7 @@ func (m *SessionManager) askReady() *NotReady {
 	if m.ready == nil {
 		return nil
 	}
-	why := &NotReady{}
+	why := &NotReady{Reason: NotReadyFailed}
 	callback("ready", func() { why = m.ready() }, func(attrs ...any) {
 		if !m.readyPanicked.Swap(true) {
 			m.logger.Error(callbackPanicked, attrs...)

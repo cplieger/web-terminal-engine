@@ -2,7 +2,6 @@ package wirespec_test
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +13,7 @@ import (
 
 // Every call of the module can be written down and called from TypeScript.
 func TestTheDocumentsAndTheClientCanBeWritten(t *testing.T) {
-	r, err := wirespec.Registry(t.Context(), &terminalapp.Config{Program: "example-terminal", ID: "example", Title: "Example", Metrics: http.NotFoundHandler()}, wirespec.Own{Description: "Terminals in the browser."})
+	r, err := wirespec.Registry(t.Context(), &terminalapp.Config{Program: "example-terminal", ID: "example", Title: "Example"}, wirespec.Own{Description: "Terminals in the browser."})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	kit "github.com/cplieger/web-terminal-engine/terminalapp/terminalapptest"
 )
@@ -45,6 +46,29 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	types.Type("echo is-$((6*7))\n")
 	types.Shows("is-42")
 
+	var status struct {
+		StartedAt  time.Time `json:"started_at"`
+		Version    string
+		TimeZone   *string `json:"time_zone"`
+		Conditions []struct{ Code string }
+	}
+	h.Call(200, "GET", "/status", look, nil, &status)
+	if status.Version != "test" || status.StartedAt.IsZero() || status.TimeZone == nil || status.Conditions == nil {
+		t.Errorf("the status of a good app is %+v", status)
+	}
+	var codes []struct{ Name, Level, Meaning string }
+	h.Call(200, "GET", "/status/codes/all", look, nil, &codes)
+	if len(codes) < 10 || codes[0].Name != "store_unavailable" {
+		t.Errorf("what can be wrong is %+v", codes)
+	}
+	h.Eventually(func() bool {
+		_, page := h.Get(h.Ops + "/metrics")
+		return strings.Contains(page, "\ntryout_terminals 1\n")
+	})
+	if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unavailable",id=""} 0`) || !strings.Contains(page, `tryout_build_info{version="test"} 1`) || !strings.Contains(page, `tryout_condition{code="store_damaged",id="accounts"} 0`) {
+		t.Errorf("/metrics has:\n%s", page)
+	}
+
 	h.Refused(403, "auth_right_required", "POST", "/terminals", look, kit.Object{"id": kit.NewID()})
 	reads := h.Dial(id, look)
 	reads.Type("echo no-$((6*7))\n")
@@ -78,35 +102,50 @@ func TestAnAppSaysItsVersionWithoutAFolder(t *testing.T) {
 	}
 }
 
-// Whoever comes while the store does not open reads why, and the files stay as they are.
+// Whoever comes while the accounts do not open reads why, nobody is let in as a first owner,
+// and the files stay as they are.
 func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
-	h := kit.New(t, binary)
-	h.Start()
-	h.SetUp()
-	if err := h.Command("health").Run(); err != nil {
-		t.Errorf("the check of a good app: %v", err)
-	}
-	h.Stop()
-	file := filepath.Join(h.Dir, "sqlite-live", "accounts.db")
-	broken := bytes.Repeat([]byte("no database "), 2000)
-	if err := os.WriteFile(file, broken, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h.StartUntil("msg=store.files.open_failed ")
-	h.Eventually(h.Listens)
-	if status, page := h.Get(h.Base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") || !strings.Contains(page, "damaged") {
-		t.Errorf("the page answers %d:\n%s", status, page)
-	}
-	h.Refused(503, "accounts_unavailable", "GET", "/terminals/all", "", nil)
-	if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, "damaged") {
-		t.Errorf("/healthz answers %d: %s", status, why)
-	}
-	if h.Command("health").Run() == nil {
-		t.Error("the container's check passes")
-	}
-	h.Stop()
-	if is, _ := os.ReadFile(file); !bytes.Equal(is, broken) {
-		t.Error("the broken file was changed")
+	for name, tc := range map[string]struct {
+		loses func(file string) error
+		says  string
+	}{
+		"damaged": {func(file string) error { return os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600) }, "is damaged"},
+		"gone":    {os.Remove, "is missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := kit.New(t, binary)
+			h.Start()
+			h.SetUp()
+			if err := h.Command("health").Run(); err != nil {
+				t.Errorf("the check of a good app: %v", err)
+			}
+			h.Stop()
+			file := filepath.Join(h.Dir, "sqlite-live", "accounts.db")
+			if err := tc.loses(file); err != nil {
+				t.Fatal(err)
+			}
+			before, errBefore := os.ReadFile(file)
+			h.StartUntil("msg=store.files.open_failed ")
+			h.Eventually(h.Listens)
+			if status, page := h.Get(h.Base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") {
+				t.Errorf("the page answers %d:\n%s", status, page)
+			}
+			h.Refused(503, "accounts_unavailable", "GET", "/terminals/all", "", nil)
+			h.Refused(503, "accounts_unavailable", "POST", "/auth/setup/password", "", kit.Object{"username": kit.Username, "password": kit.Password})
+			if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, tc.says) {
+				t.Errorf("/healthz answers %d: %s", status, why)
+			}
+			if h.Command("health").Run() == nil {
+				t.Error("the container's check passes")
+			}
+			if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unavailable",id=""} 1`) {
+				t.Errorf("/metrics does not say it:\n%s", page)
+			}
+			h.Stop()
+			if after, err := os.ReadFile(file); !bytes.Equal(after, before) || (err == nil) != (errBefore == nil) {
+				t.Errorf("the file of the accounts was changed or made anew (%v before, %v now)", errBefore, err)
+			}
+		})
 	}
 }
 

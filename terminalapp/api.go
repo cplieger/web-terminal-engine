@@ -47,9 +47,10 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 		return nil, nil, nil, err
 	}
 	schemes := append(guard.Schemes(), accesswire.SetupScheme())
+	status, _ := a.statusRows()
 	t := &httpwire.Table{
 		Prefix: prefix, Catalog: catalog, Schemes: schemes, Lists: scoped(access.RightView), OnePerson: true,
-		Endpoints: own.Endpoints, Areas: own.Areas, Adapters: slices.Clone(own.Adapters),
+		Endpoints: slices.Concat(status, own.Endpoints), Areas: append([]httpwire.Area{{Name: "status", Description: "What is wrong with the app now, and which version runs."}}, own.Areas...), Adapters: slices.Clone(own.Adapters),
 	}
 	people, err1 := guard.Routes(accesswire.RoutesConfig{Catalog: catalog, KeyRate: rate, Prefix: prefix})
 	sections, err2 := a.people.set.Adapter(a.people.Service, a.settingsSet())
@@ -86,7 +87,8 @@ func (a *App) newAPI(m *terminal.SessionManager, own *Rows) (*httpwire.API, http
 	if err != nil {
 		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
 	}
-	api, err := httpwire.New(t, own.Bindings, append(options, httpwire.WithGuard(guard))...)
+	_, status := a.statusRows()
+	api, err := httpwire.New(t, slices.Concat(status, own.Bindings), append(options, httpwire.WithGuard(guard))...)
 	if err != nil {
 		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
 	}

@@ -1,7 +1,6 @@
 package terminalapp
 
 import (
-	"net/http"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -21,7 +20,7 @@ func opened(t *testing.T) *App {
 	t.Setenv("KEY_PATH", "")
 	t.Setenv("ADMIN_SOCKET", filepath.Join(dir, "admin.sock"))
 	a, err := Open(t.Context(), &Config{
-		Program: "example-terminal", ID: "example", Title: "Example", Metrics: http.NotFoundHandler(),
+		Program: "example-terminal", ID: "example", Title: "Example",
 		Ports: Ports{Product: "127.0.0.1:0", Plain: "127.0.0.1:0", Ops: "127.0.0.1:0"},
 	})
 	if err != nil {
@@ -91,6 +90,21 @@ func TestWhoMayDoWhat(t *testing.T) {
 	for name := range want {
 		if !seen[name] {
 			t.Errorf("there is no row %s", name)
+		}
+	}
+}
+
+// Whatever the app says is wrong has the form that its list of codes promises.
+func TestWhatIsWrongIsInTheList(t *testing.T) {
+	a := opened(t)
+	a.health.broken.Store(&outages[0])
+	all := a.wrong(t.Context())
+	if len(all) == 0 || all[0].Code != codeStoreUnavailable {
+		t.Fatalf("wrong is %+v", all)
+	}
+	for i := range all {
+		if err := a.codes.Check(all[i]); err != nil {
+			t.Error(err)
 		}
 	}
 }

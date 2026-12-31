@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"net/http"
 	"regexp"
 
 	"github.com/cplieger/access/account"
@@ -35,12 +34,14 @@ type Config struct {
 	PageStyle string
 	// PageCSP is what the page needs beside httpserver's own policy.
 	PageCSP map[string][]string
-	// Metrics answers /metrics on the operations port.
-	Metrics http.Handler
 	// Health is what the app adds to /healthz, nil for nothing: checks of what it needs beside
 	// the server, and members that say more and decide nothing. /readyz is about the server
 	// alone. It is asked for each request, from the moment the operations port is open.
 	Health func() (checks []health.Check, more map[string]any)
+	// Codes are what can be wrong with this app alone, and Conditions answers what of them is
+	// wrong now, for status.get and /metrics. It is asked for each time.
+	Codes      health.Codes
+	Conditions func(context.Context) []health.Condition
 	// Parts are the app's own tables, in the file ID of the store.
 	Parts []sqlitestore.Part
 	// Sections and Rows are the app's own settings, a row for each section, and Landed puts
@@ -76,8 +77,6 @@ func (c *Config) check() error {
 		return errors.New("terminalapp: Config needs a Program and a Title")
 	case !goodID.MatchString(c.ID) || c.ID == accountsFile:
 		return errors.New("terminalapp: Config.ID is no name for a file and a cookie")
-	case c.Metrics == nil:
-		return errors.New("terminalapp: Config needs Metrics")
 	}
 	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -25,8 +24,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	const local = "127.0.0.1:0"
 	c := &terminalapp.Config{
 		Program: "tryout", ID: "tryout", Title: "Tryout", Version: "test",
-		Ports:   terminalapp.Ports{Product: local, Plain: local, Ops: local},
-		Metrics: http.NotFoundHandler(),
+		Ports: terminalapp.Ports{Product: local, Plain: local, Ops: local},
 	}
 	if code, ok := terminalapp.Command(c, args, stdout, stderr); ok {
 		return code

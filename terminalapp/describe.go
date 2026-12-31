@@ -19,13 +19,12 @@ func Describe(ctx context.Context, c *Config, own func(*App) *Rows) (t *httpwire
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	a := &App{c: *c, env: &Env{DataDir: dir, KeyPath: filepath.Join(dir, "keys", "key")}, renamed: make(chan struct{}, 1)}
-	a.c.Schema = []byte("{}") // a table with the rows that give the documents out
-	err = a.c.check()
+	a, err := newApp(c)
 	if err != nil {
 		return nil, err
 	}
-	a.log = a.c.Logger
+	a.env = &Env{DataDir: dir, KeyPath: filepath.Join(dir, "keys", "key")}
+	a.c.Schema = []byte("{}") // a table with the rows that give the documents out
 	defer func() { err = errors.Join(err, a.Close(ctx)) }()
 	err = a.openData(ctx)
 	if err != nil {

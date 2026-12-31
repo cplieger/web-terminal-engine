@@ -38,6 +38,7 @@ var errStoreStopped = errors.New("nobody knows whether the last save is on the d
 func (a *App) Run(ctx context.Context, s *Serving) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	a.manager.Store(s.Manager)
 	ports, serve, err := a.site(ctx, s)
 	if err != nil {
 		return errors.Join(err, a.Close(ctx))

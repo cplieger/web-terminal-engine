@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"github.com/cplieger/access/accesswire"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/storewire/backupapi"
 	"github.com/cplieger/go/storewire/settingsapi"
 	"github.com/cplieger/go/wiregen/v3"
@@ -40,6 +41,7 @@ func Registry(ctx context.Context, c *terminalapp.Config, own Own) (*wiregen.Reg
 	return &wiregen.Registry{
 		Table: table, TSNames: names, OpenAPI: wiregen.OpenAPIInfo{Title: c.Title, Description: own.Description},
 		Enums: append([]wiregen.EnumRef{
+			wiregen.StringEnum[health.Level](), wiregen.StringEnum[health.FactKind](),
 			wiregen.StringEnum[terminalwire.TerminalStatus](), wiregen.StringEnum[terminalwire.TerminalActivity](), wiregen.StringEnum[terminalwire.TerminalEndReason](), wiregen.StringEnum[terminalwire.NotReadyReason](),
 			wiregen.StringEnum[terminalapp.LogLevel](), wiregen.StringEnum[accesswire.LogOrder](), wiregen.StringEnum[settingsapi.SecretState](),
 			wiregen.StringEnum[backupapi.Why](), wiregen.StringEnum[backupapi.Refused](), wiregen.StringEnum[backupapi.Trouble](),

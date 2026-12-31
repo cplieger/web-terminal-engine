@@ -15,6 +15,7 @@ import (
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
@@ -22,6 +23,7 @@ import (
 	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/go/storewire/backupapi"
 	"github.com/cplieger/go/storewire/reachapi"
+	"github.com/cplieger/web-terminal-engine/v6/terminal"
 )
 
 // ErrStopped says that somebody stopped the app before it served, which is no failure.
@@ -29,9 +31,11 @@ var ErrStopped = errors.New("terminalapp: stopped before it was open")
 
 // App is an open app. Its owner makes a terminal.SessionManager, and calls Run or Close.
 type App struct {
-	c   Config
-	env *Env
-	log *slog.Logger
+	c       Config
+	env     *Env
+	log     *slog.Logger
+	started time.Time
+	codes   health.Codes // what can be wrong
 
 	health  standing
 	ops     string // where the operations port listens
@@ -48,6 +52,7 @@ type App struct {
 	backups  *backup.Backups
 	calls    *backupapi.Calls
 	ports    atomic.Pointer[httpserver.Ports]
+	manager  atomic.Pointer[terminal.SessionManager] // nil before Run
 
 	// renamed gets a value when the app's names have changed, and restart begins to end it.
 	renamed chan struct{}
@@ -60,12 +65,9 @@ type App struct {
 // answers from here on. A store that does not open is no error: until ctx ends, the app then
 // tells whoever comes what is wrong, and the files stay as they are.
 func Open(ctx context.Context, c *Config) (a *App, err error) {
-	a = &App{c: *c, renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
-	err = a.c.check()
-	if err != nil {
+	if a, err = newApp(c); err != nil {
 		return nil, err
 	}
-	a.log = a.c.Logger
 	if a.env, err = LoadEnv(c.Program, c.Ports); err != nil {
 		return nil, err
 	}
@@ -98,14 +100,28 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	return a, nil
 }
 
+// newApp is an app that has opened nothing.
+func newApp(c *Config) (*App, error) {
+	a := &App{c: *c, started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
+	if err := errors.Join(a.c.check(), a.codes.Validate()); err != nil {
+		return nil, err
+	}
+	a.log = a.c.Logger
+	return a, nil
+}
+
 func (a *App) openOps(ctx context.Context) error {
+	metrics, err := a.metrics()
+	if err != nil {
+		return err
+	}
 	ctx, a.stopOps = context.WithCancel(context.WithoutCancel(ctx))
 	healthz := a.health.handler(false)
 	if a.c.Health != nil {
 		healthz = http.HandlerFunc(a.healthz)
 	}
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics: a.c.Metrics, Healthz: healthz, Readyz: a.health.handler(true), Logger: a.log,
+		Metrics: metrics, Healthz: healthz, Readyz: a.health.handler(true), Logger: a.log,
 		Setting: varOps, Addr: a.env.OpsAddr, HostPolicy: func() *httpserver.HostPolicy {
 			if p := a.ports.Load(); p != nil {
 				return p.OpsHosts()

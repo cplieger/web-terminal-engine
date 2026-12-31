@@ -136,15 +136,16 @@ func terminalOf(t *terminal.Terminal) Terminal {
 	return out
 }
 
-// NotReadyReason is what the server waits for before it can open a terminal. failed does
-// not end by waiting: somebody has to repair the server.
+// NotReadyReason is what the server waits for before it can open a terminal. Two do not end
+// by waiting: with settings somebody has to look at the settings first, and with failed
+// somebody has to repair the server.
 type NotReadyReason string
 
 // Values is what the document lists.
 func (NotReadyReason) Values() []string {
 	return []string{
 		string(terminal.NotReadyStarting), string(terminal.NotReadyInstalling),
-		string(terminal.NotReadyRetrying), string(terminal.NotReadyFailed),
+		string(terminal.NotReadyRetrying), string(terminal.NotReadySettings), string(terminal.NotReadyFailed),
 	}
 }
 

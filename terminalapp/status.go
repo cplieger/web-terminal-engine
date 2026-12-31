@@ -43,7 +43,12 @@ func Codes(own health.Codes) health.Codes {
 		Name: codeStoreUnavailable, Level: health.LevelProblem, Urgent: true,
 		Facts:   []health.FactSpec{{Name: factReason, Kind: health.FactText, Values: why, Meaning: "Why it does not open."}},
 		Meaning: "The app's store or its key file does not open, so nobody can sign in. The log says what to do.",
-	}}, settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
+	}}, storeCodes(), httpserver.ConditionCodes(), own)
+}
+
+// storeCodes are those that nobody can judge while the store does not answer.
+func storeCodes() health.Codes {
+	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
 }
 
 // factorCodes are those of the sign-in that a terminal can have: it knows no login service and
@@ -117,7 +122,8 @@ func (statusAs[C]) row(a *App) (reflect.Type, httpwire.Binding) {
 	return reflect.TypeFor[Status[C]](), httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status[C], error) {
 		all, unasked, err := a.needs.Conditions(ctx)
 		if err != nil {
-			a.log.WarnContext(ctx, "needs.first_seen.unread", "detail", "Nobody can tell since when a trouble stands, so each is said to stand since this start.", "error", err)
+			const detail = "Nobody can tell since when a trouble stands, so each is said to stand since this start."
+			a.seldom.Log(ctx, a.log, slog.LevelWarn, detail, "needs.first_seen.unread", "detail", detail, "error", err)
 		}
 		if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
 			return Status[C]{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
@@ -155,8 +161,12 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 // wrong is what is wrong now, problems before warnings, and the codes of which nobody can
 // tell. What was wrong and cannot be judged now counts as wrong still.
 func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []string) {
-	a.asking.Lock()
-	defer a.asking.Unlock()
+	select {
+	case a.asking <- struct{}{}:
+		defer func() { <-a.asking }()
+	case <-ctx.Done(): // a disk that does not answer can hold the one before for long
+		return nil, a.codes.Names()
+	}
 	if o := a.health.broken.Load(); o != nil {
 		c := health.Condition{Code: codeStoreUnavailable, Level: health.LevelProblem, Since: a.started}
 		c.Facts.SetText(factReason, health.Text(o.class))
@@ -165,6 +175,8 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 	if a.health.open.Load() {
 		of, not := a.wrongInStore(ctx)
 		all, unasked = append(all, of...), append(unasked, not...)
+	} else {
+		unasked = storeCodes().Names()
 	}
 	if p := a.ports.Load(); p != nil {
 		all = append(all, p.Conditions()...)
@@ -211,7 +223,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		a.unread(ctx, "Nobody can say whether somebody has come in without a second factor.", err)
 	}
 	if a.db == nil {
-		return all, unasked
+		return all, append(unasked, settingsapi.CondUnconfirmed, settings.CondInvalid)
 	}
 	err = a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
 		waits, err1 := settingsapi.Conditions(ctx, t)
@@ -228,6 +240,9 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 
 // unread says why something cannot be asked, once an hour, since it is asked for all the time.
 func (a *App) unread(ctx context.Context, detail string, err error) {
+	if ctx.Err() != nil { // whoever asked has gone, which says nothing of the store
+		return
+	}
 	a.seldom.Log(ctx, a.log, slog.LevelWarn, detail, "store.state.unread", "detail", detail, "error", err)
 }
 
@@ -251,6 +266,26 @@ func (b *begun) date(all []health.Condition) {
 	*b = still
 }
 
+// emit gives e what is wrong, by d.
+func (a *App) emit(ctx context.Context, e *measure.Emitter, d *measure.Desc) {
+	all, unasked := a.wrong(ctx)
+	files := []string{accountsFile}
+	if !a.health.open.Load() || a.noFile == nil { // one that does not open is said apart
+		files = append(files, a.c.ID)
+	}
+	for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
+		if !s.Active && slices.Contains(unasked, s.Code) {
+			e.EmitLast(d, s.Code, s.ID) // nobody can tell, and 0 would say that all is well
+			continue
+		}
+		v := 0.0
+		if s.Active {
+			v = 1
+		}
+		e.Emit(d, v, s.Code, s.ID)
+	}
+}
+
 // openStore is nil while the store does not answer.
 func (a *App) openStore() *sqlitestore.Set {
 	if !a.health.open.Load() {
@@ -267,19 +302,7 @@ func (a *App) metrics() (http.Handler, error) {
 	condition := measure.NewGaugeDesc("condition", "1 while this is wrong, 0 while it is not.", measure.UnitNone, []string{"code", "id"})
 	open := measure.NewGaugeDesc("terminals", "Terminals that are open.", measure.UnitCount, nil)
 	now := measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
-		files := []string{a.c.ID, accountsFile}
-		all, unasked := a.wrong(ctx)
-		for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
-			if !s.Active && slices.Contains(unasked, s.Code) {
-				e.EmitLast(condition, s.Code, s.ID) // nobody can tell, and 0 would say that all is well
-				continue
-			}
-			v := 0.0
-			if s.Active {
-				v = 1
-			}
-			e.Emit(condition, v, s.Code, s.ID)
-		}
+		a.emit(ctx, e, condition)
 		if m := a.manager.Load(); m != nil {
 			e.Emit(open, float64(len(m.List())))
 		}

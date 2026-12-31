@@ -3,6 +3,7 @@ package terminalapp
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -104,10 +105,11 @@ func (a *App) settingsSet() settingsapi.Set {
 			if err := a.settings.follow(ctx, a.db); err != nil {
 				return err
 			}
-			if err := a.calls.Apply(ctx); err != nil || a.c.Landed == nil {
-				return err
+			err := a.calls.Apply(ctx)
+			if a.c.Landed != nil { // what is wrong with the backups keeps nothing else back
+				err = errors.Join(err, a.c.Landed(ctx))
 			}
-			return a.c.Landed(ctx)
+			return err
 		},
 	}
 }

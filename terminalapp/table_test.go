@@ -18,6 +18,7 @@ import (
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/accesswiretest"
 	"github.com/cplieger/access/account"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/httpwire/httpwiretest"
@@ -168,14 +169,69 @@ func TestNobodyKnowsIsNotWell(t *testing.T) {
 	if all, unasked := a.wrong(t.Context()); !slices.Contains(unasked, "settings_unconfirmed") {
 		t.Errorf("over a closed store %v is wrong and %v unknown", all, unasked)
 	}
+	if got := figures(t, a); strings.Contains(got, `code="settings_unconfirmed"`) || !strings.Contains(got, `code="store_unavailable"`) {
+		t.Errorf("the figures say that all is well with what nobody has ever asked:\n%s", got)
+	}
+}
+
+func figures(t *testing.T, a *App) string {
+	t.Helper()
 	page, err := a.metrics()
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
 	page.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
-	if got := w.Body.String(); strings.Contains(got, `code="settings_unconfirmed"`) || !strings.Contains(got, `code="store_unavailable"`) {
-		t.Errorf("the figures say that all is well with what nobody has ever asked:\n%s", got)
+	return w.Body.String()
+}
+
+// Before the store opens nobody knows how it is. Once it closes, what was wrong is wrong still,
+// since the same day.
+func TestWhileTheStoreIsClosed(t *testing.T) {
+	fresh, err := newApp(&Config{Program: "example-terminal", ID: "example", Title: "Example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := figures(t, fresh); strings.Contains(got, `code="store_damaged"`) {
+		t.Errorf("an app that starts says that its store is well:\n%s", got)
+	}
+	a := opened(t)
+	a.health.away.Store(&keyMissing)
+	since := func() time.Time {
+		t.Helper()
+		all, _ := a.wrong(t.Context())
+		i := slices.IndexFunc(all, func(c health.Condition) bool { return c.Code == "key_file_missing" })
+		if i < 0 {
+			t.Fatalf("wrong is %+v", all)
+		}
+		return all[i].Since
+	}
+	before := since()
+	a.health.open.Store(false)
+	if after := since(); !after.Equal(before) {
+		t.Errorf("it stands since %v, and before since %v", after, before)
+	}
+	a.health.open.Store(true)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.asking <- struct{}{} // somebody looks, and the disk does not answer
+	if all, unasked := a.wrong(gone); len(all) != 0 || len(unasked) == 0 {
+		t.Errorf("whoever has gone hears %v and %v", all, unasked)
+	}
+	<-a.asking
+}
+
+// What cannot be asked is asked for all the time, and is worth one line an hour.
+func TestALineThatWouldRepeat(t *testing.T) {
+	records := capture.Default(t)
+	a := opened(t)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, ctx := range []context.Context{gone, t.Context(), t.Context()} {
+		a.unread(ctx, "Nobody can tell.", errors.New("made up"))
+	}
+	if got := records.CountExact("store.state.unread"); got != 1 {
+		t.Errorf("%d lines, want one", got)
 	}
 }
 

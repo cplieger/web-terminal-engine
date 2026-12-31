@@ -64,6 +64,9 @@ func (a *App) fitKey(ctx context.Context) error {
 			return fmt.Errorf("%w: %w", errKeyFile, fault)
 		}
 	case has:
+		if err != nil {
+			a.log.WarnContext(ctx, "store.key_file.unchecked", "detail", "Nobody can tell whether the key file is the one that this store was used with.", "error", err)
+		}
 		return nil
 	case err != nil || k.Sealed > 0: // a file that does not open can hold something sealed
 		away = &keyMissing
@@ -87,17 +90,25 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 	if a.health.away.Load() != &keyMissing {
 		return 0, accessadmin.ErrKeyThere
 	}
+	a.making.Lock()
+	defer a.making.Unlock()
+	// Whoever asked may go away meanwhile. A key file whose name the store does not have counts
+	// as that of another installation at the next start.
+	ctx = context.WithoutCancel(ctx)
 	k, err := a.store.CheckKey(ctx, a.key.Sealer())
 	if err != nil {
 		return 0, err
 	}
 	switch err = a.key.Create(ctx); {
+	case errors.Is(err, sealed.ErrKeyExists) && a.unnoted: // the last try ended half way
 	case errors.Is(err, sealed.ErrKeyExists):
 		return 0, accessadmin.ErrKeyThere
 	case err != nil:
 		return 0, err
 	}
-	return k.Sealed, a.store.NewKey(ctx, a.key.Sealer())
+	err = a.store.NewKey(ctx, a.key.Sealer())
+	a.unnoted = err != nil
+	return k.Sealed, err
 }
 
 // cursorSealer seals where a list goes on. Without the key file it is one for this start, since

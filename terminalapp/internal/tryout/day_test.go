@@ -269,6 +269,9 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 		t.Errorf("the status says %v", got)
 	}
 	h.alarms("store_unavailable", "")
+	if _, page := h.Get(h.Ops + "/metrics"); strings.Contains(page, `code="store_damaged",id="tryout"} 0`) || strings.Contains(page, `code="settings_invalid"`) {
+		t.Errorf("the figures call well what does not open:\n%s", page)
+	}
 	// Somebody who knows it puts it away for everybody, and the alarm goes on.
 	all := h.waiting(key)
 	at := slices.IndexFunc(all, func(one waits) bool { return one.Code == "store_unavailable" })
@@ -400,10 +403,37 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err != nil || !strings.Contains(string(out), "no longer open: 1") {
 		t.Fatalf("the new key: %v\n%s", err, out)
 	}
+	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
+		t.Errorf("a second new key was made:\n%s", out)
+	}
 	h.Stop()
 	h.Start()
 	if got := h.wrong(key); len(got) != 0 {
 		t.Errorf("with the new key the status says %v", got)
+	}
+}
+
+// While a file of the store does not open, nobody can tell what is sealed in it, so no new key
+// takes the place of one that is missing.
+func TestNoNewKeyBesideADamagedFile(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.Stop()
+	file := filepath.Join(h.Dir, "keys", "key")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.StartUntil("msg=store.key_file.away ")
+	h.WaitFor("msg=app.service.ready ")
+	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
+		t.Errorf("a new key was made:\n%s", out)
+	}
+	h.Stop()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("there is a key file now: %v", err)
 	}
 }
 

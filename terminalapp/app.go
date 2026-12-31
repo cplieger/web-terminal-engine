@@ -70,7 +70,11 @@ type App struct {
 	// close has what Open has opened, the last one last.
 	close []func(context.Context) error
 
-	asking sync.Mutex // one looks at a time, so that begun follows the order of the looks
+	// asking has room for one, who looks at what is wrong: begun follows the order of the looks.
+	asking chan struct{}
+	making sync.Mutex // one new key at a time
+	// unnoted says that a new key was made whose name the store does not have yet.
+	unnoted bool
 	// lost says that the store began beside the key of one that was gone.
 	lost atomic.Bool
 }
@@ -130,7 +134,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 
 // newApp is an app that has opened nothing.
 func newApp(c *Config) (*App, error) {
-	a := &App{c: *c, seldom: slogx.NewLimited(time.Hour, 16), started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
+	a := &App{c: *c, asking: make(chan struct{}, 1), seldom: slogx.NewLimited(time.Hour, 16), started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
 	if err := errors.Join(a.c.check(), a.codes.Validate()); err != nil {
 		return nil, err
 	}
@@ -190,11 +194,15 @@ func (a *App) openOps(ctx context.Context) error {
 // moment is waited for.
 func (a *App) opened() {
 	a.health.open.Store(true)
-	a.closes(func(context.Context) error {
-		a.asking.Lock()
-		defer a.asking.Unlock()
+	a.closes(func(ctx context.Context) error {
 		a.health.open.Store(false)
-		return nil
+		select {
+		case a.asking <- struct{}{}:
+			<-a.asking
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 }
 

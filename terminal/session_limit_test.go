@@ -268,6 +268,31 @@ func TestSetMaxSessions_opensAndHoldsWithoutARestart(t *testing.T) {
 	openTerminal(t, m)
 }
 
+func TestSetKeptInBrowser_everyPageHearsOfIt(t *testing.T) {
+	m := terminalsManager(t)
+	quiet(m)
+	told := make(chan struct{}, 8)
+	t.Cleanup(m.OnTerminals(func(list, _ bool) {
+		if list {
+			told <- struct{}{}
+		}
+	}))
+	if all, err := m.Terminals(); err != nil || !all.KeptInBrowser {
+		t.Fatalf("a new manager says %v, %v, want that a page may keep lines", all.KeptInBrowser, err)
+	}
+	for _, may := range []bool{false, true} {
+		m.SetKeptInBrowser(may)
+		select {
+		case <-told:
+		case <-time.After(waitPatience):
+			t.Fatal("no page hears of the change")
+		}
+		if all, err := m.Terminals(); err != nil || all.KeptInBrowser != may {
+			t.Errorf("the page reads %v, %v, want %v", all.KeptInBrowser, err, may)
+		}
+	}
+}
+
 // A restore takes its time, and no page can show what it has brought back before it is over.
 func TestReaper_leavesARestoreAlone(t *testing.T) {
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithIdleReaper(time.Hour))

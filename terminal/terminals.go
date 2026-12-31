@@ -106,6 +106,8 @@ type Terminals struct {
 	// Limit is how many terminals the manager keeps at once (WithMaxSessions), one whose
 	// program has ended among them until it is closed. 0 is no limit.
 	Limit int
+	// KeptInBrowser is SetKeptInBrowser's.
+	KeptInBrowser bool
 }
 
 // TerminalMessage is what a program said once: a message (OSC 9) or a sound (DECPS).
@@ -188,6 +190,7 @@ type terminalList struct {
 	// not been asked yet or says it still has to restore. What it says counts until
 	// the restore began: a sweep may have asked just before.
 	waiting, hostWaiting, restoreBegan bool
+	keptNowhere                        bool // SetKeptInBrowser(false)
 }
 
 func newTerminalList(waiting, hostWaiting bool) terminalList {
@@ -222,8 +225,20 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 	}
 	return Terminals{
 		NotReady: m.list.notReady.message, NotReadyReason: m.list.notReady.reason,
-		Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions,
+		Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions, KeptInBrowser: !m.list.keptNowhere,
 	}, nil
+}
+
+// SetKeptInBrowser says whether a page may keep the last lines of each terminal in the
+// browser, for a quick start. It may until told otherwise. The page has to obey it, as the
+// whole page of web-terminal-ui does: it deletes what it has kept once it reads the list.
+func (m *SessionManager) SetKeptInBrowser(may bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.list.keptNowhere == may {
+		m.list.keptNowhere = !may
+		m.movedLocked(true, false)
+	}
 }
 
 // terminalsWatcher is one OnTerminals. Its fields are guarded by the manager's mu,

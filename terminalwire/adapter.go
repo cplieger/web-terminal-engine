@@ -172,6 +172,7 @@ func (s *service) all(context.Context, httpwire.NoParts) (TerminalList, error) {
 	out := TerminalList{
 		NotReady: list.NotReady, NotReadyReason: oneOf(string(list.NotReadyReason), NotReadyReason("")),
 		Terminals: make([]Terminal, len(list.Terminals)), Limit: countOf(uint64(max(list.Limit, 0))),
+		KeptInBrowser: list.KeptInBrowser,
 	}
 	for i := range list.Terminals {
 		out.Terminals[i] = terminalOf(&list.Terminals[i])

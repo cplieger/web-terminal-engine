@@ -165,6 +165,9 @@ type TerminalList struct {
 	// Limit is how many terminals the server keeps at once, 0 for no limit. While as many
 	// are in the list, terminals.create opens no new one. It says nothing while Restoring.
 	Limit Count `json:"limit"`
+	// KeptInBrowser says whether a page may keep the last lines of a terminal in the
+	// browser. It says nothing while Restoring.
+	KeptInBrowser bool `json:"kept_in_browser"`
 	// Restoring says that saved terminals come back, so the list is not there yet.
 	Restoring bool `json:"restoring"`
 }

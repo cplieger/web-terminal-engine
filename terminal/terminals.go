@@ -152,7 +152,7 @@ var (
 	ErrTerminalRate     = errors.New("terminal: terminals are opened too fast")
 )
 
-// RetryError is a refusal that ends by itself, but for NotReadyFailed.
+// RetryError is a refusal that ends by itself, but for NotReadySettings and NotReadyFailed.
 type RetryError struct {
 	Err    error          // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
 	Reason NotReadyReason // what the host said (WithReady), "" when it was not the host
@@ -449,7 +449,7 @@ func (m *SessionManager) askReady() *NotReady {
 	}
 	own.Message = rowText(cmp.Or(own.Message, notReadyMessage))
 	switch own.Reason {
-	case NotReadyInstalling, NotReadyRetrying, NotReadyFailed:
+	case NotReadyInstalling, NotReadyRetrying, NotReadySettings, NotReadyFailed:
 	default:
 		own.Reason = NotReadyStarting
 	}

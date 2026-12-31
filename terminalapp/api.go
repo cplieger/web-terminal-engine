@@ -69,7 +69,7 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 			return nil, nil, nil, err
 		}
 	}
-	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false), use(a.needs.Adapter(), false))
+	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false, "signin.import.check"), use(terminals, false), use(a.calls.Adapter(), false), use(a.needs.Adapter(), false))
 	options := []httpwire.Option{
 		httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.cursorSealer()),
 		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return cmp.Or(p.Hint(), p.Credential()) }),
@@ -117,13 +117,14 @@ func (a *App) settingsSet() settingsapi.Set {
 // waits are the parts of the sign-in that need a login service, which no terminal has.
 var waits = []string{"oidc", "sso"}
 
-// use mounts every row of ad but those that have one of skip among the words of their name.
+// use mounts every row of ad but those that skip names, or that have one of it among the words of
+// their name.
 func use(ad *httpwire.Adapter, admits bool, skip ...string) httpwire.AdapterUse {
 	u := httpwire.AdapterUse{Adapter: ad, Admits: admits}
 	for i := range ad.Endpoints {
 		name := ad.Endpoints[i].Name
 		words := strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '_' })
-		if slices.ContainsFunc(skip, func(word string) bool { return slices.Contains(words, word) }) {
+		if slices.ContainsFunc(skip, func(word string) bool { return word == name || slices.Contains(words, word) }) {
 			u.Skip = append(u.Skip, name)
 		} else {
 			u.Mount = append(u.Mount, name)

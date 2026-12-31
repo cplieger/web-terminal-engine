@@ -347,12 +347,18 @@ func (h *Home) Listens() bool {
 // Admin runs `<program> admin` and answers what it prints.
 func (h *Home) Admin(args ...string) string {
 	h.t.Helper()
-	cmd := h.Command(append([]string{"admin"}, args...)...)
+	return h.Says(append([]string{"admin"}, args...)...)
+}
+
+// Says runs a command of the program and answers what it prints.
+func (h *Home) Says(args ...string) string {
+	h.t.Helper()
+	cmd := h.Command(args...)
 	var said bytes.Buffer
 	cmd.Stderr = &said
 	out, err := cmd.Output()
 	if err != nil {
-		h.t.Fatalf("admin %v: %v: %s", args, err, said.String())
+		h.t.Fatalf("%v: %v: %s", args, err, said.String())
 	}
 	return strings.TrimSpace(string(out))
 }

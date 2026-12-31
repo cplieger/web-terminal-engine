@@ -438,6 +438,31 @@ func TestNoNewKeyBesideADamagedFile(t *testing.T) {
 	}
 }
 
+// A key file of another installation is found out beside a damaged file too.
+func TestAForeignKeyBesideADamagedFile(t *testing.T) {
+	h, other := home(t), home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("look", "view")
+	h.Stop()
+	other.Start()
+	other.Stop()
+	foreign, err := os.ReadFile(filepath.Join(other.Dir, "keys", "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string][]byte{"keys/key": foreign, "sqlite-live/tryout.db": bytes.Repeat([]byte("no database "), 2000)} {
+		if err := os.WriteFile(filepath.Join(h.Dir, filepath.FromSlash(file)), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.StartUntil("msg=store.key_file.away ")
+	h.WaitFor("msg=app.service.ready ")
+	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") || !slices.Contains(got, "store_unavailable") {
+		t.Errorf("the status says %v", got)
+	}
+}
+
 // A second copy on the same folder ends and says why, and the first goes on.
 func TestASecondCopyEnds(t *testing.T) {
 	h := home(t)
@@ -544,6 +569,65 @@ func TestABackupComesBack(t *testing.T) {
 	h.Call(204, "POST", "/settings/confirm", "", nil, nil, "If-Match", tag)
 	if got := h.wrong(key); len(got) != 0 {
 		t.Errorf("after the yes the status says %v", got)
+	}
+
+	// Back to how it was before the restore: the yes of then was for the data of then.
+	h.Stop()
+	h.Says("store", "back")
+	h.Start()
+	h.Call(200, "GET", terminals, key, nil, &view)
+	if got := h.wrong(key); view.Value.MaxOpen != 2 || !slices.Equal(got, []string{"settings_unconfirmed"}) {
+		t.Errorf("after the way back %d terminals may be open, want 2, and the status says %v", view.Value.MaxOpen, got)
+	}
+}
+
+// Where nobody gets in through the page, a command on the server names the address and the proxy
+// that the app is behind, and another one takes the way in back to its beginning.
+func TestTheWayInFromTheServer(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "settings")
+	proxies := func() []string {
+		var view struct {
+			Value struct {
+				Trusted []string `json:"trusted_proxies"`
+			}
+		}
+		h.Call(200, "GET", "/signin/reach", key, nil, &view)
+		return view.Value.Trusted
+	}
+	h.Admin("set-address", "https://tryout.example.org", "--proxy", "172.20.0.5")
+	if got := proxies(); !slices.Equal(got, []string{"172.20.0.5"}) {
+		t.Errorf("the app trusts %v", got)
+	}
+	h.Admin("reset-reach")
+	if got := proxies(); len(got) != 0 {
+		t.Errorf("after the reset the app trusts %v", got)
+	}
+}
+
+// Whoever comes through the proxy counts by their own address: a stranger's wrong passwords hold
+// nobody else up.
+func TestAProxyIsNoVisitor(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	h.Admin("set-address", "https://tryout.example.org", "--proxy", "127.0.0.1")
+	h.Stop()
+	h.Start() // with a browser that has never signed in
+	try := func(from, name, password string) int {
+		status, _ := h.Try("POST", "/auth/login/password", "", kit.Object{"username": name, "password": password}, "X-Forwarded-For", from, "X-Forwarded-Proto", "https")
+		return status
+	}
+	tries := 1
+	for ; tries < 50 && try("203.0.113.7", "somebody", "a wrong password") != 429; tries++ {
+	}
+	if tries == 50 {
+		t.Fatal("nobody stops a stranger who tries passwords")
+	}
+	if got := try("203.0.113.8", kit.Username, kit.Password); got != 200 {
+		t.Errorf("after %d wrong passwords of a stranger the owner gets %d at another address", tries, got)
 	}
 }
 

@@ -166,7 +166,7 @@ func (a *App) adminServer() *http.Server {
 		SetAddress: func(ctx context.Context, address string) (account.RulesImpact, error) {
 			return a.people.set.SetAddress(ctx, a.people.Service, address)
 		},
-		NewKey: a.newKey,
+		NewKey: a.newKey, AddProxy: a.reach.AddProxy, ResetReach: a.reach.Reset,
 	}))
 	s.ConnContext = ownersock.ConnContext
 	return s

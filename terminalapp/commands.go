@@ -13,6 +13,7 @@ import (
 
 	"github.com/cplieger/access/accessadmin"
 	"github.com/cplieger/access/accesswire/signin"
+	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2/probe"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -80,11 +81,12 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err != nil {
 			return nil, err
 		}
-		signIn, err := signin.New(signin.Config{App: own.ID, Title: own.Title, ReadRight: "settings", Logger: own.Logger, Sections: []settings.Definition{reach.Definition()}, Rows: []settingsapi.Row{reach.Row()}})
+		none := sealed.NewEphemeral() // the command moves what is sealed, and opens none of it
+		signIn, err := signin.New(signin.Config{App: own.ID, Title: own.Title, ReadRight: "settings", Sealer: none, Logger: own.Logger, Sections: []settings.Definition{reach.Definition()}, Rows: []settingsapi.Row{reach.Row()}})
 		if err != nil {
 			return nil, err
 		}
-		sections, err := newSettings(&own, nil)
+		sections, err := newSettings(&own, none)
 		if err != nil {
 			return nil, err
 		}

@@ -77,7 +77,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		RightScreen: {"terminals.messages", "terminals.open"},
 		RightTabs:   {"terminals.create", "terminals.close", "terminals.rename", "terminals.hint", "terminals.move"},
 		access.RightSettings: {
-			"settings.sections", "settings.changes", "settings.export", "settings.import", "backups.make", "backups.attempts.get",
+			"settings.sections", "settings.changes", "settings.export", "settings.import", "settings.import.check", "backups.make", "backups.attempts.get",
 			"settings.terminals.get", "settings.terminals.save",
 			"settings.general.get", "settings.general.save",
 			"settings.log.get", "settings.log.save",

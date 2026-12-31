@@ -222,6 +222,12 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		unasked = append(unasked, factorCodes().Names()...)
 		a.unread(ctx, "Nobody can say whether somebody has come in without a second factor.", err)
 	}
+	invalid, err := a.people.set.Conditions(ctx)
+	all = append(all, invalid...)
+	if err != nil {
+		unasked = append(unasked, settings.CondInvalid)
+		a.unread(ctx, "Nobody can say whether the settings of the sign-in count.", err)
+	}
 	if a.db == nil {
 		return all, append(unasked, settingsapi.CondUnconfirmed, settings.CondInvalid)
 	}

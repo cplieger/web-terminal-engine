@@ -93,7 +93,7 @@ The apps that are built on `terminalapp` write these lines too. The libraries be
 | `needs.first_seen.unread` | `WARN` | Nobody can tell since when a trouble stands, so each is said to stand since this start. |
 | `store.files.lost` | `WARN` | There was a store here, and its files are gone. Open the app to bring a backup back, or to begin with nothing. |
 | `store.key_file.unchecked` | `WARN` | Nobody can tell whether the key file is the one that this store was used with. |
-| `store.state.unread` | `WARN` | The list of what is wrong has only what is known without it. Or: Nobody can say whether somebody has come in without a second factor. Or: Nobody can say whether somebody has to look at the settings. Or: Nobody can tell. |
+| `store.state.unread` | `WARN` | The list of what is wrong has only what is known without it. Or: Nobody can say whether somebody has come in without a second factor. Or: Nobody can say whether the settings of the sign-in count. Or: Nobody can say whether somebody has to look at the settings. Or: Nobody can tell. |
 | `app.env.not_read` | `INFO` | A setting in the app has taken the place of each of these variables. Take them out of the compose file. |
 | `app.service.ready` | `INFO` | The server serves. The line has its version and its addresses. |
 | `app.service.restarting` | `INFO` | Somebody has asked to bring something back, which the next start tries. |

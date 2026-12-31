@@ -25,6 +25,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	c := &terminalapp.Config{
 		Program: "tryout", ID: "tryout", Title: "Tryout", Version: "test",
 		Ports: terminalapp.Ports{Product: local, Plain: local, Ops: local},
+		Parts: []sqlitestore.Part{keptPart},
 	}
 	if code, ok := terminalapp.Command(c, args, stdout, stderr); ok {
 		return code
@@ -42,7 +43,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // serve runs the app. With a file to wait for, it is one that keeps its terminals.
 func serve(ctx context.Context, c *terminalapp.Config, file string) error {
-	c.Parts = []sqlitestore.Part{keptPart}
 	a, err := terminalapp.Open(ctx, c)
 	if err != nil {
 		return err

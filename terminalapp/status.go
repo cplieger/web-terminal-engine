@@ -16,6 +16,7 @@ import (
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/needsapi"
 	"github.com/cplieger/go/storewire/settingsapi"
 )
@@ -38,7 +39,7 @@ func Codes(own health.Codes) health.Codes {
 		Name: codeStoreUnavailable, Level: health.LevelProblem, Urgent: true,
 		Facts:   []health.FactSpec{{Name: factReason, Kind: health.FactText, Values: why, Meaning: "Why it does not open."}},
 		Meaning: "The app's store or its key file does not open, so nobody can sign in. The log says what to do.",
-	}}, settingsapi.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
+	}}, settingsapi.ConditionCodes(), settings.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
 }
 
 // ConditionCode is the type for all that can be wrong with an app without codes of its own.
@@ -86,6 +87,7 @@ type needs interface {
 	Adapter() *httpwire.Adapter
 	// Conditions are what is wrong, each since it was first seen, also before a restart.
 	Conditions(context.Context) ([]health.Condition, []string, error)
+	Changed(persons ...string)
 }
 
 func (statusAs[C]) needs(a *App) (needs, error) {
@@ -191,12 +193,16 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 	}
 	err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
 		waits, err := settingsapi.Conditions(ctx, t)
-		all = append(all, waits...)
+		if err != nil {
+			return err
+		}
+		invalid, err := a.settings.all.Conditions(ctx, t)
+		all = append(append(all, waits...), invalid...)
 		return err
 	})
 	if err != nil {
-		unasked = append(unasked, settingsapi.CondUnconfirmed)
-		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has to confirm the settings.", "error", err)
+		unasked = append(unasked, settingsapi.CondUnconfirmed, settings.CondInvalid)
+		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has to look at the settings.", "error", err)
 	}
 	return all, unasked
 }
@@ -247,10 +253,17 @@ func (a *App) metrics() (http.Handler, error) {
 		}
 		return nil
 	}, condition, open)
-	for _, m := range []measure.Metric{build, now} {
+	store := sqlitestore.Metrics(func() *sqlitestore.Set {
+		if !a.health.open.Load() {
+			return nil
+		}
+		return a.store
+	})
+	for _, m := range []measure.Metric{build, now, store} {
 		if err := r.Register(m); err != nil {
 			return nil, err
 		}
 	}
+	a.figures = r
 	return r.Handler(), nil
 }

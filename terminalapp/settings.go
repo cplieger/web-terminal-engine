@@ -2,11 +2,13 @@ package terminalapp
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
 	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/backupapi"
@@ -71,7 +73,7 @@ func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 	s.now.Store(new(s.terminals.Default()))
 	s.zone.Store(time.UTC)
 	var err error
-	s.all, err = settings.New(c.ID, sealer, append([]settings.Definition{s.general, s.log, s.terminals, s.backups}, c.Sections...)...)
+	s.all, err = settings.New(c.ID, sealer, httpwire.FieldsRefused, append([]settings.Definition{s.general, s.log, s.terminals, s.backups}, c.Sections...)...)
 	return s, err
 }
 
@@ -99,26 +101,40 @@ func openEffects(ctx context.Context, t *sqlitestore.Tx) ([]settingsapi.Effect, 
 	return open, nil
 }
 
+// InForce is what section holds. Where this version does not take what is stored, as after an
+// update, it is what the section begins with, and sound is false: the status names the section,
+// and what cannot go by a value that nobody chose has to wait.
+func InForce[T any](ctx context.Context, q sqlitestore.Queryer, section *settings.Section[T]) (v T, sound bool, err error) {
+	v, err = section.Get(ctx, q)
+	if !errors.Is(err, settings.ErrInvalid) {
+		return v, err == nil, err
+	}
+	if section.Default != nil {
+		v = section.Default()
+	}
+	return v, false, nil
+}
+
 // follow puts in force what db says.
 func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 	return db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		logs, err := s.log.Get(ctx, t)
+		logs, _, err := InForce(ctx, t, s.log)
 		if err != nil {
 			return err
 		}
-		general, err := s.general.Get(ctx, t)
+		general, _, err := InForce(ctx, t, s.general)
 		if err != nil {
 			return err
 		}
-		terminals, err := s.terminals.Get(ctx, t)
+		terminals, _, err := InForce(ctx, t, s.terminals)
 		if err != nil {
 			return err
 		}
 		var level slog.Level
-		if level.UnmarshalText([]byte(logs.Value.Level)) == nil {
+		if level.UnmarshalText([]byte(logs.Level)) == nil {
 			s.level.Set(level)
 		}
-		if zone, unknown := general.Value.TimeZone.Location(); unknown == nil {
+		if zone, unknown := general.TimeZone.Location(); unknown == nil {
 			s.zone.Store(zone)
 		}
 		open, err := openEffects(ctx, t)
@@ -126,9 +142,9 @@ func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 			return err
 		}
 		s.open.Store(&open)
-		s.now.Store(&terminals.Value)
+		s.now.Store(&terminals)
 		if changed := s.changed.Load(); changed != nil {
-			(*changed)(terminals.Value)
+			(*changed)(terminals)
 		}
 		return nil
 	})

@@ -8,8 +8,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +27,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/access/totp"
+	_ "github.com/cplieger/go/sqlitestore" // brings the driver for Spoil
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
 )
 
@@ -99,6 +103,26 @@ func New(t *testing.T, binary string, env ...string) *Home {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// Spoil changes the app's own file by a statement that has to change one row, while the app
+// does not run: what an update or a hand in the file can leave behind.
+func (h *Home) Spoil(file, query string, args ...any) {
+	h.t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(h.Dir, "sqlite-live", file+".db"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	r, err := db.ExecContext(h.t.Context(), query, args...)
+	if err == nil {
+		var n int64
+		if n, err = r.RowsAffected(); err == nil && n != 1 {
+			err = fmt.Errorf("%d rows were changed, want one", n)
+		}
+	}
+	if err = errors.Join(err, db.Close()); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // Command is the program with args in this home.

@@ -14,10 +14,12 @@ import (
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
+	"github.com/cplieger/go/core/memlimit"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -38,6 +40,8 @@ type App struct {
 	started time.Time
 	codes   health.Codes // what can be wrong
 	needs   needs        // what of it waits for a person
+	said    *health.ConditionLog
+	figures *measure.Registry // the page of /metrics, nil before it is open
 	begun   begun
 
 	health  standing
@@ -68,6 +72,10 @@ type App struct {
 	lost atomic.Bool
 }
 
+// ownShare is the part of the container's memory that is for the server, with the lines that it
+// keeps of each terminal. The rest is for the programs in them.
+const ownShare = 0.5
+
 // Open reads the environment and opens everything but the product ports. The operations port
 // answers from here on. A store that does not open is no error: until ctx ends, the app then
 // tells whoever comes what is wrong, and the files stay as they are.
@@ -78,6 +86,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	if a.env, err = LoadEnv(c.Ports); err != nil {
 		return nil, err
 	}
+	memlimit.Set(memlimit.Config{Share: ownShare, Beside: 2 * sqlitestore.MemoryPerFile, Logger: a.log})
 	if set := setOf(c.Gone); len(set) > 0 {
 		a.log.InfoContext(ctx, "app.env.not_read", "detail", "A setting in the app has taken the place of each of these variables. Take them out of the compose file.", "names", set)
 	}
@@ -130,6 +139,9 @@ func newApp(c *Config) (*App, error) {
 		return nil, err
 	}
 	a.log = a.c.Logger
+	if a.said, err = health.NewConditionLog(a.codes, health.ConditionLogOptions{Logger: a.log, Detail: a.meaning}); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -158,6 +170,7 @@ func (a *App) openOps(ctx context.Context) error {
 	}
 	a.ops = ops.Addr().String()
 	go func() { a.opsDone <- httpserver.RunWithOps(ctx, ops) }()
+	go a.watch(ctx)
 	a.closes(func(ctx context.Context) error {
 		stop()
 		select {

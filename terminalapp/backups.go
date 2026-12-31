@@ -32,6 +32,11 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 	if a.backups, err = backup.New(conf); err != nil {
 		return err
 	}
+	if a.figures != nil {
+		if err = a.figures.Register(a.backups.Metrics()); err != nil {
+			return err
+		}
+	}
 	a.calls, err = backupapi.New(backupapi.Config{
 		Backups: a.backups, Store: conf.Store, Open: conf.Open, Dir: conf.Dir, Place: backupPlace,
 		Section: a.settings.backups, SettingsFile: a.c.ID, Changes: "backups", Who: who, Logger: a.log, Zone: a.settings.zone.Load,

@@ -76,7 +76,7 @@ This page lists the lines that the engine writes to the logger of your app, for 
 
 ## The server of the apps
 
-The apps that are built on `terminalapp` write these lines too. The libraries below them have lists of their own: [httpserver](https://github.com/cplieger/go/blob/dev/httpserver/docs/logs.md), such as `httpserver.request.answered` for each call, and the store and its backups.
+The apps that are built on `terminalapp` write these lines too. The libraries below them have lists of their own: [httpserver](https://github.com/cplieger/go/blob/dev/httpserver/docs/logs.md), such as `httpserver.request.answered` for each call, [the store and its backups](https://github.com/cplieger/go/blob/dev/sqlitestore/docs/log-lines.md), and [the conditions](https://github.com/cplieger/go/blob/dev/health/docs/conditions.md#the-log), such as `condition.state.began` when something goes wrong. `memlimit.limit.near` says that the container needs more memory.
 
 | Line | Level | What it says |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ The apps that are built on `terminalapp` write these lines too. The libraries be
 | `backup.restore.unknown` | `WARN` | Nobody can say whether what somebody asked to bring back was brought back. |
 | `needs.first_seen.unread` | `WARN` | Nobody can tell since when a trouble stands, so each is said to stand since this start. |
 | `store.files.lost` | `WARN` | There was a store here, and its files are gone. Open the app to bring a backup back, or to begin with nothing. |
-| `store.state.unread` | `WARN` | The list of what is wrong has only what is known without it. Or: Nobody can say whether somebody has to confirm the settings. |
+| `store.state.unread` | `WARN` | The list of what is wrong has only what is known without it. Or: Nobody can say whether somebody has to look at the settings. |
 | `app.env.not_read` | `INFO` | A setting in the app has taken the place of each of these variables. Take them out of the compose file. |
 | `app.service.ready` | `INFO` | The server serves. The line has its version and its addresses. |
 | `app.service.restarting` | `INFO` | Somebody has asked to bring something back, which the next start tries. |

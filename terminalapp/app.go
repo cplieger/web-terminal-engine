@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/go/storewire/backupapi"
 	"github.com/cplieger/go/storewire/reachapi"
+	"github.com/cplieger/go/storewire/settingsapi"
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
 )
 
@@ -36,6 +36,7 @@ type App struct {
 	log     *slog.Logger
 	started time.Time
 	codes   health.Codes // what can be wrong
+	begun   begun
 
 	health  standing
 	ops     string // where the operations port listens
@@ -168,13 +169,14 @@ func (a *App) openData(ctx context.Context) error {
 	if a.settings, err = newSettings(&a.c, a.key.Sealer()); err != nil {
 		return err
 	}
-	conf := storeConfig(&a.c, a.env.DataDir, signIn.Part(), a.settings.all.Part())
+	conf := storeConfig(&a.c, a.env, signIn.Part(), a.settings.all.Part(), settingsapi.Part())
 	err = a.openBackups(&conf)
 	if err != nil {
 		return err
 	}
 	a.carryOut(ctx)
-	if a.store, err = openStore(ctx, &conf, filepath.Join(a.env.DataDir, backupFolder), a.log); err != nil {
+	var created bool
+	if a.store, created, err = openStore(ctx, &conf, a.log); err != nil {
 		return err
 	}
 	a.closes(a.store.Close)
@@ -182,6 +184,11 @@ func (a *App) openData(ctx context.Context) error {
 	a.db, err1 = a.store.DB(a.c.ID)
 	a.accounts, err2 = a.store.DB(accountsFile)
 	err = errors.Join(err1, err2)
+	if err != nil {
+		return err
+	}
+	set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
+	err = a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
 	if err != nil {
 		return err
 	}
@@ -221,6 +228,14 @@ func (a *App) DB() *sqlitestore.DB { return a.db }
 
 // Draining reports whether the app is stopping, so that its terminals end by its own doing.
 func (a *App) Draining() bool { return a.health.draining.Load() }
+
+// Confirmed reports whether the app may do effect by its settings. It may not while they are
+// younger than its data and nobody has looked at them, such as after a restore. It costs
+// nothing to ask.
+func (a *App) Confirmed(effect settingsapi.Effect) bool {
+	open := a.settings.open.Load()
+	return open != nil && !slices.Contains(*open, effect)
+}
 
 // Env is what the environment said.
 func (a *App) Env() *Env { return a.env }

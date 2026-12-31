@@ -20,6 +20,21 @@ var keyPart = sqlitestore.Part{
 	Name:     "terminalapp_signin",
 	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_signin(name text not null primary key check(name = 'key'), sealed_key text not null) strict`}},
 	NoBackup: []string{"terminalapp_signin"},
+	Restored: keepKey, WentBack: keepKey,
+}
+
+// keepKey takes the key of today into a file that is brought back, since the second factors of
+// today stay as well.
+func keepKey(ctx context.Context, today, tx *sqlitestore.Tx) error {
+	if today == nil {
+		return nil
+	}
+	key, err := sealedKeyIn(ctx, today)
+	if err != nil || key == "" {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key) values('key', ?) on conflict do update set sealed_key = excluded.sealed_key`, key)
+	return err
 }
 
 const (
@@ -67,12 +82,17 @@ func madeKey(ctx context.Context, kf *sealed.KeyFile, accounts *sqlitestore.DB, 
 
 func sealedKey(ctx context.Context, db *sqlitestore.DB) (key string, err error) {
 	err = db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		key, _, err = sqlitestore.One(ctx, t, func(r *sql.Rows) (k string, err error) {
-			err = r.Scan(&k)
-			return k, err
-		}, `select sealed_key from terminalapp_signin`)
+		key, err = sealedKeyIn(ctx, t)
 		return err
 	})
+	return key, err
+}
+
+func sealedKeyIn(ctx context.Context, t *sqlitestore.Tx) (string, error) {
+	key, _, err := sqlitestore.One(ctx, t, func(r *sql.Rows) (k string, err error) {
+		err = r.Scan(&k)
+		return k, err
+	}, `select sealed_key from terminalapp_signin`)
 	return key, err
 }
 

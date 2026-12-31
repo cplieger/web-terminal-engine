@@ -52,6 +52,8 @@ type appSettings struct {
 	level     *slog.LevelVar
 	now       atomic.Pointer[Terminals]
 	zone      atomic.Pointer[time.Location]
+	// open are the effects that wait until somebody has confirmed the settings.
+	open atomic.Pointer[[]settingsapi.Effect]
 	// changed is called with what is in force now, nil until there are terminals.
 	changed atomic.Pointer[func(Terminals)]
 }
@@ -101,6 +103,18 @@ func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 		if zone, err := general.Value.TimeZone.Location(); err == nil {
 			s.zone.Store(zone)
 		}
+		open := []settingsapi.Effect{}
+		for _, one := range settingsapi.Effect("").Values() {
+			effect := settingsapi.Effect(one)
+			yes, err := settingsapi.Confirmed(ctx, t, effect)
+			if err != nil {
+				return err
+			}
+			if !yes {
+				open = append(open, effect)
+			}
+		}
+		s.open.Store(&open)
 		s.now.Store(&terminals.Value)
 		if changed := s.changed.Load(); changed != nil {
 			(*changed)(terminals.Value)

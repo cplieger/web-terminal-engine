@@ -84,7 +84,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err != nil {
 			return nil, err
 		}
-		store := storeConfig(&own, env.DataDir, signIn.Part(), sections.all.Part())
+		store := storeConfig(&own, env, signIn.Part(), sections.all.Part(), settingsapi.Part())
 		b := backupConfig(&own, env.DataDir, &store)
 		return func() int { return storecmd.Run(ctx, b, args, stdout, stderr) }, nil
 	}()

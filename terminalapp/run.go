@@ -59,7 +59,7 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 			return a.endTerminals(ctx, s)
 		}},
 		{Name: "store", Run: a.watchStore},
-		{Name: "backups", Run: func(ctx context.Context) error { a.backups.Nights(ctx, a.calls.Night); return ctx.Err() }},
+		{Name: "backups", Run: a.nights},
 		{Name: "names", Run: a.followNames},
 		{Name: "operations_port", Last: true, Run: func(ctx context.Context) error {
 			select {

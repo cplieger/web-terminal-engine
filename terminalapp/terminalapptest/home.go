@@ -277,7 +277,7 @@ func (h *Home) Try(method, path, key string, body any, header ...string) (status
 	}
 	defer func() { _ = res.Body.Close() }()
 	answer, _ = io.ReadAll(res.Body)
-	if hint := res.Header.Get("Account-Hint"); key == "" && hint != "" {
+	if hint := res.Header.Get("Account-Hint"); key == "" && hint != "" && hint != `""` { // which names nobody
 		h.running.account = hint
 	}
 	return res.StatusCode, answer
@@ -344,6 +344,20 @@ func (h *Home) SetUp() (secret []byte) {
 	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/finish", "", Object{"ticket": first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now()))}, nil)
 	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 	return secret
+}
+
+// SignIn signs the owner in on a new page, with the secret that SetUp has answered. The server
+// takes each code once, so it is the next one, which it takes half a minute early.
+func (h *Home) SignIn(secret []byte) {
+	h.t.Helper()
+	var first struct {
+		Pending struct {
+			Ticket string `json:"ticket"`
+		} `json:"pending"`
+	}
+	h.Call(http.StatusOK, http.MethodPost, "/auth/login/password", "", Object{"username": Username, "password": Password}, &first)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{"ticket": first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
+	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 }
 
 // Key makes an API key with rights, as the owner's page.

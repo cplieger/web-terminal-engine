@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -26,9 +24,10 @@ const (
 
 // storeConfig is what the store of c under dataDir is opened with, by the server and by
 // `<program> store` alike.
-func storeConfig(c *Config, dataDir string, signIn sqlitestore.Part, own ...sqlitestore.Part) sqlitestore.Config {
+func storeConfig(c *Config, env *Env, signIn sqlitestore.Part, own ...sqlitestore.Part) sqlitestore.Config {
 	return sqlitestore.Config{
-		Dir: filepath.Join(dataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
+		Signs: []string{env.KeyPath},
+		Dir:   filepath.Join(env.DataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
 		Files: []sqlitestore.File{
 			{Name: accountsFile, Parts: []sqlitestore.Part{accessdb.Part(), signIn, keyPart}},
 			{Name: c.ID, Parts: append(slices.Clip(own), c.Parts...)},
@@ -36,25 +35,25 @@ func storeConfig(c *Config, dataDir string, signIn sqlitestore.Part, own ...sqli
 	}
 }
 
-// openStore opens the store, and makes a new one only where nothing of one is left and no
-// backup lies: otherwise a missing file is a loss, and a person decides.
-func openStore(ctx context.Context, c *sqlitestore.Config, backups string, log *slog.Logger) (*sqlitestore.Set, error) {
-	set, err := sqlitestore.Open(ctx, *c)
+// openStore opens the store, and makes one where there is none. created says that it is empty.
+// Where a backup or the key says that there was one, the first setup offers the way back, and
+// asks for the code of the server.
+func openStore(ctx context.Context, c *sqlitestore.Config, log *slog.Logger) (set *sqlitestore.Set, created bool, err error) {
+	set, err = sqlitestore.Open(ctx, *c)
 	if !errors.Is(err, sqlitestore.ErrMissing) {
-		return set, err
-	}
-	switch kept, fault := os.ReadDir(backups); {
-	case fault != nil && !errors.Is(fault, fs.ErrNotExist):
-		return nil, fault
-	case slices.ContainsFunc(kept, func(e fs.DirEntry) bool { return !e.IsDir() }): // a folder such as lost+found says nothing
-		return nil, err
+		return set, false, err
 	}
 	set, fault := sqlitestore.Create(ctx, *c)
+	if errors.Is(fault, sqlitestore.ErrLost) {
+		log.WarnContext(ctx, "store.files.lost", "detail", "there was a store here, and its files are gone: open the app to bring a backup back, or to begin with nothing", "folder", c.Dir)
+		set, fault = sqlitestore.CreateAnew(ctx, *c)
+	}
 	switch {
 	case errors.Is(fault, sqlitestore.ErrExists): // something of a store is still there
-		return nil, err
-	case fault == nil:
-		log.InfoContext(ctx, "store.files.created", "folder", c.Dir)
+		return nil, false, err
+	case fault != nil:
+		return nil, false, fault
 	}
-	return set, fault
+	log.InfoContext(ctx, "store.files.created", "folder", c.Dir)
+	return set, true, nil
 }

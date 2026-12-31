@@ -29,9 +29,49 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+type app struct{ *kit.Home }
+
+func home(t *testing.T, env ...string) app {
+	t.Helper()
+	return app{kit.New(t, binary, env...)}
+}
+
+// wrong are the codes of what the status says is wrong.
+func (h app) wrong(key string) (codes []string) {
+	var status struct{ Conditions []struct{ Code string } }
+	h.Call(200, "GET", "/status", key, nil, &status)
+	for _, c := range status.Conditions {
+		codes = append(codes, c.Code)
+	}
+	return codes
+}
+
+// backup makes one and answers its name.
+func (h app) backup(key string) (run string) {
+	h.Eventually(func() bool { // the app makes its first one by itself
+		var state struct {
+			Running  string `json:"running"`
+			LastGood string `json:"last_good"`
+		}
+		h.Call(200, "GET", "/backups/state", key, nil, &state)
+		return state.LastGood != "" && state.Running == ""
+	})
+	var made struct{ Attempt string }
+	h.Call(202, "POST", "/backups/make", key, kit.Object{}, &made)
+	var backup struct{ Run, Failed, Ended string }
+	h.Eventually(func() bool {
+		h.Call(200, "GET", "/backups/attempts/"+made.Attempt, key, nil, &backup)
+		return backup.Ended != ""
+	})
+	if backup.Failed != "" {
+		panic("the backup failed: " + backup.Failed)
+	}
+	return backup.Run
+}
+
 // A program alone does the whole first day.
 func TestAProgramDoesTheFirstDay(t *testing.T) {
-	h := kit.New(t, binary)
+	h := home(t)
 	h.Start()
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 	// A program in a terminal is on this machine too, and must not make itself the owner.
@@ -95,7 +135,7 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 }
 
 func TestAnAppSaysItsVersionWithoutAFolder(t *testing.T) {
-	h := kit.New(t, binary)
+	h := home(t)
 	h.Env = []string{"DATA_DIR=not-absolute"}
 	if out, err := h.Command("version").Output(); err != nil || string(out) != "test\n" {
 		t.Errorf("version says %q, %v", out, err)
@@ -113,7 +153,7 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 		"gone":    {os.Remove, "is missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := kit.New(t, binary)
+			h := home(t)
 			h.Start()
 			h.SetUp()
 			if err := h.Command("health").Run(); err != nil {
@@ -154,35 +194,18 @@ const terminals = "/settings/terminals"
 // A setting holds at once, a backup brings it back, and the key of a program still opens the
 // app after that.
 func TestABackupComesBack(t *testing.T) {
-	h := kit.New(t, binary)
+	h := home(t)
 	h.Start()
-	h.SetUp()
+	secret := h.SetUp()
 	key := h.Key("everything", "view", "screen", "tabs", "commands", "settings")
 	h.Save(terminals, key, kit.Object{"max_open": 1, "kept_lines": 1000})
 	h.Open(key)
 	h.Refused(409, "terminal_limit", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})
-	h.Eventually(func() bool { // the first start makes one by itself
-		var state struct {
-			Running  string `json:"running"`
-			LastGood string `json:"last_good"`
-		}
-		h.Call(200, "GET", "/backups/state", key, nil, &state)
-		return state.LastGood != "" && state.Running == ""
-	})
-	var made struct{ Attempt string }
-	h.Call(202, "POST", "/backups/make", key, kit.Object{}, &made)
-	var backup struct{ Run, Failed, Ended string }
-	h.Eventually(func() bool {
-		h.Call(200, "GET", "/backups/attempts/"+made.Attempt, key, nil, &backup)
-		return backup.Ended != ""
-	})
-	if backup.Failed != "" {
-		t.Fatalf("the backup failed: %s", backup.Failed)
-	}
+	run := h.backup(key)
 	h.Save(terminals, key, kit.Object{"max_open": 2, "kept_lines": 1000})
 	h.Open(key)
-	h.Refused(403, "person_required", "POST", "/backups/restore", key, kit.Object{"run": backup.Run})
-	h.Call(202, "POST", "/backups/restore", "", kit.Object{"run": backup.Run}, nil)
+	h.Refused(403, "person_required", "POST", "/backups/restore", key, kit.Object{"run": run})
+	h.Call(202, "POST", "/backups/restore", "", kit.Object{"run": run}, nil)
 	h.Ended() // Docker starts it again
 	h.Start()
 	var view struct {
@@ -194,6 +217,72 @@ func TestABackupComesBack(t *testing.T) {
 	if view.Value.MaxOpen != 1 {
 		t.Errorf("%d terminals may be open after the restore, want 1 as in the backup", view.Value.MaxOpen)
 	}
+
+	// The settings of the backup can keep less than those of today, so nothing old is deleted
+	// before somebody has looked at them.
+	if got := h.wrong(key); !slices.Equal(got, []string{"settings_unconfirmed"}) {
+		t.Errorf("after a restore the status says %v", got)
+	}
+	h.SignIn(secret)
+	var sections struct {
+		Tag       string
+		Confirmed bool
+		Waits     []string
+	}
+	h.Call(200, "GET", "/settings/sections", "", nil, &sections)
+	if sections.Confirmed || !slices.Equal(sections.Waits, []string{"deletes"}) {
+		t.Errorf("after a restore the settings say %+v", sections)
+	}
+	tag := `"` + sections.Tag + `"`
+	h.Refused(403, "person_required", "POST", "/settings/confirm", key, nil, "If-Match", tag)
+	h.Call(204, "POST", "/settings/confirm", "", nil, nil, "If-Match", tag)
+	if got := h.wrong(key); len(got) != 0 {
+		t.Errorf("after the yes the status says %v", got)
+	}
+}
+
+// A server that has lost its store shows its backups to whoever has the code of the server,
+// and to nobody else, and one of them brings everything back.
+func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "settings")
+	h.Save(terminals, key, kit.Object{"max_open": 7, "kept_lines": 1000})
+	run := h.backup(key)
+	h.Stop()
+	if err := os.RemoveAll(filepath.Join(h.Dir, "sqlite-live")); err != nil {
+		t.Fatal(err)
+	}
+	h.StartUntil("msg=store.files.lost ")
+	h.WaitFor("msg=app.service.ready ")
+	h.Refused(401, "auth_key_invalid", "GET", "/backups/runs", key, nil)
+	h.Refused(403, "auth_setup_refused", "GET", "/backups/setup/runs", "", nil)
+	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}
+	type kept struct {
+		Run  string
+		Asks []string
+	}
+	var all struct{ Runs []kept }
+	h.Call(200, "GET", "/backups/setup/runs", "", nil, &all, code...)
+	at := slices.IndexFunc(all.Runs, func(one kept) bool { return one.Run == run })
+	if at < 0 {
+		t.Fatalf("the first setup shows %+v, want %s among them", all, run)
+	}
+	h.Call(202, "POST", "/backups/setup/restore", "", kit.Object{"run": run, "agreed": all.Runs[at].Asks}, nil, code...)
+	h.Ended()
+	h.Start()
+	h.Refused(401, "auth_key_invalid", "GET", "/status", key, nil) // a backup lets nobody in
+	h.SetUp()
+	var view struct {
+		Value struct {
+			MaxOpen int `json:"max_open"`
+		}
+	}
+	h.Call(200, "GET", terminals, "", nil, &view)
+	if view.Value.MaxOpen != 7 {
+		t.Errorf("%d terminals may be open, want 7 as in the backup", view.Value.MaxOpen)
+	}
 }
 
 // An app that keeps its terminals and has work to do before it opens them: the server is ready
@@ -201,7 +290,7 @@ func TestABackupComesBack(t *testing.T) {
 // and then the terminals are back under their ids.
 func TestTheTerminalsComeBackAfterTheWork(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "installed")
-	h := kit.New(t, binary, "TRYOUT_WAITS_FOR="+file)
+	h := home(t, "TRYOUT_WAITS_FOR="+file)
 	installed := func() {
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
 			t.Fatal(err)

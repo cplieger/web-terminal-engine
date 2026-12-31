@@ -39,7 +39,8 @@ type Config struct {
 	// alone. It is asked for each request, from the moment the operations port is open.
 	Health func() (checks []health.Check, more map[string]any)
 	// Codes are what can be wrong with this app alone, and Conditions answers what of them is
-	// wrong now, for status.get and /metrics. It is asked for each time.
+	// wrong now, for status.get and /metrics. It is asked for each time. One without a Since
+	// stands since it was first answered.
 	Codes      health.Codes
 	Conditions func(context.Context) []health.Condition
 	// Parts are the app's own tables, in the file ID of the store.
@@ -49,6 +50,10 @@ type Config struct {
 	Sections []settings.Definition
 	Rows     []settingsapi.Row
 	Landed   func(context.Context) error
+	// HasData says whether the app has data outside of the store that is older than its
+	// settings, as after an update from a version that kept these elsewhere. What a row's
+	// Effects name then waits for App.Confirmed. It is asked once at the start, nil for no.
+	HasData func() bool
 	// Rights are what an API key may do in this app alone, after those of every terminal.
 	Rights []account.Right
 	// Gone are variables that this version no longer reads, since a setting has taken their

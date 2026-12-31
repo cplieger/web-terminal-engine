@@ -1,12 +1,15 @@
 package terminalapp
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire/accesswiretest"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/httpwire/httpwiretest"
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
@@ -60,7 +63,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 	owner := map[string]bool{
 		"signin.address.save": true, "signin.factors.save": true, "signin.stay.save": true, "signin.reach.save": true, "signin.import": true,
 		"backups.runs.delete": true, "backups.restore": true, "backups.settings": true, "backups.back": true, "backups.withdraw": true, "backups.move": true, "backups.folders": true,
-		"settings.backups.save": true,
+		"settings.backups.save": true, "settings.confirm": true, // which stands for a save of each
 	}
 	want := map[string]string{
 		"terminals.all": access.RightView, "terminals.seen": access.RightView, "terminals.messages": RightScreen, "terminals.open": RightScreen,
@@ -97,6 +100,14 @@ func TestWhoMayDoWhat(t *testing.T) {
 // Whatever the app says is wrong has the form that its list of codes promises.
 func TestWhatIsWrongIsInTheList(t *testing.T) {
 	a := opened(t)
+	standing := true
+	a.codes = Codes(health.Codes{{Name: "example_tired", Level: health.LevelWarning, Meaning: "It is late."}})
+	a.c.Conditions = func(context.Context) []health.Condition {
+		if !standing {
+			return nil
+		}
+		return []health.Condition{{Code: "example_tired", Level: health.LevelWarning}}
+	}
 	a.health.broken.Store(&outages[0])
 	all := a.wrong(t.Context())
 	if len(all) == 0 || all[0].Code != codeStoreUnavailable {
@@ -106,5 +117,15 @@ func TestWhatIsWrongIsInTheList(t *testing.T) {
 		if err := a.codes.Check(all[i]); err != nil {
 			t.Error(err)
 		}
+	}
+	key := [2]string{"example_tired", ""}
+	before := time.Now().Add(-time.Hour)
+	a.begun.at[key] = before
+	if a.wrong(t.Context()); !a.begun.at[key].Equal(before) {
+		t.Error("a condition that goes on begins anew each time")
+	}
+	standing = false
+	if a.wrong(t.Context()); len(a.begun.at) != 0 {
+		t.Error("a condition that is over would keep its old beginning")
 	}
 }

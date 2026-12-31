@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
+	"time"
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
@@ -50,6 +51,26 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 		},
 	})
 	return err
+}
+
+// ownerSoon is how often an app that nobody has set up looks for its owner.
+const ownerSoon = 2 * time.Second
+
+// nights makes the nightly backups once the app has an owner. Before that nothing in it is
+// worth one, and one under way would keep the first setup from bringing an older one back.
+func (a *App) nights(ctx context.Context) error {
+	for {
+		_, err := a.people.Owner(ctx)
+		if err == nil {
+			a.backups.Nights(ctx, a.calls.Night)
+			return ctx.Err()
+		}
+		select {
+		case <-time.After(ownerSoon):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // backupRow is the section of the backups. Only the owner changes it, as with the folder:

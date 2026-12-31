@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cplieger/access"
@@ -35,7 +36,7 @@ func Codes(own health.Codes) health.Codes {
 		Name: codeStoreUnavailable, Level: health.LevelProblem, Urgent: true,
 		Facts:   []health.FactSpec{{Name: factReason, Kind: health.FactText, Values: why, Meaning: "Why it does not open."}},
 		Meaning: "The app's store or its key file does not open, so nobody can sign in. The log says what to do.",
-	}}, sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
+	}}, settingsapi.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
 }
 
 // Conditions are what is wrong, the worst first.
@@ -91,6 +92,15 @@ func (a *App) wrong(ctx context.Context) Conditions {
 			all = append(all, s.Conditions...)
 		}
 		all = append(all, a.backups.State(time.Now()).Conditions...)
+		var waits []health.Condition
+		err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) (err error) {
+			waits, err = settingsapi.Conditions(ctx, t)
+			return err
+		})
+		if err != nil && ctx.Err() == nil {
+			a.log.WarnContext(ctx, "store.state.unread", "detail", "nobody can say whether somebody has to confirm the settings", "error", err)
+		}
+		all = append(all, waits...)
 	}
 	if p := a.ports.Load(); p != nil {
 		all = append(all, p.Conditions()...)
@@ -98,6 +108,7 @@ func (a *App) wrong(ctx context.Context) Conditions {
 	if a.c.Conditions != nil {
 		all = append(all, a.c.Conditions(ctx)...)
 	}
+	a.begun.date(all)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {
 		switch {
 		case x.Level == y.Level:
@@ -108,6 +119,30 @@ func (a *App) wrong(ctx context.Context) Conditions {
 		return 1
 	})
 	return all
+}
+
+// begun remembers since when a condition stands that does not say it itself.
+type begun struct {
+	at map[[2]string]time.Time // by code and id
+	mu sync.Mutex
+}
+
+func (b *begun) date(all []health.Condition) {
+	now, still := time.Now().UTC().Truncate(time.Second), map[[2]string]time.Time{}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range all {
+		if !all[i].Since.IsZero() {
+			continue
+		}
+		key := [2]string{all[i].Code, all[i].ID}
+		since, ok := b.at[key]
+		if !ok {
+			since = now
+		}
+		still[key], all[i].Since = since, since
+	}
+	b.at = still
 }
 
 // metrics is the page of /metrics.

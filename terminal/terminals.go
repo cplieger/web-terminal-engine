@@ -230,9 +230,8 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 }
 
 // SetKeptInBrowser says whether a page may keep the last lines of each terminal in the
-// browser, for a quick start. It may until told otherwise. After false each open page of
-// web-terminal-ui deletes what it has kept, and one that is opened later does so with its
-// first read of the list.
+// browser, for a quick start. It may until told otherwise. The page has to obey it, as the
+// whole page of web-terminal-ui does: it deletes what it has kept once it reads the list.
 func (m *SessionManager) SetKeptInBrowser(may bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

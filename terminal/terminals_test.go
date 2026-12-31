@@ -639,7 +639,7 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 	}
 	why.Store(&NotReady{Message: "the tools", RetryAfter: 7 * time.Second})
 	refused(NotReadyStarting, "the tools", 7*time.Second)
-	for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+	for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadySettings, NotReadyFailed} {
 		why.Store(&NotReady{Reason: reason, Message: "the tools"})
 		refused(reason, "the tools", notReadyRetry)
 	}
@@ -954,7 +954,7 @@ func TestTerminals_whatTheyWaitForChanges(t *testing.T) {
 					t.Errorf("the page read %d times and has %+v, want at least once and %v with %s %q", p.reads, p.err, ErrTerminalsRestoring, reason, message)
 				}
 			}
-			for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+			for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadySettings, NotReadyFailed} {
 				why.Store(&NotReady{Reason: reason, Message: "the tools", Restoring: tc.restoring})
 				waitsFor(reason, "the tools")
 			}

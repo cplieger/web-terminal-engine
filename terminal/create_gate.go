@@ -55,6 +55,9 @@ const (
 	NotReadyInstalling NotReadyReason = "installing"
 	// NotReadyRetrying is an installation that failed and is tried again.
 	NotReadyRetrying NotReadyReason = "retrying"
+	// NotReadySettings is a person who has to look at the settings of the host first, such
+	// as after a backup was brought back.
+	NotReadySettings NotReadyReason = "settings"
 	// NotReadyFailed does not end by waiting: somebody has to repair the server. Log why,
 	// since a page sends people to the log.
 	NotReadyFailed NotReadyReason = "failed"

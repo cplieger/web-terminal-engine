@@ -28,7 +28,7 @@ func codeSpecs() map[errcode.Code]httpwire.Spec {
 		CodeUnknown:      {Status: http.StatusNotFound, NoEffect: true, Remediation: "Read the list of terminals again: this one was closed or never existed."},
 		CodeLimit:        {Status: http.StatusConflict, NoEffect: true, Remediation: "Close a terminal, then open this one again."},
 		CodeRateLimited:  {Status: http.StatusTooManyRequests, NoEffect: true, RetryAfter: time.Second, Remediation: "Wait as long as Retry-After says, then open the terminal again."},
-		CodeNotReady:     {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: 5 * time.Second, Remediation: "Read the reason. With failed somebody has to repair the server, with any other try again after Retry-After."},
+		CodeNotReady:     {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: 5 * time.Second, Remediation: "Read the reason. With settings a person has to look at the settings first, with failed somebody has to repair the server, with any other try again after Retry-After."},
 		CodeRestoring:    {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: time.Second, Remediation: "Try again after Retry-After: the server is bringing its saved terminals back."},
 		CodeOrderStale:   {Status: http.StatusConflict, NoEffect: true, Remediation: "Read the list of terminals again: the one to move in front of is gone."},
 		CodeCloseUnsaved: {Status: http.StatusServiceUnavailable, Remediation: "The terminal is closed. Check the server's storage, or it may come back at the next start."},

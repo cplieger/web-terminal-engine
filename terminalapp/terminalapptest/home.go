@@ -65,11 +65,12 @@ type running struct {
 	account string
 }
 
-// Build compiles the main package of the test's folder and answers the program. Call it from
+// Build compiles the main package of the test's folder without its page (the build tag noui) and
+// answers the program. Call it from
 // TestMain, and remove its folder there.
 func Build(dir string) (binary string, err error) {
 	binary = filepath.Join(dir, "app")
-	out, err := exec.CommandContext(context.Background(), "go", "build", "-o", binary, ".").CombinedOutput() //nolint:gosec // G204: the test's own folder
+	out, err := exec.CommandContext(context.Background(), "go", "build", "-tags", "noui", "-o", binary, ".").CombinedOutput() //nolint:gosec // G204: the test's own folder
 	if err != nil {
 		_, _ = os.Stderr.Write(out)
 	}

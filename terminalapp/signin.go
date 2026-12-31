@@ -3,7 +3,6 @@ package terminalapp
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"time"
@@ -145,14 +144,5 @@ func codeNeeded(older func(context.Context) bool) func(context.Context, account.
 		forwarder := httpserver.NewForwarderCheck()
 		home := account.Locality{Copy: older, Forwarder: func(a netip.Addr) bool { return a.IsLoopback() || forwarder.IsForwarder(a) }}
 		return home.TokenRequired(ctx, c)
-	}
-}
-
-// audit writes down who was refused.
-func audit(log *slog.Logger) func(*http.Request, access.AuditEvent) {
-	return func(r *http.Request, e access.AuditEvent) {
-		if !e.Success {
-			log.WarnContext(r.Context(), "signin.request.refused", "event", e.Kind, "reason", e.Reason, "client", e.IP, "user_id", e.UserID, "key_id", e.KeyID)
-		}
 	}
 }

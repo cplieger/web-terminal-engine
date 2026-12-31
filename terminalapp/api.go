@@ -34,7 +34,7 @@ type Rows struct {
 
 // table is the table of every call, who admits, and what httpwire.New needs beside them.
 func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *accesswire.Guard, []httpwire.Option, error) {
-	guard, err := accesswire.New(accesswire.Config{Accounts: a.people.Service, Audit: audit(a.log), Logger: a.log})
+	guard, err := accesswire.New(accesswire.Config{Accounts: a.people.Service, Logger: a.log})
 	if err != nil {
 		return nil, nil, nil, err
 	}

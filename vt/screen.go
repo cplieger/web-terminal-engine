@@ -141,6 +141,7 @@ type Screen struct {
 	theme            Theme
 	lastPrintedRune  rune
 	lastPrintedX     int
+	leftOut          bool // the last character found no room (takeWrap)
 	MouseMode        uint16
 	lastPrintedStyle Style
 	charsetState
@@ -803,8 +804,12 @@ func (s *Screen) wideWrapsFirst() bool {
 }
 
 // putCombining adds the combining mark r to the character before the cursor. A
-// mark at the start of a row, or past maxCombining, is dropped.
+// mark at the start of a row, past maxCombining, or of a character that was left out, is
+// dropped.
 func (s *Screen) putCombining(r rune) {
+	if s.leftOut {
+		return
+	}
 	x := s.curX - 1
 	// After a character in the last column the cursor stays on it.
 	if s.pendingWrap || !s.AutoWrap && s.curX == s.lastPrintedX {
@@ -824,13 +829,23 @@ func (s *Screen) putCombining(r rune) {
 	}
 }
 
-// takeWrap ends a pending wrap and reports whether to do it. As in xterm, DECAWM
-// is asked only now, for the program may have switched it since: with it off the
-// next character replaces the last one.
-func (s *Screen) takeWrap() bool {
-	wrap := s.pendingWrap && s.AutoWrap
+// takeWrap does a pending wrap before a character w columns wide and reports whether there
+// is room for it. As in xterm, DECAWM is asked only now, for the program may have switched
+// it since. With it off a narrow character replaces the last one of the full row. A wide
+// one is left out, as xterm.js does it, and the row is as full as before, so the next one
+// finds no room either. At a right margin inside the screen it is left out as well: half
+// of it would stand outside.
+func (s *Screen) takeWrap(w int) (room bool) {
+	atMargin := s.curX == s.wrapEdge() && s.curX < s.Width-1
+	if s.leftOut = w == 2 && !s.AutoWrap && (s.pendingWrap || atMargin); s.leftOut {
+		return false
+	}
+	pending := s.pendingWrap
 	s.pendingWrap = false
-	return wrap
+	if pending && s.AutoWrap {
+		s.autowrap()
+	}
+	return true
 }
 
 func (s *Screen) put(r rune) {
@@ -847,8 +862,8 @@ func (s *Screen) put(r rune) {
 	// Pending wrap: if the previous put landed the cursor on the wrap edge and
 	// another char arrives, wrap to the next line first (to the left margin when
 	// inside the box). xterm.js behavior.
-	if s.takeWrap() {
-		s.autowrap()
+	if !s.takeWrap(w) {
+		return
 	}
 
 	if w == 2 && s.wideWrapsFirst() {

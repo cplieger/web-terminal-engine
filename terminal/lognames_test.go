@@ -7,6 +7,7 @@ import (
 )
 
 func TestLogNames(t *testing.T) {
-	lognames.Check(t, ".", "../docs/logs.md")
-	lognames.Check(t, "../vt", "../docs/logs.md")
+	const page = "../docs/logs.md"
+	lognames.Check(t, ".", page)
+	lognames.Check(t, "../vt", page)
 }

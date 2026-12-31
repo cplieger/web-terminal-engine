@@ -3,6 +3,7 @@ package terminalapp
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cplieger/access"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/accesswiretest"
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/go/health/v2"
@@ -63,44 +65,63 @@ func TestTheAccessMatrix(t *testing.T) {
 	httpwiretest.AccessMatrix(t, table, accesswiretest.Guard(t, all), accesswiretest.Credentials(t, all), accesswiretest.Expect, options...)
 }
 
-// What only the owner may do, and what is open to everybody, is a list that a new row has to
-// be put into by hand.
+// Who may do what is a list that a new row has to be put into by hand.
 func TestWhoMayDoWhat(t *testing.T) {
 	_, table, _ := tableOf(t)
-	owner := map[string]bool{
-		"signin.address.save": true, "signin.factors.save": true, "signin.stay.save": true, "signin.reach.save": true, "signin.import": true,
-		"backups.runs.delete": true, "backups.restore": true, "backups.settings": true, "backups.back": true, "backups.withdraw": true, "backups.move": true, "backups.folders": true,
-		"settings.backups.save": true, "settings.confirm": true, // which stands for a save of each
+	want := map[string][]string{
+		access.RightView: {
+			"terminals.all", "terminals.seen", "backups.state", "backups.runs", "backups.replaced",
+			"status.get", "status.codes.all",
+		},
+		RightScreen: {"terminals.messages", "terminals.open"},
+		RightTabs:   {"terminals.create", "terminals.close", "terminals.rename", "terminals.hint", "terminals.move"},
+		access.RightSettings: {
+			"settings.sections", "settings.changes", "settings.export", "settings.import", "backups.make", "backups.attempts.get",
+			"settings.terminals.get", "settings.terminals.save",
+			"settings.general.get", "settings.general.save",
+			"settings.log.get", "settings.log.save",
+			"settings.backups.get",
+			"signin.sections", "signin.changes", "signin.export",
+			"signin.address.get", "signin.factors.get",
+			"signin.stay.get", "signin.reach.get",
+		},
+		access.RightOwner: {
+			"signin.address.save", "signin.factors.save", "signin.stay.save", "signin.reach.save", "signin.import",
+			"backups.runs.delete", "backups.restore", "backups.settings", "backups.back", "backups.withdraw", "backups.move", "backups.folders",
+			"settings.backups.save", "settings.confirm", // which stands for a save of each
+		},
+		"the code of the first setup": {"backups.setup.runs", "backups.setup.state", "backups.setup.folders", "backups.setup.move", "backups.setup.restore"},
 	}
-	want := map[string]string{
-		"terminals.all": access.RightView, "terminals.seen": access.RightView, "terminals.messages": RightScreen, "terminals.open": RightScreen,
-		"terminals.create": RightTabs, "terminals.close": RightTabs, "terminals.rename": RightTabs, "terminals.hint": RightTabs, "terminals.move": RightTabs,
-		"settings.terminals.save": access.RightSettings, "settings.log.save": access.RightSettings, "settings.general.save": access.RightSettings,
-		"settings.terminals.get": access.RightSettings, "settings.sections": access.RightSettings, "settings.import": access.RightSettings, "backups.make": access.RightSettings, "backups.state": access.RightView,
+	rows := map[string]httpwire.Access{}
+	for i := range table.Endpoints {
+		rows[table.Endpoints[i].Name] = table.Endpoints[i].Access
 	}
-	seen := map[string]bool{}
 	for _, use := range table.Adapters {
 		for i := range use.Adapter.Endpoints {
-			row := &use.Adapter.Endpoints[i]
-			if use.Admits || !slices.Contains(use.Mount, row.Name) {
-				continue
-			}
-			seen[row.Name] = true
-			if row.Access.Class == httpwire.Public {
-				t.Errorf("%s asks nobody who they are", row.Name)
-			}
-			if is := row.Access.Scope == access.RightOwner; is != owner[row.Name] {
-				t.Errorf("%s is for the owner alone: %v", row.Name, is)
-			}
-			if right, ok := want[row.Name]; ok && row.Access.Scope != right {
-				t.Errorf("%s asks for %q, want %q", row.Name, row.Access.Scope, right)
+			// The sign-in's own rows say themselves who comes in, and are tested where they are made.
+			if row := &use.Adapter.Endpoints[i]; !use.Admits && slices.Contains(use.Mount, row.Name) {
+				rows[row.Name] = row.Access
 			}
 		}
 	}
-	for name := range want {
-		if !seen[name] {
-			t.Errorf("there is no row %s", name)
+	for right, names := range want {
+		for _, name := range names {
+			row, there := rows[name]
+			delete(rows, name)
+			is := row.Scope
+			if slices.Equal(row.Schemes, accesswire.SetupAccess().Schemes) {
+				is = "the code of the first setup"
+			}
+			if !there || row.Class == httpwire.Public || is != right {
+				t.Errorf("%s (there: %v) asks for %q, want %q", name, there, is, right)
+			}
 		}
+	}
+	for name := range rows {
+		t.Errorf("nobody has said who may call %s", name)
+	}
+	if table.Lists.Scope != access.RightView || table.Lists.Class == httpwire.Public {
+		t.Errorf("the lists ask for %+v", table.Lists)
 	}
 }
 
@@ -149,30 +170,57 @@ func TestNobodyKnowsIsNotWell(t *testing.T) {
 }
 
 // Somebody at home sets the app up without a code, unless something older lies there. A program
-// in the container never does.
+// in the container never does, also by the container's own address.
 func TestWhoNeedsTheCode(t *testing.T) {
-	older := false
-	needed := codeNeeded(func(context.Context) bool { return older })
-	client := func(peer, host string) account.Client {
-		return account.Client{Host: host, ClientAddr: access.ClientAddr{Peer: netip.MustParseAddr(peer), Direct: true, Secure: true}}
+	a := opened(t)
+	needed := func(peer, host string, header ...string) bool {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", http.NoBody)
+		r.RemoteAddr = netip.AddrPortFrom(netip.MustParseAddr(peer), 50000).String()
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		state, err := a.people.State(t.Context(), account.Client{Host: r.Host, ClientAddr: a.clientAddr(r)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.SetupTokenRequired
 	}
-	for name, tc := range map[string]struct {
-		c    account.Client
-		want bool
-	}{
-		"at home, by the address":  {client("192.168.1.20", "192.168.1.5:9848"), false},
-		"at home, by a name":       {client("192.168.1.20", "terminal.example.com"), true},
-		"from the internet":        {client("203.0.113.7", "192.0.2.5:9848"), true},
-		"a program in the machine": {client("127.0.0.1", "127.0.0.1:9848"), true},
+	const home, app = "192.168.77.20", "192.168.77.5:9848"
+	if needed(home, app) {
+		t.Error("somebody at home is asked for the code of an empty app")
+	}
+	for name, got := range map[string]bool{
+		"by a name":                        needed(home, "terminal.example.com"),
+		"from the internet":                needed("203.0.113.7", "192.0.2.5:9848"),
+		"through a proxy nobody has named": needed(home, app, "X-Forwarded-For", "203.0.113.7"),
+		"through one that hides who it is": needed(home, app, "X-Forwarded-Proto", "https"),
+		"a program over loopback":          needed("127.0.0.1", "127.0.0.1:9848"),
+		"a program over the own address":   needed(ownAddr(t), ownAddr(t)+":9848"),
 	} {
-		if got := needed(t.Context(), tc.c); got != tc.want {
-			t.Errorf("%s: the code is needed: %v, want %v", name, got, tc.want)
+		if !got {
+			t.Errorf("%s: nobody asks for the code", name)
 		}
 	}
-	older = true
-	if !needed(t.Context(), client("192.168.1.20", "192.168.1.5:9848")) {
-		t.Error("nobody asks for the code while something older lies there")
+	a.lost.Store(true)
+	if !needed(home, app) {
+		t.Error("nobody asks for the code after a loss")
 	}
+}
+
+// ownAddr is an address of this machine that is not loopback.
+func ownAddr(t *testing.T) string {
+	t.Helper()
+	all, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range all {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !p.Addr().IsLoopback() {
+			return p.Addr().String()
+		}
+	}
+	return "127.0.0.2" // a machine without a network
 }
 
 // A store that begins beside a key is one after a loss, also at the next start.

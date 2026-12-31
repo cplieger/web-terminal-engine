@@ -47,8 +47,8 @@ type Home struct {
 	Dir string
 	// Env is added to the environment of each start, "NAME=value".
 	Env []string
-	// Base and Ops are the addresses of the product and the operations port.
-	Base, Ops string
+	// Base, Plain and Ops are the addresses of the product, the plain and the operations port.
+	Base, Plain, Ops string
 
 	binary  string
 	ports   []string
@@ -91,7 +91,7 @@ func New(t *testing.T, binary string, env ...string) *Home {
 		return l.Addr().String()
 	}
 	h.Base, h.Ops = "https://"+addr("LISTEN_ADDR"), "http://"+addr("OPS_LISTEN_ADDR")
-	addr("PLAIN_LISTEN_ADDR")
+	h.Plain = "http://" + addr("PLAIN_LISTEN_ADDR")
 	if err := os.Mkdir(filepath.Join(h.Dir, "run"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,8 @@ func (h *Home) browser() *http.Client {
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(pem)
 	jar, _ := cookiejar.New(nil)
-	return &http.Client{Timeout: Patience, Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
+	stays := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &http.Client{Timeout: Patience, Jar: jar, CheckRedirect: stays, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
 }
 
 // Stop asks the app to end as Docker does, and answers its log. An app that ends by itself is
@@ -447,6 +448,21 @@ func (s *Screen) Shows(text string) (seen string) {
 		seen += string(msg)
 	}
 	return seen
+}
+
+// Ends waits until the server ends the line of the terminal.
+func (s *Screen) Ends() {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(s.t.Context(), Patience)
+	defer cancel()
+	for {
+		if _, _, err := s.ws.Read(ctx); err != nil {
+			if ctx.Err() != nil {
+				s.t.Error("the line of the terminal stays open")
+			}
+			return
+		}
+	}
 }
 
 // Save saves the section at path, such as "/settings/terminals", with value.

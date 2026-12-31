@@ -98,8 +98,9 @@ func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.
 	store := accessdb.New(db)
 	authn, err3 := access.New(account.AuthStore(store), access.Config{
 		Cookie: access.CookieConfig{Name: c.ID + "_session"}, TimeoutSource: set.Timeouts, ActivityThrottle: time.Minute, Logger: c.Logger, ClientAddr: from,
-		// Each terminal that somebody looks at is one, and each page has one for its lists.
-		MaxHolds: 200,
+		// Each terminal that somebody looks at is one, and each page has one for its lists. How
+		// many terminals there are is a setting; this only bounds what a stolen key can hold.
+		MaxHolds: 10_000,
 	})
 	err = errors.Join(err1, err2, err3)
 	if err != nil {

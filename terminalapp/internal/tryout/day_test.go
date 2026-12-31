@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,6 +75,9 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
 	h.Start()
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
+	if status, _ := h.Get(h.Plain + "/"); status != http.StatusPermanentRedirect && status != http.StatusTemporaryRedirect {
+		t.Errorf("the plain port answers %d, want the way to HTTPS", status)
+	}
 	// A program in a terminal is on this machine too, and must not make itself the owner.
 	h.Refused(401, "auth_setup_token_required", "POST", "/auth/setup/password", "", kit.Object{"username": kit.Username, "password": kit.Password})
 	h.SetUp()
@@ -147,12 +151,26 @@ func TestAnAppSaysItsVersionWithoutAFolder(t *testing.T) {
 // Whoever comes while the accounts do not open reads why, nobody is let in as a first owner,
 // and the files stay as they are.
 func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
+	const accounts, key = "sqlite-live/accounts.db", "keys/key"
 	for name, tc := range map[string]struct {
-		loses func(file string) error
-		says  string
+		file string
+		now  func(t *testing.T) []byte // what lies there now, nil for nothing
+		says string
 	}{
-		"damaged": {func(file string) error { return os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600) }, "is damaged"},
-		"gone":    {os.Remove, "is missing"},
+		"damaged accounts": {accounts, func(*testing.T) []byte { return bytes.Repeat([]byte("no database "), 2000) }, "is damaged"},
+		"no accounts":      {accounts, func(*testing.T) []byte { return nil }, "is missing"},
+		"no key":           {key, func(*testing.T) []byte { return nil }, "the key file does not open"},
+		"another key": {key, func(t *testing.T) []byte {
+			t.Helper()
+			other := home(t)
+			other.Start()
+			other.Stop()
+			b, err := os.ReadFile(filepath.Join(other.Dir, key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}, "the key file does not open"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := home(t)
@@ -162,11 +180,20 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 				t.Errorf("the check of a good app: %v", err)
 			}
 			h.Stop()
-			file := filepath.Join(h.Dir, "sqlite-live", "accounts.db")
-			if err := tc.loses(file); err != nil {
+			file := filepath.Join(h.Dir, filepath.FromSlash(tc.file))
+			was, err := os.Stat(file)
+			if err != nil {
 				t.Fatal(err)
 			}
-			before, errBefore := os.ReadFile(file)
+			before := tc.now(t)
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if before != nil {
+				if err := os.WriteFile(file, before, was.Mode()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			h.StartUntil("msg=store.files.open_failed ")
 			h.Eventually(h.Listens)
 			if status, page := h.Get(h.Base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") {
@@ -184,11 +211,68 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 				t.Errorf("/metrics does not say it:\n%s", page)
 			}
 			h.Stop()
-			if after, err := os.ReadFile(file); !bytes.Equal(after, before) || (err == nil) != (errBefore == nil) {
-				t.Errorf("the file of the accounts was changed or made anew (%v before, %v now)", errBefore, err)
+			if after, err := os.ReadFile(file); !bytes.Equal(after, before) || (err == nil) != (before != nil) {
+				t.Errorf("%s was changed or made anew: %v", tc.file, err)
 			}
 		})
 	}
+}
+
+// A second copy on the same folder ends and says why, and the first goes on.
+func TestASecondCopyEnds(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	second := h.Command()
+	second.Env = append(second.Env, "LISTEN_ADDR=127.0.0.1:0", "PLAIN_LISTEN_ADDR=127.0.0.1:0", "OPS_LISTEN_ADDR=127.0.0.1:0")
+	said, err := second.CombinedOutput()
+	if err == nil || !strings.Contains(string(said), "another copy of tryout runs on this folder") {
+		t.Errorf("a second copy ends with %v and says:\n%s", err, said)
+	}
+	h.Call(200, "GET", "/terminals/all", "", nil, nil)
+}
+
+// A start that fails half way leaves nothing behind that the next one stumbles over.
+func TestAPortThatIsTaken(t *testing.T) {
+	h := home(t)
+	taken, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", strings.TrimPrefix(h.Base, "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if said, err := h.Command().CombinedOutput(); err == nil || !strings.Contains(string(said), "LISTEN_ADDR") {
+		t.Errorf("a start on a taken port ends with %v and says:\n%s", err, said)
+	}
+	if took := time.Since(began); took > 8*time.Second {
+		t.Errorf("it took %v to end", took)
+	}
+	if err := taken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.Start()
+	h.SetUp()
+}
+
+// A key that is deleted takes its open terminals along, and a program that does not listen
+// holds no stop up.
+func TestWhatEndsATerminal(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "screen", "tabs", "commands")
+	id := h.Open(key)
+	line := h.Dial(id, key)
+	line.Type("trap '' TERM HUP INT; echo is-$((6*7))\n")
+	line.Shows("is-42")
+	var keys []struct{ ID json.RawMessage }
+	h.Call(200, "GET", "/auth/apikeys", "", nil, &keys)
+	h.Call(204, "DELETE", "/auth/apikeys/"+strings.Trim(string(keys[0].ID), `"`), "", nil, nil)
+	line.Ends()
+	h.Refused(401, "auth_key_invalid", "GET", "/terminals/all", key, nil)
+	if got := h.Terminals(""); !slices.Equal(got, []string{id}) {
+		t.Errorf("the list has %v, and %s goes on without that key", got, id)
+	}
+	h.Stop() // which looks at the time it takes
 }
 
 const terminals = "/settings/terminals"

@@ -93,6 +93,8 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	case err == nil:
 	case ctx.Err() != nil: // a stop says nothing about the files
 		return a, ErrStopped
+	case errors.Is(err, sealed.ErrKeyFileInUse): // the key opens first, so a second copy ends here
+		return a, fmt.Errorf("another copy of %s runs on this folder (DATA_DIR, %s): stop it first: %w", c.Program, a.env.DataDir, err)
 	case errors.Is(err, sqlitestore.ErrLocked), errors.Is(err, sqlitestore.ErrNotMounted), errors.Is(err, sqlitestore.ErrConfig):
 		return a, fmt.Errorf("%w: %s", err, storecmd.Explain(c.Program, err))
 	default:

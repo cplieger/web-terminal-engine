@@ -53,6 +53,9 @@ type Status struct {
 	TimeZone string `json:"time_zone"`
 	// Conditions are what is wrong now. status.codes.all says what each code means.
 	Conditions Conditions `json:"conditions"`
+	// Unknown are the codes of which nobody can tell now, such as those of a disk that does not
+	// answer. None of them counts as over.
+	Unknown []string `json:"unknown"`
 }
 
 type plainCall = httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]
@@ -62,7 +65,7 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 		{
 			Name: "status.get", Method: http.MethodGet, Path: "/status", Access: scoped(access.RightView), Response: reflect.TypeFor[Status](),
 			Codes:   []errcode.Code{httpwire.CodeStoreUnavailable},
-			Summary: "Read what is wrong now", Description: "Answers what is wrong with the app now, each as a code with its facts and since when, and the version that runs. An empty list says that all is well.",
+			Summary: "Read what is wrong now", Description: "Answers what is wrong with the app now, each as a code with its facts and since when, and the version that runs. When both lists are empty, all is well.",
 		}, {
 			Name: "status.codes.all", Method: http.MethodGet, Path: "/status/codes/all", Access: scoped(access.RightView), Response: reflect.TypeFor[health.Codes](),
 			Summary: "List what can be wrong", Description: "Answers every code that a condition in status.get can have: how bad it is, what its id names, and what its facts mean.",
@@ -73,7 +76,7 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 			if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
 				return Status{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
 			}
-			return Status{StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()), Conditions: all}, nil
+			return Status{StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()), Conditions: all, Unknown: unasked}, nil
 		}),
 		httpwire.Bind("status.codes.all", func(context.Context, plainCall) (health.Codes, error) { return a.codes, nil }),
 	}
@@ -84,7 +87,7 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
 	a.asking.Lock()
 	defer a.asking.Unlock()
-	all = Conditions{}
+	all, unasked = Conditions{}, []string{}
 	if o := a.health.broken.Load(); o != nil {
 		c := health.Condition{Code: codeStoreUnavailable, Level: health.LevelProblem, Since: a.started}
 		c.Facts.SetText(factReason, health.Text(o.class))

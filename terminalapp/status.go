@@ -3,6 +3,7 @@ package terminalapp
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -212,13 +213,10 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		return all, unasked
 	}
 	err = a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		waits, err := settingsapi.Conditions(ctx, t)
-		if err != nil {
-			return err
-		}
-		invalid, err := a.settings.all.Conditions(ctx, t)
+		waits, err1 := settingsapi.Conditions(ctx, t)
+		invalid, err2 := a.settings.all.Conditions(ctx, t)
 		all = append(append(all, waits...), invalid...)
-		return err
+		return errors.Join(err1, err2)
 	})
 	if err != nil {
 		unasked = append(unasked, settingsapi.CondUnconfirmed, settings.CondInvalid)

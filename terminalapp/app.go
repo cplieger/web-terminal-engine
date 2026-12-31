@@ -271,7 +271,8 @@ func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
 		return err
 	}
 	a.lost.Store(lost)
-	if err = a.fitKey(ctx); err != nil {
+	err = a.fitKey(ctx)
+	if err != nil {
 		return err
 	}
 	if a.people, err = a.openPeople(ctx, signIn); err != nil {

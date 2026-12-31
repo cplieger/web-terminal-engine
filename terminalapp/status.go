@@ -105,7 +105,7 @@ func (statusAs[C]) row(a *App) (reflect.Type, httpwire.Binding) {
 	return reflect.TypeFor[Status[C]](), httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status[C], error) {
 		all, unasked, err := a.needs.Conditions(ctx)
 		if err != nil {
-			a.log.WarnContext(ctx, "needs.first_seen.unread", "detail", "each trouble is said to stand since this start", "error", err)
+			a.log.WarnContext(ctx, "needs.first_seen.unread", "detail", "Nobody can tell since when a trouble stands, so each is said to stand since this start.", "error", err)
 		}
 		if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
 			return Status[C]{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
@@ -181,7 +181,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		}
 		s, err := db.State(ctx)
 		if err != nil && ctx.Err() == nil {
-			a.log.WarnContext(ctx, "store.state.unread", "detail", "the list of what is wrong has only what is known without it", "error", err)
+			a.log.WarnContext(ctx, "store.state.unread", "detail", "The list of what is wrong has only what is known without it.", "error", err)
 		}
 		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 	}
@@ -196,7 +196,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 	})
 	if err != nil {
 		unasked = append(unasked, settingsapi.CondUnconfirmed)
-		a.log.WarnContext(ctx, "store.state.unread", "detail", "nobody can say whether somebody has to confirm the settings", "error", err)
+		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has to confirm the settings.", "error", err)
 	}
 	return all, unasked
 }

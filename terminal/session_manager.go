@@ -645,7 +645,7 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 		h.deferStart()
 	}
 
-	m.logger.Info("session: created", "session", LogID(id), "sessions", n)
+	m.logger.Info("terminal.session.created", "session", LogID(id), "sessions", n)
 	// A new session reports idle until its process produces output; the status
 	// stream corrects that within a tick if the process died instantly.
 	return SessionInfo{
@@ -1057,7 +1057,7 @@ func (m *SessionManager) removeLocked(s *session) (ending *teardown, gen uint64)
 func (m *SessionManager) endRemoved(s *session, ending *teardown) {
 	closeRemovedHook()
 	ending.end(s.handler)
-	m.logger.Info("session: closed", "session", LogID(s.id))
+	m.logger.Info("terminal.session.closed", "session", LogID(s.id))
 }
 
 // SetSessionTitle sets a per-session client-derived automatic title, shown as
@@ -1385,7 +1385,7 @@ func (m *SessionManager) awaitReads(ctx context.Context, victims []*session) map
 		// last save nor Shutdown's deadline.
 		go func() {
 			for _, id := range busy {
-				m.logger.Warn("terminal: session reader still busy at shutdown; its record is not saved", "session", LogID(id))
+				m.logger.Warn("terminal.session.record_not_saved", "detail", "The program of a terminal still wrote at the stop, so it does not go on after the start.", "session", LogID(id))
 			}
 		}()
 	}
@@ -1983,7 +1983,7 @@ func (m *SessionManager) maybeReap() {
 		endings[i].end(s.handler)
 	}
 	for _, s := range victims { // a log that hangs holds up no end
-		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))
+		m.logger.Info("terminal.session.expired", "detail", "A terminal was closed, since no page was connected for as long as is allowed.", "session", LogID(s.id))
 	}
 }
 

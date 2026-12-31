@@ -511,7 +511,7 @@ func TestProbeAutoTitle_silentWhenTheProbeSucceeds(t *testing.T) {
 	if !p.ok || p.err != nil {
 		t.Fatalf("probe on a live session = {ok:%v err:%v}, want a successful probe", p.ok, p.err)
 	}
-	if got := buf.String(); strings.Contains(got, "automatic session title unavailable") {
+	if got := buf.String(); strings.Contains(got, "terminal.title.unavailable") {
 		t.Errorf("a successful probe logged the unavailable notice; log: %s", got)
 	}
 }

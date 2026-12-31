@@ -91,14 +91,14 @@ func TestCaptureLogsRestoresLogGlobals(t *testing.T) {
 }
 
 // TestResolveSession_GCLogsOnlyWhenSessionHadBytes verifies the GC sweep emits
-// the "gc'd idle session with received bytes" info log only when the evicted
+// the "terminal.page.forgotten" info log only when the evicted
 // session actually received input; a zero-byte session is GC'd silently. The
 // log lets operators correlate user-visible "my input vanished" reports with
 // the eviction.
 func TestResolveSession_GCLogsOnlyWhenSessionHadBytes(t *testing.T) {
 	buf := captureLogs(t)
 
-	const logMsg = "gc'd idle session with received bytes"
+	const logMsg = "terminal.page.forgotten"
 
 	// received > 0 -> the GC must log.
 	r := newClientRegistry(slog.Default())

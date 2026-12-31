@@ -79,7 +79,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 		return nil, err
 	}
 	if set := setOf(c.Gone); len(set) > 0 {
-		a.log.InfoContext(ctx, "app.env.not_read", "detail", "a setting in the app has taken the place of each; take them out of the compose file", "names", set)
+		a.log.InfoContext(ctx, "app.env.not_read", "detail", "A setting in the app has taken the place of each of these variables. Take them out of the compose file.", "names", set)
 	}
 	defer func() {
 		if err != nil {
@@ -258,7 +258,7 @@ func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
 // and the backups, one of which brings the file back. No terminal opens before that.
 func (a *App) withoutFile(ctx context.Context) error {
 	o := outageOf(a.noFile)
-	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "nothing but the sign-in and the backups works until a backup has been brought back, on the page or by the command; the files stay as they are",
+	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "Nothing but the sign-in and the backups works until a backup has been brought back, on the page or by the command. The files stay as they are.",
 		"file", a.c.ID, "error", a.noFile, "help", storecmd.Explain(a.c.Program, a.noFile))
 	a.health.broken.Store(o)
 	return a.Run(ctx, &Serving{Manager: terminal.NewSessionManager(
@@ -321,7 +321,7 @@ func (a *App) portsConfig() httpserver.PortsConfig {
 // outage serves the page that says why the app does not start, until ctx ends.
 func (a *App) outage(ctx context.Context, why error) error {
 	o := outageOf(why)
-	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "nobody can sign in until this is repaired and the app restarts; the files stay as they are",
+	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "Nobody can sign in until this is repaired and the app has started again. The files stay as they are.",
 		"data_dir", a.env.DataDir, "error", why, "help", storecmd.Explain(a.c.Program, why))
 	a.health.broken.Store(o)
 	page, err := httpserver.OutagePage(httpserver.OutageConfig{
@@ -346,7 +346,7 @@ func (a *App) outage(ctx context.Context, why error) error {
 	ports, err := httpserver.OpenPorts(ctx, &c)
 	if err != nil {
 		// The operations port and the log still say what is wrong.
-		a.log.ErrorContext(ctx, "store.outage.page_failed", "detail", "no page says what is wrong; /healthz does", "error", err)
+		a.log.ErrorContext(ctx, "store.outage.page_failed", "detail", "No page says what is wrong, but /healthz does.", "error", err)
 		<-ctx.Done()
 		a.health.draining.Store(true)
 		return nil

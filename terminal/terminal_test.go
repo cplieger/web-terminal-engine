@@ -234,7 +234,7 @@ func TestUnrecognizedControlTypeIsLogSafe(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatalf("log is not one JSON record: %v\n%q", err, buf.String())
 	}
-	if rec.Msg != "terminal: unrecognized control type" {
+	if rec.Msg != "terminal.control.unknown" {
 		t.Fatalf("logged %q, want the unrecognized-control record", rec.Msg)
 	}
 	for _, r := range unsafeRunes {
@@ -2081,7 +2081,7 @@ func TestProcessExit_logsNoPanicOnACleanExit(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	if got := buf.String(); strings.Contains(got, "onProcessExit callback panicked") {
+	if got := buf.String(); strings.Contains(got, "terminal.callback.panicked") {
 		t.Errorf("a clean exit logged a callback panic; log: %s", got)
 	}
 }
@@ -2128,7 +2128,7 @@ func TestHandleResize_firstResizeRecordsTheClientSize(t *testing.T) {
 	if !ok || cols != 100 || rows != 30 {
 		t.Errorf("OwnerSize() = (%d, %d, %v), want (100, 30, true) after the starting resize", cols, rows, ok)
 	}
-	if got := buf.String(); strings.Contains(got, "process start failed") {
+	if got := buf.String(); strings.Contains(got, "terminal.program.start_failed") {
 		t.Errorf("a successful start logged a failure; log: %s", got)
 	}
 }

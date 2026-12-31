@@ -82,7 +82,7 @@ func TestPinger_continuesBackoffBelowFailureThreshold(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	stop := p.handlePingFailure(errors.New("ping miss"), time.Second, time.Second, cancel)
+	stop := p.handlePingFailure(errors.New("terminal.ping.missed"), time.Second, time.Second, cancel)
 
 	if stop {
 		t.Errorf("handlePingFailure(1st failure): stop=true; want false (1 < %d, keep backing off)", maxConsecutiveFailures)
@@ -105,7 +105,7 @@ func TestPinger_cancelsConnectionAtFailureThreshold(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	stop := p.handlePingFailure(errors.New("ping miss"), time.Second, time.Second, cancel)
+	stop := p.handlePingFailure(errors.New("terminal.ping.missed"), time.Second, time.Second, cancel)
 
 	if !stop {
 		t.Errorf("handlePingFailure(at threshold): stop=false; want true (consecFails reached %d)", maxConsecutiveFailures)

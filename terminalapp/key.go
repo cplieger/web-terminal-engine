@@ -77,7 +77,7 @@ func madeKey(ctx context.Context, kf *sealed.KeyFile, accounts *sqlitestore.DB, 
 	if err := kf.Create(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errKeyFile, err)
 	}
-	log.InfoContext(ctx, "store.key_file.created", "detail", "it is at KEY_PATH; whoever has it and the store can read the secrets in it, so keep a copy of it apart from the backups")
+	log.InfoContext(ctx, "store.key_file.created", "detail", "The key file was made at KEY_PATH. Whoever has it and the store can read the secrets in the store, so keep a copy of it apart from the backups.")
 	return nil
 }
 

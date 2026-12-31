@@ -4,6 +4,89 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
+## Each log line has a name
+
+This applies to the Go module. The message of a log line was a sentence. Now it is a name, such as `terminal.program.started`, and a sentence for a person stands in the field `detail`. [Log lines](logs.md) lists them all.
+
+1. If an alert, a search or a test of yours looks for one of the sentences on the left, look for the name.
+2. A test that wants an old sentence to be absent passes without proving anything, so change it too.
+3. A change of the size says who asked for it in `asked_by`, and an unknown sequence says in `intermediate` what stood before its last letter. A callback that panicked has the type of the panic in `panic_type`, no longer its value in `panic`.
+
+| Before | Now |
+| --- | --- |
+| `session restore: create failed` | `terminal.restore.create_failed` |
+| `session restore: done` | `terminal.restore.done` |
+| `session restore: the set was saved under another user; no record is resumed` | `terminal.restore.other_user` |
+| `session: closed` | `terminal.session.closed` |
+| `session: create refused at the limit` | `terminal.create.limit_reached` |
+| `session: created` | `terminal.session.created` |
+| `session: reaped (no client for idle window)` | `terminal.session.expired` |
+| `terminal attach attempt` | `terminal.attach.asked` |
+| `terminal: a callback panicked` | `terminal.callback.panicked` |
+| `terminal: a connection's access ended` | `terminal.access.ended` |
+| `terminal: a page fell too far behind; it reconnects` | `terminal.page.too_slow` |
+| `terminal: automatic session title unavailable, using the command name` | `terminal.title.unavailable` |
+| `terminal: bad control frame` | `terminal.control.malformed` |
+| `terminal: client wire-protocol version is newer than server` | `terminal.page.newer` |
+| `terminal: closing on invalid UTF-8 text frame` | `terminal.message.not_utf8` |
+| `terminal: closing on unexpected text frame` | `terminal.message.unexpected` |
+| `terminal: closing on unparseable text control` | `terminal.message.unreadable` |
+| `terminal: closing on unrecognized text control before upgrade` | `terminal.message.unknown` |
+| `terminal: containment cgroup not removed` | `terminal.containment.group_not_removed` |
+| `terminal: containment could not restore subtree_control` | `terminal.containment.restore_failed` |
+| `terminal: containment enabled` | `terminal.containment.enabled` |
+| `terminal: containment kill failed` | `terminal.containment.kill_failed` |
+| `terminal: containment reclaimed escaped processes` | `terminal.leftovers.ended` |
+| `terminal: containment swept leftover session cgroups` | `terminal.containment.leftovers_removed` |
+| `terminal: containment unavailable for session` | `terminal.containment.not_used` |
+| `terminal: containment vacated cgroup root` | `terminal.containment.root_cleared` |
+| `terminal: ephemeral input before process start; dropping` | `terminal.ephemeral_input.too_early` |
+| `terminal: ephemeral input not taken` | `terminal.ephemeral_input.not_taken` |
+| `terminal: ephemeral input payload out of range` | `terminal.ephemeral_input.out_of_range` |
+| `terminal: ephemeral input throttled` | `terminal.ephemeral_input.throttled` |
+| `terminal: flush` | `terminal.frame.sent` |
+| `terminal: gc'd idle session with received bytes` | `terminal.page.forgotten` |
+| `terminal: history control before resume; ignoring` | `terminal.history.too_early` |
+| `terminal: history control but paging not declared` | `terminal.history.not_declared` |
+| `terminal: history fromAbs out of range` | `terminal.history.out_of_range` |
+| `terminal: history maxLines out of range` | `terminal.history.out_of_range` |
+| `terminal: history throttled` | `terminal.history.throttled` |
+| `terminal: input before the process started passed its cap; session ended` | `terminal.input.overflowed` |
+| `terminal: onProcessExit callback panicked` | `terminal.callback.panicked` |
+| `terminal: process exited` | `terminal.program.ended` |
+| `terminal: process start failed` | `terminal.program.start_failed` |
+| `terminal: process started` | `terminal.program.started` |
+| `terminal: program resume report not accepted` | `terminal.program_resume.refused` |
+| `terminal: pty write` | `terminal.program.write_failed` |
+| `terminal: redraw-settle hold released` | `terminal.redraw.released` |
+| `terminal: refusing client below wire-protocol compatibility floor` | `terminal.page.too_old` |
+| `terminal: resize received` | `terminal.size.changed` |
+| `terminal: resize received not applied` | `terminal.size.not_applied` |
+| `terminal: resume key missed with claimed sent bytes; signaling ledger loss` | `terminal.resume.input_unknown` |
+| `terminal: resume superseded the ledger's previous socket` | `terminal.resume.taken_over` |
+| `terminal: resume throttled` | `terminal.resume.throttled` |
+| `terminal: session cost` | `terminal.cost.measured` |
+| `terminal: session reader still busy at shutdown; its record is not saved` | `terminal.session.record_not_saved` |
+| `terminal: session reap could not end escaped processes` | `terminal.leftovers.remain` |
+| `terminal: session reap could not look at every process` | `terminal.leftovers.search_incomplete` |
+| `terminal: session reap reclaimed escaped processes` | `terminal.leftovers.ended` |
+| `terminal: session reaping unavailable for session` | `terminal.leftovers.not_searched` |
+| `terminal: session set save failed; retrying` | `terminal.list.save_failed` |
+| `terminal: session set saved again` | `terminal.list.save_recovered` |
+| `terminal: size owner …` | `terminal.size.changed` |
+| `terminal: size owner … not applied` | `terminal.size.not_applied` |
+| `terminal: start refused after close` | `terminal.program.start_too_late` |
+| `terminal: status subscriber dropped (buffer full)` | `terminal.status_stream.dropped` |
+| `terminal: status subscriber rejected (at cap)` | `terminal.status_stream.refused` |
+| `terminal: the program reads no input; dropping ephemeral input` | `terminal.ephemeral_input.not_read` |
+| `terminal: the session set's last save failed` | `terminal.list.last_save_failed` |
+| `terminal: unrecognized control type` | `terminal.control.unknown` |
+| `terminal: ws accept` | `terminal.connection.refused` |
+| `terminal: ws ping failed; closing connection` | `terminal.ping.failed` |
+| `terminal: ws ping miss; backoff` | `terminal.ping.missed` |
+| `terminal: ws ping timeout at cap` | `terminal.ping.wait_capped` |
+| `vt: unhandled CSI …` | `vt.sequence.unhandled` |
+
 ## A new terminal is answered with its short name
 
 This applies to the Go module. `terminals.create` of the package `terminalwire` answers the `alias` beside the `id`, and `SessionManager.OpenTerminal` returns a `Terminal`, where it returned the id. `POST /api/sessions` stays as it is.

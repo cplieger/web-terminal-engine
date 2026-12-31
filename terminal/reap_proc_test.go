@@ -192,7 +192,7 @@ func TestReapTeardownReclaimsTheWholeTree(t *testing.T) {
 	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left %d marked process(es) alive: %v", len(left), left)
 	}
-	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN logged for a session that had survivors")
 	}
@@ -214,7 +214,7 @@ func TestReapTeardownIsSilentWhenTheTreeEndedItself(t *testing.T) {
 
 	s.teardown()
 
-	if _, ok := rec.find("terminal: session reap reclaimed escaped processes"); ok {
+	if _, ok := rec.find("terminal.leftovers.ended"); ok {
 		t.Fatal("a tree that exited on its own must not produce a reclaim WARN")
 	}
 }
@@ -238,7 +238,7 @@ func TestReapTeardownEscalatesToKillForASIGTERMIgnorer(t *testing.T) {
 	if left := s.members(); len(left) != 0 {
 		t.Fatalf("a SIGTERM-ignoring tree survived teardown: %v", left)
 	}
-	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN for an escalated teardown")
 	}
@@ -266,7 +266,7 @@ func TestReapTeardownKillsChildrenForkedAfterItsScan(t *testing.T) {
 	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left %d marked process(es) a forking survivor spawned after a scan: %v", len(left), left)
 	}
-	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN for an escalated teardown")
 	}
@@ -294,7 +294,7 @@ func TestReapTeardownKillsWhatASIGTERMHandlerForks(t *testing.T) {
 	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown returned with the SIGTERM handler's child alive: %v", left)
 	}
-	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN for an escalated teardown")
 	}
@@ -325,7 +325,7 @@ func TestReapTeardownSIGTERMsAChildBornInTheSettleWindow(t *testing.T) {
 	if left := s.members(); len(left) != 0 {
 		t.Fatalf("teardown left marked process(es): %v", left)
 	}
-	attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN for an escalated teardown")
 	}
@@ -359,7 +359,7 @@ func TestReapKillRetriesAFailedSend(t *testing.T) {
 	if _, ok := forced[pid]; !ok || len(forced) != 1 {
 		t.Errorf("forced = %v, want only %d, whose second send succeeded", forced, pid)
 	}
-	if _, ok := rec.find("terminal: session reap could not end escaped processes"); ok {
+	if _, ok := rec.find("terminal.leftovers.remain"); ok {
 		t.Error("logged a failure for a process the retry ended")
 	}
 }
@@ -380,7 +380,7 @@ func TestReapKillLogsWhatItCouldNotEnd(t *testing.T) {
 	if got := termReclaimed([]int{pid}, forced); got != 0 {
 		t.Errorf("termReclaimed = %d, want 0 for a member still alive", got)
 	}
-	attrs, ok := rec.find("terminal: session reap could not end escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.remain")
 	if !ok {
 		t.Fatal("no WARN for a member that outlived every round")
 	}
@@ -410,7 +410,7 @@ func TestReapKillReportsAMemberThatOutlivesAnAcceptedKill(t *testing.T) {
 	if sends != reapKillRounds {
 		t.Errorf("sends = %d, want one in each of %d rounds: a new member can have a killed one's pid", sends, reapKillRounds)
 	}
-	attrs, ok := rec.find("terminal: session reap could not end escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.remain")
 	if !ok {
 		t.Fatal("no WARN for a member still alive after its kill was accepted")
 	}
@@ -761,7 +761,7 @@ func TestReapTeardownIsIdempotentUnderConcurrency(t *testing.T) {
 	rec.mu.Lock()
 	count := 0
 	for _, r := range rec.records {
-		if r.Message == "terminal: session reap reclaimed escaped processes" {
+		if r.Message == "terminal.leftovers.ended" {
 			count++
 		}
 	}
@@ -815,7 +815,7 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 		if left := s.members(); len(left) != 0 {
 			t.Fatalf("teardown left %d marked process(es) alive: %v", len(left), left)
 		}
-		attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+		attrs, ok := rec.find("terminal.leftovers.ended")
 		if !ok {
 			t.Fatal("no reclaim WARN logged for a session that had a survivor")
 		}
@@ -850,7 +850,7 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 		if left := s.members(); len(left) != 0 {
 			t.Fatalf("a SIGTERM-ignoring tree survived teardown: %v", left)
 		}
-		attrs, ok := rec.find("terminal: session reap reclaimed escaped processes")
+		attrs, ok := rec.find("terminal.leftovers.ended")
 		if !ok {
 			t.Fatal("no reclaim WARN logged for an escalated teardown")
 		}
@@ -870,7 +870,7 @@ func TestReapTeardownWarnSplitsTermFromKill(t *testing.T) {
 // and silence would say that nothing was left. Serial: the limit is the whole
 // test process's.
 func TestReapSaysWhenItCouldNotLook(t *testing.T) {
-	const msg = "terminal: session reap could not look at every process"
+	const msg = "terminal.leftovers.search_incomplete"
 	clean, cleanRec := newTestReap(t)
 	clean.teardown()
 	if attrs, ok := cleanRec.find(msg); ok {

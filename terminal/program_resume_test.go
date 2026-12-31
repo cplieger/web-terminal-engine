@@ -264,7 +264,7 @@ func TestProgramResume_tokenNeverLogged(t *testing.T) {
 	if strings.Contains(out, tok) {
 		t.Fatal("the token reached the log")
 	}
-	if !strings.Contains(out, "program resume report not accepted") {
+	if !strings.Contains(out, "terminal.program_resume.refused") {
 		t.Errorf("no debug line for the refused reports; log:\n%s", out)
 	}
 }

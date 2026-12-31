@@ -72,7 +72,7 @@ func NewContainment(root CgroupRoot, prefix string, log *slog.Logger) (*Containm
 		return nil, fmt.Errorf("%w: %w", errContainmentUnsupported, err)
 	}
 
-	log.Info("terminal: containment enabled",
+	log.Info("terminal.containment.enabled", "detail", "The programs of each terminal get a group of their own in the kernel.",
 		"root", rootDir, "prefix", prefix,
 		"controllers", readTrim(filepath.Join(rootDir, "cgroup.subtree_control")))
 	return c, nil
@@ -147,7 +147,7 @@ func (c *Containment) vacateRoot() error {
 		return fmt.Errorf("could not vacate %d process(es) from the cgroup root", failed)
 	}
 	if moved > 0 {
-		c.log.Debug("terminal: containment vacated cgroup root", "moved", moved, "into", serverDir)
+		c.log.Debug("terminal.containment.root_cleared", "moved", moved, "into", serverDir)
 	}
 	return nil
 }
@@ -168,7 +168,7 @@ func (c *Containment) delegate() error {
 func (c *Containment) undelegate() {
 	f := filepath.Join(c.root, "cgroup.subtree_control")
 	if err := os.WriteFile(f, []byte("-memory -pids"), 0o600); err != nil {
-		c.log.Debug("terminal: containment could not restore subtree_control", "error", err)
+		c.log.Debug("terminal.containment.restore_failed", "error", err)
 	}
 }
 
@@ -271,7 +271,7 @@ func (c *Containment) sweep() {
 		}
 	}
 	if removed > 0 {
-		c.log.Info("terminal: containment swept leftover session cgroups", "count", removed)
+		c.log.Info("terminal.containment.leftovers_removed", "detail", "Groups of terminals from before the start were removed.", "count", removed)
 	}
 }
 
@@ -558,7 +558,7 @@ func (s *sessionCgroup) teardownOnce() {
 	}
 
 	if err := s.killAll(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		s.log.Warn("terminal: containment kill failed", "session", LogID(s.id), "error", err)
+		s.log.Warn("terminal.containment.kill_failed", "detail", "The kernel could not end the programs of this terminal, so they are looked for another way.", "session", LogID(s.id), "error", err)
 	}
 	s.waitDrained(containGrace)
 	s.remove()
@@ -567,7 +567,7 @@ func (s *sessionCgroup) teardownOnce() {
 		// Only fires when containment reclaimed something. term_reclaimed means a
 		// well-behaved process nobody had signalled; kill_forced means something
 		// was still alive when SIGTERM's window closed.
-		s.log.Warn("terminal: containment reclaimed escaped processes",
+		s.log.Warn("terminal.leftovers.ended", "detail", "Programs that had left their terminal were ended with it.",
 			"session", LogID(s.id),
 			"survivors", survivors,
 			"term_reclaimed", termReclaimed(termed, forced),
@@ -581,7 +581,7 @@ func (s *sessionCgroup) remove() {
 	if err := removeCgroupTree(s.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Not expected: a zombie does not hold a cgroup, and sub-cgroups are
 		// removed depth-first. Leave it for the next startup sweep.
-		s.log.Debug("terminal: containment cgroup not removed", "session", LogID(s.id), "error", err)
+		s.log.Debug("terminal.containment.group_not_removed", "session", LogID(s.id), "error", err)
 	}
 }
 

@@ -102,7 +102,7 @@ func (h *Handler) callback(name string, fn func()) {
 	callback(name, fn, func(attrs ...any) { h.cfg.logger.Error(callbackPanicked, attrs...) })
 }
 
-const callbackPanicked = "terminal: a callback panicked"
+const callbackPanicked = "terminal.callback.panicked"
 
 // callback runs an app's function on a goroutine of the engine's, where a panic would
 // end the whole server, and hands report the attributes of one, never its value.
@@ -173,7 +173,7 @@ func (h *Handler) cutOff(state *clientState) {
 func (h *Handler) endAccess(access context.Context, ws *websocket.Conn, state *clientState) {
 	h.cutOff(state)
 	if code, reason := h.closeFor(access); code == statusAccessEnded {
-		h.cfg.logger.Info("terminal: a connection's access ended")
+		h.cfg.logger.Info("terminal.access.ended", "detail", "The sign-in behind a connection has ended, so the connection is closed.")
 		ws.Close(code, reason) // #nosec G104 -- best-effort
 	}
 }

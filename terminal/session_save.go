@@ -194,7 +194,7 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 	}
 	if s.failing {
 		s.failing = false
-		s.logger.Info("terminal: session set saved again")
+		s.logger.Info("terminal.list.save_recovered")
 	}
 	s.last = data
 	for _, p := range job.pubs {
@@ -215,7 +215,7 @@ func (s *sessionSaver) commit(gen uint64, job *saveJob, final bool) error {
 // working, then at Debug until one succeeds; the last save at Warn.
 func (s *sessionSaver) logFailure(err error, final bool) {
 	if final {
-		s.logger.Warn("terminal: the session set's last save failed", "error", err)
+		s.logger.Warn("terminal.list.last_save_failed", "detail", "The list of the open terminals could not be saved at the stop. The next start brings back what was saved before.", "error", err)
 		return
 	}
 	level := slog.LevelWarn
@@ -223,7 +223,7 @@ func (s *sessionSaver) logFailure(err error, final bool) {
 		level = slog.LevelDebug
 	}
 	s.failing = true
-	s.logger.Log(s.ctx, level, "terminal: session set save failed; retrying", "error", err)
+	s.logger.Log(s.ctx, level, "terminal.list.save_failed", "detail", "The list of the open terminals could not be saved. It is tried again.", "error", err)
 }
 
 // awaitSaved blocks until a save covering gen returned nil, ctx expires or

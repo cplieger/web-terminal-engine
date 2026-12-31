@@ -136,7 +136,7 @@ func (h *Handler) makeUp(ws *websocket.Conn, state *clientState, m *missed) {
 	if m.frame || m.clipboard != nil {
 		h.awaitRedraw()
 		if !h.catchUp(ws, state, m) {
-			h.cfg.logger.Info("terminal: a page fell too far behind; it reconnects")
+			h.cfg.logger.Info("terminal.page.too_slow", "detail", "A page does not keep up with what the program writes. It connects again.")
 			// The turn stays taken meanwhile: a frame now would hide the lines it lacks.
 			_ = ws.Close(websocket.StatusTryAgainLater, "too far behind")
 			return

@@ -282,7 +282,7 @@ func TestSessionSetSave_lastSaveFailureIsNotRetried(t *testing.T) {
 		t.Fatalf("Shutdown = %v, want ErrSaveUnfinished", err)
 	}
 	logged := buf.String()
-	if !strings.Contains(logged, "last save failed") || strings.Contains(logged, "retrying") {
+	if !strings.Contains(logged, "terminal.list.last_save_failed") || strings.Contains(logged, "terminal.list.save_failed") {
 		t.Errorf("log = %q; want the last save's failure, not a retry", logged)
 	}
 }

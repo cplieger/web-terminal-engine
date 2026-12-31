@@ -815,7 +815,7 @@ func TestNewSessionManager_logsThroughTheSuppliedLogger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if got := buf.String(); !strings.Contains(got, "session: created") {
+	if got := buf.String(); !strings.Contains(got, "terminal.session.created") {
 		t.Errorf("the supplied logger received %q, want it to carry the session-created line for %s", got, LogID(id))
 	}
 }

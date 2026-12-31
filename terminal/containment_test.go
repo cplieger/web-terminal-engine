@@ -265,10 +265,10 @@ func TestUncontainedSessionIsSilent(t *testing.T) {
 	// Long enough that a live sampler at 10ms would have logged many times.
 	time.Sleep(250 * time.Millisecond)
 
-	if got := buf.String(); strings.Contains(got, "containment unavailable for session") {
+	if got := buf.String(); strings.Contains(got, "terminal.containment.not_used") {
 		t.Errorf("an unconfigured handler reported containment unavailable; log: %s", got)
 	}
-	if got := buf.String(); strings.Contains(got, "terminal: session cost") {
+	if got := buf.String(); strings.Contains(got, "terminal.cost.measured") {
 		t.Errorf("an uncontained session logged a cost line; log: %s", got)
 	}
 }

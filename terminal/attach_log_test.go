@@ -16,7 +16,7 @@ import (
 // The attach line's message and LogID's cut are contracts operators' log
 // queries key on, so they are spelled here, not read from the code.
 const (
-	wantAttachMsg = "terminal attach attempt"
+	wantAttachMsg = "terminal.attach.asked"
 	// attachSessionID is long enough that LogID must cut it.
 	attachSessionID = "0123456789abcdef0123456789abcdef" // gitleaks:allow
 	// wantAttachSession is LogID's documented cut: 8 bytes and an ellipsis.

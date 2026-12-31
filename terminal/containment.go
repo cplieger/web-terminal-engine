@@ -117,7 +117,7 @@ func (h *Handler) costSampleLoop(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			mem, tasks, procs := h.contain.current()
-			h.cfg.logger.Info("terminal: session cost",
+			h.cfg.logger.Info("terminal.cost.measured",
 				"session", LogID(h.cfg.containmentID),
 				"mem_bytes", mem,
 				"procs", procs,
@@ -136,7 +136,7 @@ func (h *Handler) beginContainment(cmd *exec.Cmd) *sessionCgroup {
 	}
 	sc, err := h.cfg.containment.create(h.cfg.containmentID)
 	if err != nil {
-		h.cfg.logger.Warn("terminal: containment unavailable for session",
+		h.cfg.logger.Warn("terminal.containment.not_used", "detail", "The programs of this terminal are found another way when it ends.",
 			"session", LogID(h.cfg.containmentID), "error", err)
 		return nil
 	}

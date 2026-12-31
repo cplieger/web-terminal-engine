@@ -29,25 +29,25 @@ const (
 // keystrokes the server never received.
 func (h *Handler) ephemeralInputControl(state *clientState, c *controlMsg) {
 	if c.Data == "" || len(c.Data) > maxEphemeralInputBytes {
-		h.cfg.logger.Debug("terminal: ephemeral input payload out of range", "bytes", len(c.Data))
+		h.cfg.logger.Debug("terminal.ephemeral_input.out_of_range", "bytes", len(c.Data))
 		return
 	}
 	if !state.ephemeral.Take(time.Now()) {
-		h.cfg.logger.Warn("terminal: ephemeral input throttled")
+		h.cfg.logger.Warn("terminal.ephemeral_input.throttled", "detail", "A page sends more reports of the mouse than are taken in this time.")
 		return
 	}
 	if !h.started.Load() {
 		// Dropped, not queued as input is: a mouse report describes a screen that
 		// does not exist before the process starts.
-		h.cfg.logger.Debug("terminal: ephemeral input before process start; dropping")
+		h.cfg.logger.Debug("terminal.ephemeral_input.too_early", "detail", "A report of the mouse or the focus was dropped, since the program had not started.")
 		return
 	}
 	if h.registry.input.busy() {
-		h.cfg.logger.Debug("terminal: the program reads no input; dropping ephemeral input")
+		h.cfg.logger.Debug("terminal.ephemeral_input.not_read", "detail", "A report of the mouse or the focus was dropped, since the program reads no input.")
 		return
 	}
 	if applied, err := h.registry.ApplyUncounted(state, []byte(c.Data)); err != nil || !applied {
-		h.cfg.logger.Debug("terminal: ephemeral input not taken", "displaced", err == nil)
+		h.cfg.logger.Debug("terminal.ephemeral_input.not_taken", "displaced", err == nil)
 		return
 	}
 	if h.registry.Claim(state) {

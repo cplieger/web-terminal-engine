@@ -371,13 +371,13 @@ func TestWirePairNamesTheBehindHalf(t *testing.T) {
 }
 
 // TestResumeControl_warnsOnlyAboveTheServerVersion pins which declared client
-// revision draws the "newer than server" warning. The hint on that line tells
+// revision draws the "terminal.page.newer" warning. The hint on that line tells
 // the operator to upgrade the SERVER, so it has to fire only when the client
 // really is ahead: when every client matches the server it would
 // otherwise appear on every single attach and permanently point at the wrong
 // component.
 func TestResumeControl_warnsOnlyAboveTheServerVersion(t *testing.T) {
-	const warning = "terminal: client wire-protocol version is newer than server"
+	const warning = "terminal.page.newer"
 	tests := []struct {
 		name     string
 		version  int

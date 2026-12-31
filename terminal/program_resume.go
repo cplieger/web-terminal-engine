@@ -441,7 +441,7 @@ func (r *resumeRecords) apply(bodies []string, now time.Time, open bool) (change
 // logRefused logs the reasons apply returned. It holds no lock.
 func (r *resumeRecords) logRefused(refused []string) {
 	for _, reason := range refused {
-		r.log.Debug("terminal: program resume report not accepted",
+		r.log.Debug("terminal.program_resume.refused",
 			"session", LogID(r.session), "reason", reason)
 	}
 }

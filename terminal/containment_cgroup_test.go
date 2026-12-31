@@ -165,7 +165,7 @@ func TestContainmentReclaimsSetsidEscapee(t *testing.T) {
 	if _, err := os.Stat(sc.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("cgroup %s still exists after teardown (%v)", sc.dir, err)
 	}
-	attrs, ok := rec.find("terminal: containment reclaimed escaped processes")
+	attrs, ok := rec.find("terminal.leftovers.ended")
 	if !ok {
 		t.Fatal("no reclaim WARN logged for a session that had a survivor")
 	}
@@ -219,7 +219,7 @@ func TestContainmentEscalation(t *testing.T) {
 		if !waitGone(victim.Process.Pid, waitPatience) {
 			t.Fatalf("victim %d survived teardown", victim.Process.Pid)
 		}
-		attrs, ok := rec.find("terminal: containment reclaimed escaped processes")
+		attrs, ok := rec.find("terminal.leftovers.ended")
 		if !ok {
 			t.Fatal("expected a reclaim WARN")
 		}
@@ -354,7 +354,7 @@ func TestContainmentReclaimsSubCgroup(t *testing.T) {
 	if _, err := os.Stat(sc.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("session cgroup %s not removed (%v): rmdir is not recursive, so the sub-cgroup must be removed first", sc.dir, err)
 	}
-	if _, ok := rec.find("terminal: containment reclaimed escaped processes"); !ok {
+	if _, ok := rec.find("terminal.leftovers.ended"); !ok {
 		t.Error("no reclaim WARN for a survivor in a sub-cgroup: the survivor count is not seeing the subtree")
 	}
 }

@@ -64,7 +64,7 @@ func TestProgramResume_parkedLoggerKeepsTheSavedRecord(t *testing.T) {
 	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
 	t.Cleanup(func() { shutdownManager(t, m) })
 	dir := t.TempDir()
-	ph := newParkingHandler("program resume report not accepted")
+	ph := newParkingHandler("terminal.program_resume.refused")
 	info, err := m.CreateWith(CreateSpec{Alias: "alias-r", Build: func(id SessionID) *Handler {
 		h := NewHandler([]string{"/bin/sh", "-c", reportFn + `report "argv=$(printf prog | base64)"
 while [ ! -e go ]; do sleep 0.05; done
@@ -114,7 +114,7 @@ exec sleep 60`},
 // reader still busy at shutdown goes to a parked logger; Shutdown still
 // saves and returns at its deadline.
 func TestSessionManager_parkedLoggerDoesNotHoldShutdown(t *testing.T) {
-	ph := newParkingHandler("session reader still busy at shutdown")
+	ph := newParkingHandler("terminal.session.record_not_saved")
 	l := newSaveLog()
 	m := NewSessionManager(catFactory, WithManagerLogger(slog.New(ph)), WithSessionSetSave(l.save, nil))
 	t.Cleanup(func() { shutdownManager(t, m) })

@@ -575,14 +575,14 @@ func setDefaultLogger(t *testing.T, h slog.Handler) {
 }
 
 // TestUnhandledCSILogs verifies an unhandled CSI final byte emits the
-// "unhandled CSI" log line.
+// "vt.sequence.unhandled" log line.
 func TestUnhandledCSILogs(t *testing.T) {
 	var buf bytes.Buffer
 	setDefaultLogger(t, slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	s := New(5, 5)
 	s.dispatchCSI('W') // 'W' is unhandled -> default branch
-	if !strings.Contains(buf.String(), "unhandled CSI") {
+	if !strings.Contains(buf.String(), "vt.sequence.unhandled") {
 		t.Errorf("dispatchCSI('W') log = %q, want it to contain \"unhandled CSI\"", buf.String())
 	}
 }

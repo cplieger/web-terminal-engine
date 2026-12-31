@@ -1149,7 +1149,7 @@ func (h *Handler) finishEndBeforeStart(cause error) {
 		// panic must not take down, as the process monitor does not.
 		defer func() {
 			if r := recover(); r != nil {
-				h.cfg.logger.Error("terminal: onProcessExit callback panicked", "panic", r)
+				h.cfg.logger.Error(callbackPanicked, "callback", "process_exit", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		h.cfg.onProcessExit(cause)
@@ -1191,7 +1191,7 @@ func (h *Handler) queueBeforeStart(state *clientState, msg []byte) (started, app
 		h.latchEndBeforeStartLocked(errInputOverflow, EndReasonInputOverflow) {
 		h.mu.Unlock()
 		inputOverflowHook()
-		h.cfg.logger.Warn("terminal: input before the process started passed its cap; session ended",
+		h.cfg.logger.Warn("terminal.input.overflowed", "detail", "Too much was typed before the program started, so the terminal was closed.",
 			"cap_bytes", maxPendingInput)
 		h.finishEndBeforeStart(errInputOverflow)
 		return false, false, errHandlerClosed
@@ -1261,10 +1261,10 @@ var errInputOverflow = errors.New("terminal: input before the process started pa
 // Close is the expected end of a session, not a failure.
 func (h *Handler) logStartFailure(err error) {
 	if errors.Is(err, errHandlerClosed) {
-		h.cfg.logger.Debug("terminal: start refused after close")
+		h.cfg.logger.Debug("terminal.program.start_too_late", "detail", "The terminal was closed before its program started.")
 		return
 	}
-	h.cfg.logger.Error("terminal: process start failed", "error", err)
+	h.cfg.logger.Error("terminal.program.start_failed", "detail", "The program could not be started, so the terminal closes.", "error", err)
 }
 
 // ensureStarted spawns the process if not already running, sized at
@@ -1332,7 +1332,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 	// Captured once: the monitor below needs it after cmd.Wait, where reading
 	// cmd.Process would race the exec package's own bookkeeping.
 	pid := cmd.Process.Pid
-	h.cfg.logger.Info("terminal: process started",
+	h.cfg.logger.Info("terminal.program.started",
 		"pid", pid, "command", loggedCommand, "cols", cols, "rows", rows)
 
 	// PTY reader goroutine — feeds VT screen and notifies clients.
@@ -1388,7 +1388,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 			h.closePTYLocked()
 			h.mu.Unlock()
 			if r := recover(); r != nil {
-				h.cfg.logger.Error("terminal: onProcessExit callback panicked", "panic", r)
+				h.cfg.logger.Error(callbackPanicked, "callback", "process_exit", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		// Containment teardown runs only here, Close's path included (its cancel
@@ -1400,7 +1400,7 @@ func (h *Handler) ensureStarted(cols, rows int) error {
 		// are cgroup high-water marks; tasks_peak counts TIDs (pids.peak), and
 		// both are 0 with containment off.
 		memPeak, tasksPeak := h.contain.peaks()
-		h.cfg.logger.Info("terminal: process exited",
+		h.cfg.logger.Info("terminal.program.ended",
 			"pid", pid, "error", werr,
 			"mem_peak_bytes", memPeak, "tasks_peak", tasksPeak)
 		if h.cfg.onProcessExit != nil {
@@ -1967,7 +1967,7 @@ func (h *Handler) sweepAcks() {
 // flushLoop with h.mu NOT held.
 func (h *Handler) dispatchFrame(frame *flushFrame) {
 	if len(frame.changed) > 0 || len(frame.scrollLines) > 0 {
-		h.cfg.logger.Debug("terminal: flush",
+		h.cfg.logger.Debug("terminal.frame.sent",
 			"changed", len(frame.changed),
 			"scroll_lines", len(frame.scrollLines),
 			"clients", len(frame.clients))
@@ -2231,7 +2231,7 @@ type controlMsg struct {
 func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	ws, err := acceptWS(w, r, h.cfg.originPolicy, h.cfg.errs)
 	if err != nil {
-		h.cfg.logger.Warn("terminal: ws accept", "error", err)
+		h.cfg.logger.Warn("terminal.connection.refused", "error", err)
 		return
 	}
 	ws.SetReadLimit(wsReadLimit)
@@ -2358,7 +2358,7 @@ func (h *Handler) handleBinaryFrame(ctx context.Context, ws *websocket.Conn, sta
 		if errors.Is(err, errHandlerClosed) {
 			h.logStartFailure(err)
 		} else {
-			h.cfg.logger.Debug("terminal: pty write", "error", err)
+			h.cfg.logger.Debug("terminal.program.write_failed", "detail", "What was typed did not reach the program.", "error", err)
 		}
 		return armed, false
 	}
@@ -2385,7 +2385,7 @@ func (h *Handler) handleTextControl(ws *websocket.Conn, state *clientState, msg 
 		// RFC 6455 §5.6 requires valid UTF-8 in text messages and
 		// coder/websocket does not validate it; Go's encoding/json would
 		// silently replace invalid sequences, so reject explicitly.
-		h.cfg.logger.Warn("terminal: closing on invalid UTF-8 text frame", "bytes", len(msg))
+		h.cfg.logger.Warn("terminal.message.not_utf8", "detail", "A page sent something that is no UTF-8 text. The connection is closed.", "bytes", len(msg))
 		_ = ws.Close(websocket.StatusInvalidFramePayloadData, "control frames must be valid UTF-8")
 		return armed, latched, true
 	}
@@ -2393,7 +2393,7 @@ func (h *Handler) handleTextControl(ws *websocket.Conn, state *clientState, msg 
 		// No v3 peer ever sends text, so pre-arm (or empty) text is a
 		// protocol violation; closing is the only response that cannot
 		// poison the framing state.
-		h.cfg.logger.Warn("terminal: closing on unexpected text frame", "armed", armed, "bytes", len(msg))
+		h.cfg.logger.Warn("terminal.message.unexpected", "detail", "A page sent text where none belongs. The connection is closed.", "armed", armed, "bytes", len(msg))
 		_ = ws.Close(websocket.StatusUnsupportedData, "unexpected text frame")
 		return armed, latched, true
 	}
@@ -2402,7 +2402,7 @@ func (h *Handler) handleTextControl(ws *websocket.Conn, state *clientState, msg 
 	case d.closed:
 		return armed, latched, true
 	case !d.parsed:
-		h.cfg.logger.Warn("terminal: closing on unparseable text control", "bytes", len(msg))
+		h.cfg.logger.Warn("terminal.message.unreadable", "detail", "A page sent something that cannot be read. The connection is closed.", "bytes", len(msg))
 		_ = ws.Close(websocket.StatusUnsupportedData, "unparseable control frame")
 		return armed, latched, true
 	case d.known:
@@ -2413,7 +2413,7 @@ func (h *Handler) handleTextControl(ws *websocket.Conn, state *clientState, msg 
 	case !latched:
 		// Require a recognized control to latch typed framing. Unknown types
 		// are ignored only after the latch.
-		h.cfg.logger.Warn("terminal: closing on unrecognized text control before upgrade")
+		h.cfg.logger.Warn("terminal.message.unknown", "detail", "A page sent something that this server does not know. The connection is closed.")
 		_ = ws.Close(websocket.StatusUnsupportedData, "unrecognized control before upgrade")
 		return armed, latched, true
 	}
@@ -2436,7 +2436,7 @@ type controlDisposition struct {
 func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *controlMsg, d controlDisposition, onResumeServed func()) controlDisposition {
 	d.known = true
 	if c.ProtocolVersion != 0 && c.ProtocolVersion < minSupportedClientWireVersion {
-		h.cfg.logger.Warn("terminal: refusing client below wire-protocol compatibility floor",
+		h.cfg.logger.Warn("terminal.page.too_old", "detail", "The page is older than this server can speak to.",
 			"client", c.ProtocolVersion, "server", wireProtocolVersion,
 			"min_supported", minSupportedClientWireVersion,
 			"hint", "reload or upgrade the client")
@@ -2448,7 +2448,7 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	// A higher revision may retain this server's compatible baseline, so it
 	// warns but is not refused. Version-silent clients remain tolerated.
 	if c.ProtocolVersion > wireProtocolVersion {
-		h.cfg.logger.Warn("terminal: client wire-protocol version is newer than server",
+		h.cfg.logger.Warn("terminal.page.newer", "detail", "The page is newer than this server.",
 			"client", c.ProtocolVersion, "server", wireProtocolVersion,
 			"min_supported", minSupportedClientWireVersion,
 			"hint", "upgrade the server if terminal behavior is incorrect")
@@ -2459,7 +2459,7 @@ func (h *Handler) resumeControl(ws *websocket.Conn, state *clientState, c *contr
 	if !state.resume.Take(time.Now()) {
 		// An over-limit resume is dropped with no resumeAck, indistinguishable
 		// from network loss; the v4 framing latch above stays armed.
-		h.cfg.logger.Warn("terminal: resume throttled",
+		h.cfg.logger.Warn("terminal.resume.throttled", "detail", "A page asks for more than is given in this time.",
 			"session_id", LogID(c.SessionID))
 		return d
 	}
@@ -2511,14 +2511,14 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 	// resume first and controls are FIFO).
 	// A read-only socket resumes without a ledger.
 	if state.session.Load() == nil && !state.resumed.Load() {
-		h.cfg.logger.Debug("terminal: history control before resume; ignoring")
+		h.cfg.logger.Debug("terminal.history.too_early")
 		return
 	}
 	if !h.historyPagingDeclared() {
 		// Not advertised for this ring depth, so a client should never have
 		// sent one. Debug rather than Warn: a stale bundle is a pairing
 		// artifact, not abuse.
-		h.cfg.logger.Debug("terminal: history control but paging not declared",
+		h.cfg.logger.Debug("terminal.history.not_declared",
 			"scrollback_capacity", h.cfg.scrollbackCapacity)
 		return
 	}
@@ -2530,15 +2530,15 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 	// itself the overflow it exists to reject, so `end` below is exact in both
 	// languages.
 	if c.MaxLines < 1 || c.MaxLines > historyPageSize {
-		h.cfg.logger.Debug("terminal: history maxLines out of range", "max_lines", c.MaxLines)
+		h.cfg.logger.Debug("terminal.history.out_of_range", "max_lines", c.MaxLines)
 		return
 	}
 	if c.FromAbs < 0 || c.FromAbs > jsonx.MaxSafeInteger-c.MaxLines {
-		h.cfg.logger.Debug("terminal: history fromAbs out of range", "from_abs", c.FromAbs)
+		h.cfg.logger.Debug("terminal.history.out_of_range", "from_abs", c.FromAbs)
 		return
 	}
 	if !state.history.Take(time.Now()) {
-		h.cfg.logger.Warn("terminal: history throttled")
+		h.cfg.logger.Warn("terminal.history.throttled", "detail", "A page asks for more than is given in this time.")
 		return
 	}
 
@@ -2585,7 +2585,7 @@ func (h *Handler) historyControl(ws *websocket.Conn, state *clientState, c *cont
 func (h *Handler) handleControl(ws *websocket.Conn, state *clientState, payload []byte, onResumeServed func()) controlDisposition {
 	var c controlMsg
 	if err := json.Unmarshal(payload, &c); err != nil {
-		h.cfg.logger.Debug("terminal: bad control frame", "error", err, "bytes", len(payload))
+		h.cfg.logger.Debug("terminal.control.malformed", "error", err, "bytes", len(payload))
 		return controlDisposition{}
 	}
 	d := controlDisposition{parsed: true}
@@ -2621,7 +2621,7 @@ func (h *Handler) handleControl(ws *websocket.Conn, state *clientState, payload 
 		// framing in the read loop; nothing else to do.
 		d.known = true
 	default:
-		h.cfg.logger.Debug("terminal: unrecognized control type",
+		h.cfg.logger.Debug("terminal.control.unknown", "detail", "A page sent a message that this server does not know. It is passed over.",
 			"type", textsafe.SanitizeSingleLineBounded(c.Type, maxLoggedControlTypeBytes))
 	}
 	return d
@@ -2737,7 +2737,7 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 		ack, created, displaced = h.registry.ResolveSession(state, sessionID)
 	}
 	if displaced != nil {
-		h.cfg.logger.Info("terminal: resume superseded the ledger's previous socket",
+		h.cfg.logger.Info("terminal.resume.taken_over", "detail", "The page has a new connection, so its old one is closed.",
 			"session_id", LogID(sessionID))
 		// Close waits on the displaced socket's close handshake, which must not
 		// block this resume.
@@ -2754,7 +2754,7 @@ func (h *Handler) handleResume(ws *websocket.Conn, state *clientState, sessionID
 		// The client half of the event gcIdleSessions logged server-side;
 		// together the two lines make a forgotten-ledger incident correlatable
 		// end to end.
-		h.cfg.logger.Info("terminal: resume key missed with claimed sent bytes; signaling ledger loss",
+		h.cfg.logger.Info("terminal.resume.input_unknown", "detail", "The page is told that its last input may not have arrived.",
 			"session_id", LogID(sessionID), "sent_bytes", sentBytes)
 	}
 
@@ -2962,7 +2962,7 @@ func (h *Handler) armRedrawSettle(now time.Time) {
 // Caller holds h.mu.
 func (h *Handler) disarmRedrawSettle(reason string) {
 	h.redrawSettleUntil = time.Time{}
-	h.cfg.logger.Debug("terminal: redraw-settle hold released", "reason", reason, "rearms", h.redrawRearms)
+	h.cfg.logger.Debug("terminal.redraw.released", "reason", reason, "rearms", h.redrawRearms)
 }
 
 // redrawHoldUntil returns the moment the redraw-settle hold could next change
@@ -3019,7 +3019,7 @@ func (h *Handler) resizeToOwner(reason string) {
 		// The PTY keeps the winsize it had, so the child never learns the new one
 		// and keeps painting at the width it last read. Moving the screen anyway
 		// would lay that output out at a width it was not written for.
-		h.cfg.logger.Warn("terminal: "+reason+" not applied",
+		h.cfg.logger.Warn("terminal.size.not_applied", "detail", "The program keeps the size it had.", "asked_by", reason,
 			"error", err,
 			"cols", h.screen.Width, "rows", h.screen.Height,
 			"requested_cols", cols, "requested_rows", rows)
@@ -3027,7 +3027,7 @@ func (h *Handler) resizeToOwner(reason string) {
 	}
 	h.resizeScreenLocked(rows, cols)
 	h.armRedrawSettle(time.Now())
-	h.cfg.logger.Info("terminal: "+reason, "rows", rows, "cols", cols)
+	h.cfg.logger.Info("terminal.size.changed", "asked_by", reason, "rows", rows, "cols", cols)
 	h.sizeEstablished = true
 	h.builder.RepaintWindow()
 	// The resize hold suppresses passes until the app's redraw settles; the

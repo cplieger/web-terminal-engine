@@ -750,7 +750,7 @@ func (m *SessionManager) broadcast(ev *statusEvent) {
 		if !q.offer(ev) {
 			// The handler goroutine writes what the queue still holds, sees it
 			// closed and unsubscribes (a no-op once removed here).
-			m.logger.Warn("terminal: status subscriber dropped (buffer full)", "buffer", subscriberBuffer)
+			m.logger.Warn("terminal.status_stream.dropped", "detail", "A page does not read the stream fast enough. It connects again.", "buffer", subscriberBuffer)
 			delete(m.subs, q)
 			q.close()
 		}
@@ -869,7 +869,7 @@ func (m *SessionManager) EventsHandler() http.Handler {
 		// queued (delivered after it) rather than missed.
 		q, ok := m.subscribe()
 		if !ok {
-			m.logger.Warn("terminal: status subscriber rejected (at cap)", "max_subscribers", maxSubscribers)
+			m.logger.Warn("terminal.status_stream.refused", "detail", "As many pages read the stream as may.", "max_subscribers", maxSubscribers)
 			m.errs(w, r, http.StatusServiceUnavailable, codeSessionEventsFull, "too many subscribers")
 			return
 		}

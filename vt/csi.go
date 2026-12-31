@@ -252,7 +252,7 @@ func (s *Screen) dispatchCSI(final byte) {
 		return
 	}
 	if final != 0 {
-		slog.Info("vt: unhandled CSI", "cmd", string(final), "marker", s.privateMarker)
+		slog.Info("vt.sequence.unhandled", "cmd", string(final), "marker", s.privateMarker)
 	}
 }
 
@@ -274,24 +274,24 @@ func (s *Screen) dispatchCSIIntermediate(final byte) bool {
 	}
 	switch intermediate {
 	case ' ':
-		slog.Info("vt: unhandled CSI SP", "cmd", string(final), "args", s.paramVal(0, 0))
+		slog.Info("vt.sequence.unhandled", "intermediate", " ", "cmd", string(final), "args", s.paramVal(0, 0))
 		return true
 	case '!':
 		return true
 	case '$':
-		slog.Info("vt: unhandled CSI $", "cmd", string(final))
+		slog.Info("vt.sequence.unhandled", "intermediate", "$", "cmd", string(final))
 		return true
 	case '"':
-		slog.Info("vt: unhandled CSI \"", "cmd", string(final))
+		slog.Info("vt.sequence.unhandled", "intermediate", "\"", "cmd", string(final))
 		return true
 	case '\'':
-		slog.Info("vt: unhandled CSI '", "cmd", string(final))
+		slog.Info("vt.sequence.unhandled", "intermediate", "'", "cmd", string(final))
 		return true
 	case '*':
-		slog.Info("vt: unhandled CSI *", "cmd", string(final))
+		slog.Info("vt.sequence.unhandled", "intermediate", "*", "cmd", string(final))
 		return true
 	case ',':
-		slog.Info("vt: unhandled CSI ,", "cmd", string(final))
+		slog.Info("vt.sequence.unhandled", "intermediate", ",", "cmd", string(final))
 		return true
 	}
 	return false

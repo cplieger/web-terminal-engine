@@ -415,7 +415,7 @@ func (r *clientRegistry) gcIdleSessions() {
 		}
 		if time.Since(s.lastSeen) > 60*time.Minute {
 			if received := s.received.Load(); received > 0 {
-				r.logger.Info("terminal: gc'd idle session with received bytes",
+				r.logger.Info("terminal.page.forgotten", "detail", "A page that has been away for long is forgotten. When it comes back it cannot tell which of its last input has arrived.",
 					"session_id", LogID(id),
 					"bytes_received", received,
 					"idle", time.Since(s.lastSeen).Round(time.Second))

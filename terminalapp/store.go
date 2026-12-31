@@ -46,7 +46,7 @@ func openStore(ctx context.Context, c *sqlitestore.Config, log *slog.Logger) (se
 	}
 	set, fault := sqlitestore.Create(ctx, *c)
 	if errors.Is(fault, sqlitestore.ErrLost) {
-		log.WarnContext(ctx, "store.files.lost", "detail", "there was a store here, and its files are gone: open the app to bring a backup back, or to begin with nothing", "folder", c.Dir)
+		log.WarnContext(ctx, "store.files.lost", "detail", "There was a store here, and its files are gone. Open the app to bring a backup back, or to begin with nothing.", "folder", c.Dir)
 		set, fault = sqlitestore.CreateAnew(ctx, *c)
 	}
 	switch {

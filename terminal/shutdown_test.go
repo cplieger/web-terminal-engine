@@ -280,7 +280,7 @@ func TestStartAfterShutdown_spawnsNothing(t *testing.T) {
 			if h.started.Load() {
 				t.Errorf("a child started after Shutdown returned")
 			}
-			if out := logs.String(); strings.Contains(out, "process start failed") {
+			if out := logs.String(); strings.Contains(out, "terminal.program.start_failed") {
 				t.Errorf("start after Shutdown logged an error:\n%s", out)
 			}
 		})

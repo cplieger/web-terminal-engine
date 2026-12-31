@@ -153,7 +153,7 @@ func (m *SessionManager) refuseCreate(w http.ResponseWriter, r *http.Request, er
 		m.refuseRestoring(w, r, 0)
 	case errors.Is(err, ErrSessionLimit):
 		n := m.limit()
-		m.logger.Warn("session: create refused at the limit", "max_sessions", n)
+		m.logger.Warn("terminal.create.limit_reached", "detail", "As many terminals are open as may be.", "max_sessions", n)
 		message := "the server kept as many sessions open as it may"
 		if n > 0 { // else SetMaxSessions has just taken the limit away
 			message = fmt.Sprintf("the server keeps at most %d sessions open", n)

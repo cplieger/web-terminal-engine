@@ -398,7 +398,7 @@ func releasedAs(rec *recordingHandler, reason string) bool {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	for _, r := range rec.records {
-		if r.Message != "terminal: redraw-settle hold released" {
+		if r.Message != "terminal.redraw.released" {
 			continue
 		}
 		found := false

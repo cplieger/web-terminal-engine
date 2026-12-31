@@ -8,7 +8,7 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 )
 
-const attachLogMsg = "terminal attach attempt"
+const attachLogMsg = "terminal.attach.asked"
 
 // AttachLog returns middleware that logs one Info line, "terminal attach
 // attempt", for every request to WSPath carrying the upgrade headers, then

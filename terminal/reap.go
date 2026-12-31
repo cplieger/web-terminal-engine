@@ -45,7 +45,7 @@ type sessionReap struct {
 func (h *Handler) newSessionReap() *sessionReap {
 	buf := make([]byte, reapMarkerBytes)
 	if _, err := rand.Read(buf); err != nil {
-		containLogger(h.cfg.logger).Warn("terminal: session reaping unavailable for session",
+		containLogger(h.cfg.logger).Warn("terminal.leftovers.not_searched", "detail", "A program that leaves this terminal goes on running after it.",
 			"session", LogID(h.cfg.containmentID), "error", err)
 		return nil
 	}
@@ -85,7 +85,7 @@ func (s *sessionReap) members() []int {
 	members, err := reapFindByMarker(s.marker)
 	if err != nil {
 		s.unseen.Do(func() {
-			s.log.Warn("terminal: session reap could not look at every process",
+			s.log.Warn("terminal.leftovers.search_incomplete", "detail", "A program that had left this terminal can go on running.",
 				"session", LogID(s.id), "error", err)
 		})
 	}
@@ -122,7 +122,7 @@ func (s *sessionReap) teardownOnce() {
 	forced := s.killUntilGone(s.kill)
 
 	// Logged only when something was reclaimed.
-	s.log.Warn("terminal: session reap reclaimed escaped processes",
+	s.log.Warn("terminal.leftovers.ended", "detail", "Programs that had left their terminal were ended with it.",
 		"session", LogID(s.id),
 		"survivors", survivors,
 		"term_reclaimed", termReclaimed(termed, forced),
@@ -150,7 +150,7 @@ func (s *sessionReap) killUntilGone(kill func(pid int) bool) (forced map[int]str
 		s.waitGone(left, containGrace)
 	}
 	if left := s.members(); len(left) != 0 {
-		s.log.Warn("terminal: session reap could not end escaped processes",
+		s.log.Warn("terminal.leftovers.remain", "detail", "Programs that had left this terminal go on running.",
 			"session", LogID(s.id),
 			"remaining", len(left))
 	}

@@ -45,7 +45,7 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	}
 	admin, err := ownersock.Listen(ownersock.Config{Path: a.env.AdminSocket, Logger: a.log})
 	if err != nil {
-		a.log.WarnContext(ctx, "app.admin_socket.not_open", "detail", "the commands of `"+a.c.Program+" admin` do not work, and everything else does; ADMIN_SOCKET can name a place on another disk", "path", a.env.AdminSocket, "error", err)
+		a.log.WarnContext(ctx, "app.admin_socket.not_open", "detail", "The commands of `"+a.c.Program+" admin` do not work, and everything else does. ADMIN_SOCKET can name a place on another disk.", "path", a.env.AdminSocket, "error", err)
 	}
 	a.restart.Store(&stop)
 	if a.noFile == nil {
@@ -181,7 +181,7 @@ func (a *App) followNames(ctx context.Context) error {
 		select {
 		case <-a.renamed:
 			if err := a.reach.Apply(ctx); err != nil && ctx.Err() == nil {
-				a.log.WarnContext(ctx, "app.names.not_applied", "detail", "the certificate does not have the app's new name yet; the next change of the address, or a restart, tries again", "error", err)
+				a.log.WarnContext(ctx, "app.names.not_applied", "detail", "The certificate does not have the app's new name yet. The next change of the address, or a restart, tries again.", "error", err)
 			}
 		case <-ctx.Done():
 			return nil

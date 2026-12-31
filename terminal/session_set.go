@@ -518,7 +518,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	}()
 
 	if !trusted && (set.UID != nil || slices.ContainsFunc(set.Sessions, func(e SessionSetEntry) bool { return e.ProgramResume != nil })) {
-		m.logger.Info("session restore: the set was saved under another user; no record is resumed")
+		m.logger.Info("terminal.restore.other_user", "detail", "The list was saved by another user of the system, so no program goes on.")
 	}
 	res, stop := m.restoreEntries(ctx, set, trusted, plan, progress)
 
@@ -531,7 +531,7 @@ func (m *SessionManager) RestoreSessionSet(ctx context.Context, set *SessionSet,
 	}
 	m.mu.Unlock()
 	m.saver.changed()
-	m.logger.Info("session restore: done",
+	m.logger.Info("terminal.restore.done",
 		"restored", len(res.Restored), "skipped", res.Skipped, "deferred", res.Deferred, "failed", res.Failed)
 	return res, stop
 }
@@ -577,7 +577,7 @@ func (m *SessionManager) restoreEntries(ctx context.Context, set *SessionSet, tr
 			return res, err
 		case err != nil:
 			m.failRestoreEntry(progress, i)
-			m.logger.Warn("session restore: create failed", "index", i, "error", err)
+			m.logger.Warn("terminal.restore.create_failed", "detail", "This terminal does not come back.", "index", i, "error", err)
 			res.Failed++
 		default:
 			res.Restored = append(res.Restored, RestoredSession{Index: i, Info: info})

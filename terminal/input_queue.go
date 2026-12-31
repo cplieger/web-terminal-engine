@@ -230,7 +230,7 @@ func (h *Handler) inputLoop(ctx context.Context) {
 		// client's outbox.
 		h.markDirty()
 		if _, err := h.ptmx.Write(frame.data); err != nil {
-			h.cfg.logger.Debug("terminal: pty write", "error", err)
+			h.cfg.logger.Debug("terminal.program.write_failed", "detail", "What was typed did not reach the program.", "error", err)
 		}
 		h.registry.input.wrote(len(frame.data))
 	}

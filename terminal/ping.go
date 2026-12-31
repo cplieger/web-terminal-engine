@@ -50,7 +50,7 @@ func (p *pinger) tick(ctx context.Context, cancel context.CancelFunc) (stop bool
 	timeout, capped := p.stat.Timeout()
 	if capped {
 		srtt, rttvar := p.stat.Stats()
-		p.logger.Warn("terminal: ws ping timeout at cap",
+		p.logger.Warn("terminal.ping.wait_capped", "detail", "The connection is slow, and the server waits no longer than this for an answer.",
 			"timeout", timeout, "cap", maxPongTimeout,
 			"srtt", srtt, "rttvar", rttvar,
 			"consec_fails", p.consecFails)
@@ -81,7 +81,7 @@ func (p *pinger) handlePingFailure(err error, timeout, rtt time.Duration, cancel
 	p.consecFails++
 	if p.consecFails >= maxConsecutiveFailures {
 		srtt, rttvar := p.stat.Stats()
-		p.logger.Warn("terminal: ws ping failed; closing connection",
+		p.logger.Warn("terminal.ping.failed", "detail", "The page does not answer, so the connection is closed.",
 			"error", err,
 			"timeout", timeout,
 			"observed_rtt", rtt,
@@ -90,7 +90,7 @@ func (p *pinger) handlePingFailure(err error, timeout, rtt time.Duration, cancel
 		cancel()
 		return true
 	}
-	p.logger.Warn("terminal: ws ping miss; backoff",
+	p.logger.Warn("terminal.ping.missed", "detail", "The page has not answered in time. The next answer gets longer.",
 		"error", err,
 		"timeout", timeout,
 		"observed_rtt", rtt,

@@ -389,7 +389,7 @@ func startAndCollectRecords(t *testing.T, opts ...Option) []slog.Record {
 func commandAttrOf(t *testing.T, records []slog.Record) string {
 	t.Helper()
 	for _, r := range records {
-		if r.Message != "terminal: process started" {
+		if r.Message != "terminal.program.started" {
 			continue
 		}
 		var got string

@@ -38,7 +38,7 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: byOwner(), Restore: byOwner(), Setup: accesswire.SetupAccess(),
 		Restart: func() {
 			if stop := a.restart.Load(); stop != nil {
-				a.log.Info("app.service.restarting", "detail", "somebody has asked to bring something back, which the next start tries")
+				a.log.Info("app.service.restarting", "detail", "Somebody has asked to bring something back, which the next start tries.")
 				(*stop)()
 			}
 		},
@@ -93,9 +93,9 @@ func (a *App) carryOut(ctx context.Context) {
 	switch err := a.backups.CarryOut(ctx); {
 	case err == nil:
 	case ctx.Err() != nil:
-		a.log.InfoContext(ctx, "backup.restore.stopped", "detail", "a stop has ended what somebody asked to bring back", "error", err)
+		a.log.InfoContext(ctx, "backup.restore.stopped", "detail", "A stop has ended what somebody asked to bring back.", "error", err)
 	default:
-		a.log.ErrorContext(ctx, "backup.restore.failed", "detail", "what somebody asked to bring back was not brought back", "error", err)
+		a.log.ErrorContext(ctx, "backup.restore.failed", "detail", "What somebody asked to bring back was not brought back.", "error", err)
 	}
 }
 
@@ -103,9 +103,9 @@ func (a *App) carryOut(ctx context.Context) {
 // cut has ended.
 func (a *App) openedBackups(ctx context.Context) {
 	if _, _, err := a.backups.Last(ctx); err != nil {
-		a.log.WarnContext(ctx, "backup.restore.unknown", "detail", "nobody can say whether what somebody asked to bring back was brought back", "error", err)
+		a.log.WarnContext(ctx, "backup.restore.unknown", "detail", "Nobody can say whether what somebody asked to bring back was brought back.", "error", err)
 	}
 	if err := a.calls.Apply(ctx); err != nil {
-		a.log.ErrorContext(ctx, "backup.settings.read_failed", "detail", "the usual number of backups stays", "error", err)
+		a.log.ErrorContext(ctx, "backup.settings.read_failed", "detail", "The settings of the backups cannot be read, so the usual number is kept.", "error", err)
 	}
 }

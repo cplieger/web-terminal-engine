@@ -70,7 +70,7 @@ func (h *Handler) probeAutoTitle() autoTitleProbe {
 		h.mu.Lock()
 		h.autoTitleWarned = true
 		h.mu.Unlock()
-		h.cfg.logger.Debug("terminal: automatic session title unavailable, using the command name",
+		h.cfg.logger.Debug("terminal.title.unavailable", "detail", "The terminal is named after its command.",
 			"error", p.err)
 	}
 	return p

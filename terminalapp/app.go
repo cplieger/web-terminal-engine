@@ -41,6 +41,7 @@ type App struct {
 	codes   health.Codes // what can be wrong
 	needs   needs        // what of it waits for a person
 	said    *health.ConditionLog
+	known   health.LastKnown  // what of it nobody can judge now
 	figures *measure.Registry // the page of /metrics, nil before it is open
 	begun   begun
 
@@ -194,16 +195,19 @@ func (a *App) openData(ctx context.Context) error {
 	}
 	a.closes(func(context.Context) error { return a.key.Close() })
 	var signIn *signin.Set
-	a.reach = reachapi.New(reachapi.Config{Logger: a.log, Names: func(ctx context.Context, q sqlitestore.Queryer) (public, aliases []string, err error) {
-		at, err := signIn.Address(ctx, q)
-		if at.Address != "" {
-			public = []string{string(at.Address)}
-		}
-		for _, name := range at.Aliases {
-			aliases = append(aliases, string(name))
-		}
-		return public, aliases, err
-	}})
+	a.reach, err = reachapi.New(&reachapi.Config{
+		Logger: a.log, Save: byOwner(), File: func() (*sqlitestore.DB, error) { return a.accounts, nil },
+		Names: func(ctx context.Context) (public, aliases []string, err error) {
+			err = a.accounts.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
+				public, aliases, err = namesOf(signIn.Address(ctx, t))
+				return err
+			})
+			return public, aliases, err
+		},
+	})
+	if err != nil {
+		return err
+	}
 	if signIn, err = signInSet(a); err != nil {
 		return err
 	}
@@ -239,6 +243,17 @@ func (a *App) openData(ctx context.Context) error {
 	return nil
 }
 
+// namesOf are the app's names as its ports want them.
+func namesOf(at signin.Address, err error) (public, aliases []string, _ error) {
+	if at.Address != "" {
+		public = []string{string(at.Address)}
+	}
+	for _, name := range at.Aliases {
+		aliases = append(aliases, string(name))
+	}
+	return public, aliases, err
+}
+
 // beginSettings puts the settings in force, and asks for a look at them where they are younger
 // than the data.
 func (a *App) beginSettings(ctx context.Context, created bool) error {
@@ -251,16 +266,15 @@ func (a *App) beginSettings(ctx context.Context, created bool) error {
 }
 
 func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
-	hadKey := a.key.Sealer().KeyIDs().Current != ""
-	if err := madeKey(ctx, a.key, a.accounts, a.log); err != nil {
-		return err
-	}
-	keys, err := keysOf(ctx, a.accounts, a.key.Sealer(), hadKey)
+	lost, err := beganAfterLoss(ctx, a.accounts, a.key.Sealer().KeyIDs().Current != "")
 	if err != nil {
 		return err
 	}
-	a.lost.Store(keys.lost)
-	if a.people, err = openPeople(ctx, &a.c, a.accounts, signIn, keys, a.clientAddr); err != nil {
+	a.lost.Store(lost)
+	if err = a.fitKey(ctx); err != nil {
+		return err
+	}
+	if a.people, err = a.openPeople(ctx, signIn); err != nil {
 		return err
 	}
 	a.closes(a.people.close)
@@ -319,7 +333,7 @@ func (a *App) Env() *Env { return a.env }
 // openPorts opens the product ports with what the settings say.
 func (a *App) openPorts(ctx context.Context) (*httpserver.Ports, error) {
 	c := a.portsConfig()
-	p, err := a.reach.OpenPorts(ctx, a.accounts, &c)
+	p, err := a.reach.OpenPorts(ctx, &c)
 	if err == nil {
 		a.ports.Store(p)
 	}

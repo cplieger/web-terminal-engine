@@ -384,14 +384,20 @@ func (h *Home) SetUp() (secret []byte) {
 // takes each code once, so it is the next one, which it takes half a minute early.
 func (h *Home) SignIn(secret []byte) {
 	h.t.Helper()
+	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{ticket: h.Ticket(), "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
+	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
+}
+
+// Ticket is what the owner gets for the right password, for the second step of a sign-in.
+func (h *Home) Ticket() string {
+	h.t.Helper()
 	var first struct {
 		Pending struct {
 			Ticket string `json:"ticket"`
 		} `json:"pending"`
 	}
 	h.Call(http.StatusOK, http.MethodPost, "/auth/login/password", "", Object{"username": Username, "password": Password}, &first)
-	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{ticket: first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
-	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
+	return first.Pending.Ticket
 }
 
 // Key makes an API key with rights, as the owner's page.

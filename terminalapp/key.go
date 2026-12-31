@@ -2,53 +2,24 @@ package terminalapp
 
 import (
 	"context"
-	"crypto/hkdf"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/cplieger/access/accessadmin"
 	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 )
 
-// keyPart keeps the key of the sign-in beside the accounts, sealed with the key file.
-var keyPart = sqlitestore.Part{
-	Name:     "terminalapp_signin",
-	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_signin(name text not null primary key check(name = 'key'), sealed_key text not null, after_loss integer not null) strict`}},
-	NoBackup: []string{"terminalapp_signin"},
-	Restored: keepKey, WentBack: keepKey,
-}
+// keyFileWait bounds the wait for another process that holds the key file.
+const keyFileWait = 10 * time.Second
 
-// keepKey takes the key of today into a file that is brought back, since the second factors of
-// today stay as well.
-func keepKey(ctx context.Context, today, tx *sqlitestore.Tx) error {
-	if today == nil {
-		return nil
-	}
-	key, err := keptKeyIn(ctx, today)
-	if err != nil || key.sealed == "" {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key, after_loss) values('key', ?, ?)
-		on conflict do update set sealed_key = excluded.sealed_key, after_loss = excluded.after_loss`, key.sealed, key.lost)
-	return err
-}
-
-const (
-	purposeSignIn = sealed.Purpose("sign-in-key")
-	keyLen        = 32
-	// keyFileWait bounds the wait for another process that holds the key file.
-	keyFileWait = 10 * time.Second
-)
-
-// errKeyFile is every reason for which the key file is not used.
+// errKeyFile is every reason for which a key file that is there is not used.
 var errKeyFile = errors.New("the key file does not open")
-
-var errKeyLost = errors.New("the accounts have a key that is sealed with a key file which is not there; put that file back at KEY_PATH")
 
 // openKeyFile opens the key file. While there is none, the answer holds no key yet.
 func openKeyFile(ctx context.Context, path string, log *slog.Logger) (*sealed.KeyFile, error) {
@@ -61,84 +32,105 @@ func openKeyFile(ctx context.Context, path string, log *slog.Logger) (*sealed.Ke
 	return kf, nil
 }
 
-// madeKey sees to it that kf holds a key. It makes one only while nothing is sealed yet: a
-// file that is gone comes from a copy, and never from here.
-func madeKey(ctx context.Context, kf *sealed.KeyFile, accounts *sqlitestore.DB, log *slog.Logger) error {
-	if kf.Sealer().KeyIDs().Current != "" {
-		return nil
-	}
-	kept, err := keptKeyOf(ctx, accounts)
+// awayKey is why the app runs without what it has sealed.
+type awayKey struct {
+	condition health.Code
+	reason    string // for /healthz
+}
+
+var (
+	keyMissing = awayKey{urgent(health.KeyFileMissing()), "key_file_missing: the key file is gone, so put the one back that this store was used with"}
+	keyForeign = awayKey{urgent(health.KeyFileForeign()), "key_file_foreign: the key file is that of another installation, so put the one back that this store was used with"}
+)
+
+func urgent(c health.Code) health.Code {
+	c.Urgent = true
+	return c
+}
+
+// fitKey sees to it that the key file holds the key of the store. It makes one only while
+// nothing is sealed: a file that is gone comes from a copy or by the word of a person
+// (newKey), and never from here. Until then the app runs without what it has sealed.
+func (a *App) fitKey(ctx context.Context) error {
+	has := a.key.Sealer().KeyIDs().Current != ""
+	k, err := a.store.CheckKey(ctx, a.key.Sealer())
+	var away *awayKey
 	switch {
-	case err != nil:
-		return err
-	case kept.sealed != "":
-		return fmt.Errorf("%w: %w", errKeyFile, errKeyLost)
+	case k.Foreign:
+		away = &keyForeign
+	case has:
+		return nil
+	case err != nil || k.Sealed > 0: // a file that does not open can hold something sealed
+		away = &keyMissing
+	default:
+		if err = a.key.Create(ctx); err != nil {
+			return fmt.Errorf("%w: %w", errKeyFile, err)
+		}
+		a.log.InfoContext(ctx, "store.key_file.created", "detail", "The key file was made at KEY_PATH. Whoever has it and the store can read the secrets in the store, so keep a copy of it apart from the backups.")
+		return a.store.NewKey(ctx, a.key.Sealer()) // or the file of another installation passes for it at the next start
 	}
-	if err := kf.Create(ctx); err != nil {
-		return fmt.Errorf("%w: %w", errKeyFile, err)
-	}
-	log.InfoContext(ctx, "store.key_file.created", "detail", "The key file was made at KEY_PATH. Whoever has it and the store can read the secrets in the store, so keep a copy of it apart from the backups.")
+	a.health.away.Store(away)
+	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Put the key file back that this store was used with, and start the app again. Where it is lost for good, move away what lies there and make a new one by the command new-key.",
+		"code", away.condition.Name, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
 	return nil
 }
 
-// keptKey is the row of keyPart, empty before the first start is through.
-type keptKey struct {
-	sealed string
-	// lost says that the key file was there before this store: one before it is gone.
-	lost bool
+// newKey makes a new key file in place of one that is gone for good, by the word of a person.
+// It answers how many stored values open no more.
+func (a *App) newKey(ctx context.Context) (lost int, err error) {
+	k, err := a.store.CheckKey(ctx, a.key.Sealer())
+	if err != nil {
+		return 0, err
+	}
+	switch err = a.key.Create(ctx); {
+	case errors.Is(err, sealed.ErrKeyExists):
+		return 0, accessadmin.ErrKeyThere
+	case err != nil:
+		return 0, err
+	}
+	return k.Sealed, a.store.NewKey(ctx, a.key.Sealer())
 }
 
-func keptKeyOf(ctx context.Context, db *sqlitestore.DB) (key keptKey, err error) {
-	err = db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		key, err = keptKeyIn(ctx, t)
-		return err
+// cursorSealer seals where a list goes on. Without the key file it is one for this start, since
+// a list has to answer all the same.
+func (a *App) cursorSealer() *sealed.Sealer {
+	if a.health.away.Load() != nil {
+		return sealed.NewEphemeral()
+	}
+	return a.key.Sealer()
+}
+
+// failureKey names the failed sign-ins in the store. Without a key file it is one for this
+// start, so they count from zero.
+func failureKey(s *sealed.Sealer) (key []byte, err error) {
+	_, key, err = s.MAC("terminalapp failed sign-ins", nil)
+	if errors.Is(err, sealed.ErrNoKey) {
+		key = make([]byte, 32)
+		_, err = rand.Read(key)
+	}
+	return key, err
+}
+
+// startPart keeps whether the store began beside the key file of one that was gone.
+var startPart = sqlitestore.Part{
+	Name:     "terminalapp_start",
+	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_start(name text not null primary key check(name = 'start'), after_loss integer not null) strict`}},
+	NoBackup: []string{"terminalapp_start"},
+}
+
+// beganAfterLoss reports that, and keeps it at the first start. hadKey says that the key file
+// was there at this one.
+func beganAfterLoss(ctx context.Context, db *sqlitestore.DB, hadKey bool) (lost bool, err error) {
+	err = db.Save(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
+		if _, e := t.ExecContext(ctx, `insert into terminalapp_start(name, after_loss) values('start', ?) on conflict do nothing`, hadKey); e != nil {
+			return e
+		}
+		var e error
+		lost, _, e = sqlitestore.One(ctx, t, func(r *sql.Rows) (is bool, err error) {
+			err = r.Scan(&is)
+			return is, err
+		}, `select after_loss from terminalapp_start`)
+		return e
 	})
-	return key, err
-}
-
-func keptKeyIn(ctx context.Context, t *sqlitestore.Tx) (keptKey, error) {
-	key, _, err := sqlitestore.One(ctx, t, func(r *sql.Rows) (k keptKey, err error) {
-		err = r.Scan(&k.sealed, &k.lost)
-		return k, err
-	}, `select sealed_key, after_loss from terminalapp_signin`)
-	return key, err
-}
-
-// signInKeys are what the sign-in seals and counts with.
-type signInKeys struct {
-	failures, codes []byte
-	lost            bool // see keptKey
-}
-
-// keysOf derives them from the one key that db keeps, which the first start makes. One that
-// does not open is never replaced: the second factors of the people were sealed with it.
-// hadKey says that the key file was there at the start.
-func keysOf(ctx context.Context, db *sqlitestore.DB, sealer *sealed.Sealer, hadKey bool) (*signInKeys, error) {
-	kept, err := keptKeyOf(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	from := make([]byte, keyLen)
-	if kept.sealed == "" {
-		_, _ = rand.Read(from) // it never fails
-		kept.lost = hadKey
-		if kept.sealed, err = sealer.SealAtRest(purposeSignIn, from); err == nil {
-			err = db.Save(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-				_, e := t.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key, after_loss) values('key', ?, ?)`, kept.sealed, kept.lost)
-				return e
-			})
-		}
-	} else if from, _, err = sealer.OpenAtRest(purposeSignIn, kept.sealed); err != nil {
-		err = fmt.Errorf("%w: it is not the one that this store was used with: %w", errKeyFile, err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("the key of the sign-in: %w", err)
-	}
-	k := &signInKeys{lost: kept.lost}
-	for info, into := range map[string]*[]byte{"failures": &k.failures, "codes": &k.codes} {
-		if *into, err = hkdf.Expand(sha256.New, from, "terminalapp "+info, keyLen); err != nil {
-			return nil, err
-		}
-	}
-	return k, nil
+	return lost, err
 }

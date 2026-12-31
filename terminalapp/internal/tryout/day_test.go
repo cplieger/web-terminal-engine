@@ -120,7 +120,7 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 		t.Errorf("the plain port answers %d, want the way to HTTPS", status)
 	}
 	// A program in a terminal is on this machine too, and must not make itself the owner.
-	h.Refused(401, "auth_setup_token_required", "POST", "/auth/setup/password", "", kit.Object{"username": kit.Username, "password": kit.Password})
+	h.Refused(403, "auth_setup_token_required", "POST", "/auth/setup/password", "", kit.Object{"username": kit.Username, "password": kit.Password})
 	h.SetUp()
 	all, look := h.Key("everything", "view", "screen", "tabs", "commands", "settings"), h.Key("look", "view", "screen")
 	id := h.Open(all)
@@ -192,7 +192,7 @@ func TestAnAppSaysItsVersionWithoutAFolder(t *testing.T) {
 // Whoever comes while the accounts do not open reads why, nobody is let in as a first owner,
 // and the files stay as they are.
 func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
-	const accounts, key = "sqlite-live/accounts.db", "keys/key"
+	const accounts = "sqlite-live/accounts.db"
 	for name, tc := range map[string]struct {
 		file string
 		now  func(t *testing.T) []byte // what lies there now, nil for nothing
@@ -200,18 +200,6 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 	}{
 		"damaged accounts": {accounts, func(*testing.T) []byte { return bytes.Repeat([]byte("no database "), 2000) }, "is damaged"},
 		"no accounts":      {accounts, func(*testing.T) []byte { return nil }, "is missing"},
-		"no key":           {key, func(*testing.T) []byte { return nil }, "the key file does not open"},
-		"another key": {key, func(t *testing.T) []byte {
-			t.Helper()
-			other := home(t)
-			other.Start()
-			other.Stop()
-			b, err := os.ReadFile(filepath.Join(other.Dir, key))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
-		}, "the key file does not open"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := home(t)
@@ -332,6 +320,83 @@ func TestTheFolderGoesAway(t *testing.T) {
 	h.alarms("store_gone", "accounts")
 	shell.Type("echo on-$((6*7))\n")
 	shell.Shows("on-42")
+}
+
+// Without the key file nothing that was sealed opens, and all else goes on: a key, the terminals
+// and the page. With the file back everything is as before. Where it is lost for good, a person
+// on the server says so.
+func TestTheKeyFileIsGone(t *testing.T) {
+	h := home(t)
+	h.Start()
+	secret := h.SetUp()
+	key := h.Key("everything", "view", "screen", "tabs", "commands", "settings")
+	h.Stop()
+	file := filepath.Join(h.Dir, "keys", "key")
+	kept, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := home(t)
+	other.Start()
+	other.Stop()
+	foreign, err := os.ReadFile(filepath.Join(other.Dir, "keys", "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(content []byte) {
+		t.Helper()
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if content == nil {
+			return
+		}
+		if err := os.WriteFile(file, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for code, content := range map[string][]byte{"key_file_missing": nil, "key_file_foreign": foreign} {
+		put(content)
+		h.StartUntil("msg=store.key_file.away ")
+		h.WaitFor("msg=app.service.ready ")
+		if got := h.wrong(key); !slices.Contains(got, code) {
+			t.Errorf("the status says %v, want %s", got, code)
+		}
+		h.alarms(code, "")
+		if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, code) {
+			t.Errorf("/healthz answers %d: %s", status, why)
+		}
+		if status, why := h.Get(h.Ops + "/readyz"); status != 200 {
+			t.Errorf("/readyz answers %d: %s", status, why)
+		}
+		h.Dial(h.Open(key), key).Type("exit\n")
+		h.Refused(503, "auth_second_factor_unavailable", "POST", "/auth/login/code", "", kit.Object{"ticket": h.Ticket(), "code": "123456"})
+		h.Stop()
+		if now, err := os.ReadFile(file); !bytes.Equal(now, content) || (err == nil) != (content != nil) {
+			t.Errorf("the app has written a key file: %v", err)
+		}
+	}
+	put(kept)
+	h.Start()
+	if got := h.wrong(key); len(got) != 0 {
+		t.Errorf("with the file back the status says %v", got)
+	}
+	h.SignIn(secret)
+	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
+		t.Errorf("a new key took the place of one that is there:\n%s", out)
+	}
+	h.Stop()
+	put(nil)
+	h.StartUntil("msg=store.key_file.away ")
+	h.WaitFor("msg=app.service.ready ")
+	if out, err := h.Command("admin", "new-key").CombinedOutput(); err != nil || !strings.Contains(string(out), "no longer open: 1") {
+		t.Fatalf("the new key: %v\n%s", err, out)
+	}
+	h.Stop()
+	h.Start()
+	if got := h.wrong(key); len(got) != 0 {
+		t.Errorf("with the new key the status says %v", got)
+	}
 }
 
 // A second copy on the same folder ends and says why, and the first goes on.

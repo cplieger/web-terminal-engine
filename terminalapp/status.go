@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cplieger/access"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
@@ -39,7 +41,13 @@ func Codes(own health.Codes) health.Codes {
 		Name: codeStoreUnavailable, Level: health.LevelProblem, Urgent: true,
 		Facts:   []health.FactSpec{{Name: factReason, Kind: health.FactText, Values: why, Meaning: "Why it does not open."}},
 		Meaning: "The app's store or its key file does not open, so nobody can sign in. The log says what to do.",
-	}}, settingsapi.ConditionCodes(), settings.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
+	}}, settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
+}
+
+// factorCodes are those of the sign-in that a terminal can have: it knows no login service and
+// sends no mail.
+func factorCodes() health.Codes {
+	return slices.DeleteFunc(accesswire.ConditionCodes(), func(c health.Code) bool { return !strings.HasPrefix(c.Name, "second_factor_") })
 }
 
 // ConditionCode is the type for all that can be wrong with an app without codes of its own.
@@ -143,7 +151,7 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 }
 
 // wrong is what is wrong now, problems before warnings, and the codes of which nobody can
-// tell. It is asked for each time and kept nowhere.
+// tell. What was wrong and cannot be judged now counts as wrong still.
 func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []string) {
 	a.asking.Lock()
 	defer a.asking.Unlock()
@@ -163,6 +171,7 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 		all = append(all, a.c.Conditions(ctx)...)
 	}
 	a.begun.date(all)
+	all = a.known.Fill(all, unasked...)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {
 		isProblem := func(c *health.Condition) int {
 			if c.Level == health.LevelProblem {
@@ -188,10 +197,21 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 	}
 	all = append(all, a.backups.State(time.Now()).Conditions...)
+	if away := a.health.away.Load(); away != nil {
+		c := health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
+		c.Facts.SetText("path", health.Text(a.env.KeyPath))
+		all = append(all, c)
+	}
+	signIn, err := accesswire.Conditions(ctx, a.people.Service)
+	all = append(all, signIn...)
+	if err != nil {
+		unasked = append(unasked, factorCodes().Names()...)
+		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has come in without a second factor.", "error", err)
+	}
 	if a.db == nil {
 		return all, unasked
 	}
-	err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
+	err = a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
 		waits, err := settingsapi.Conditions(ctx, t)
 		if err != nil {
 			return err
@@ -244,12 +264,8 @@ func (a *App) metrics() (http.Handler, error) {
 	open := measure.NewGaugeDesc("terminals", "Terminals that are open.", measure.UnitCount, nil)
 	now := measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
 		files := []string{a.c.ID, accountsFile}
-		all, unasked := a.wrong(ctx)
+		all, _ := a.wrong(ctx)
 		for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
-			if !s.Active && slices.Contains(unasked, s.Code) {
-				e.EmitLast(condition, s.Code, s.ID) // nobody can tell, so an alarm does not end
-				continue
-			}
 			v := 0.0
 			if s.Active {
 				v = 1

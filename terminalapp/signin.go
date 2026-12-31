@@ -9,11 +9,11 @@ import (
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accessdb"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/access/ratelimit"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/settingsapi"
 )
@@ -66,21 +66,10 @@ func (a *App) clientAddr(r *http.Request) access.ClientAddr {
 	if p := a.ports.Load(); p != nil {
 		trusted = p.TrustedProxies().Live()
 	}
-	from := httpserver.ResolveClient(r, trusted...)
-	c := access.ClientAddr{Peer: from.Peer, Secure: r.TLS != nil}
-	switch {
-	case from.Forwarded:
-		c.Forwarded, c.Secure = from.IP, from.ForwardedHTTPS
-	case from.PeerTrusted && from.ForwardingSeen:
-		c.Secure = from.ForwardedHTTPS
-	case from.PeerTrusted: // a neighbour of the proxy, calling for itself
-	case !from.UntrustedForwarding && !from.ForwardingSeen:
-		c.Direct = true
-	}
-	return c
+	return accesswire.ClientAddr(r, trusted...)
 }
 
-func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.Set, keys *signInKeys, from func(*http.Request) access.ClientAddr) (p *people, err error) {
+func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err error) {
 	// close ends what follows, and not the end of ctx.
 	ctx = context.WithoutCancel(ctx)
 	p = &people{set: set, stop: func() {}}
@@ -89,15 +78,15 @@ func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.
 			err = errors.Join(err, p.close(ctx))
 		}
 	}()
-	if p.stop, err = set.Open(ctx, db); err != nil {
+	if p.stop, err = set.Open(ctx, a.accounts); err != nil {
 		p.stop = func() {}
 		return p, err
 	}
-	codes, err1 := access.NewSealer(keys.codes)
+	failures, err1 := failureKey(a.key.Sealer())
 	hasher, err2 := access.NewHasher(access.HasherConfig{})
-	store := accessdb.New(db)
+	store := accessdb.New(a.accounts)
 	authn, err3 := access.New(account.AuthStore(store), access.Config{
-		Cookie: access.CookieConfig{Name: c.ID + "_session"}, TimeoutSource: set.Timeouts, ActivityThrottle: time.Minute, Logger: c.Logger, ClientAddr: from,
+		Cookie: access.CookieConfig{Name: a.c.ID + "_session"}, TimeoutSource: set.Timeouts, ActivityThrottle: time.Minute, Logger: a.log, ClientAddr: a.clientAddr,
 		// Each terminal that somebody looks at is one, and each page has one for its lists. How
 		// many terminals there are is a setting; this only bounds what a stolen key can hold.
 		MaxHolds: 10_000,
@@ -107,14 +96,18 @@ func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.
 		return p, err
 	}
 	limits := ratelimit.DefaultConfig()
-	limits.Logger = c.Logger
+	limits.Logger = a.log
 	if p.limiter, err = ratelimit.New(ctx, limits); err != nil {
 		return p, err
 	}
+	codes := account.TOTPConfig{Sealer: a.key.Sealer(), Issuer: a.c.Title}
+	if a.health.away.Load() != nil {
+		codes = account.TOTPConfig{Away: true, Issuer: a.c.Title}
+	}
 	p.Service, err = account.New(ctx, account.Config{
 		Store: store, Policy: account.SingleOwnerPolicy{}, Authenticator: authn, Hasher: hasher, Limiter: p.limiter,
-		Rules: set.Rules, FirstOwner: set.FirstOwner(), TOTP: account.TOTPConfig{Sealer: codes, Issuer: c.Title},
-		Rights: rights(c.Rights), FailureKey: keys.failures, Logger: c.Logger,
+		Rules: set.Rules, FirstOwner: set.FirstOwner(), TOTP: codes,
+		Rights: rights(a.c.Rights), FailureKey: failures, Breach: set.Breach(), Logger: a.log,
 	})
 	return p, err
 }

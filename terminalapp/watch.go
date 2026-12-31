@@ -28,11 +28,11 @@ func (a *App) watch(ctx context.Context) {
 
 // look is one look. It answers what is wrong in a form that only a new trouble changes.
 func (a *App) look(ctx context.Context, last []string) []string {
-	all, unasked := a.wrong(ctx)
+	all, _ := a.wrong(ctx)
 	if ctx.Err() != nil {
 		return last
 	}
-	a.said.Record(all, unasked...)
+	a.said.Record(all)
 	now := make([]string, len(all))
 	for i := range all {
 		now[i] = all[i].Code + " " + all[i].ID

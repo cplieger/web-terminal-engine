@@ -76,7 +76,10 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err != nil {
 			return nil, err
 		}
-		reach := reachapi.New(reachapi.Config{Logger: own.Logger})
+		reach, err := reachapi.New(&reachapi.Config{Logger: own.Logger, Save: byOwner(), File: func() (*sqlitestore.DB, error) { return nil, sqlitestore.ErrMissing }})
+		if err != nil {
+			return nil, err
+		}
 		signIn, err := signin.New(signin.Config{App: own.ID, Title: own.Title, ReadRight: "settings", Logger: own.Logger, Sections: []settings.Definition{reach.Definition()}, Rows: []settingsapi.Row{reach.Row()}})
 		if err != nil {
 			return nil, err

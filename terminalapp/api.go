@@ -70,7 +70,7 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 	}
 	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false), use(a.needs.Adapter(), false))
 	options := []httpwire.Option{
-		httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.key.Sealer()),
+		httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.cursorSealer()),
 		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return cmp.Or(p.Hint(), p.Credential()) }),
 	}
 	if len(a.c.Schema) == 0 { // an app whose documents are being made

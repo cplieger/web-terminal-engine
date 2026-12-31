@@ -138,24 +138,33 @@ func TestCombiningMarkStaysWithItsCharacter(t *testing.T) {
 	}
 }
 
-// With autowrap off a full row has no room for a wide character. xterm.js drops it, and the
-// row and the cursor stay.
+// With autowrap off a full row has no room for a wide character, however many come, and
+// stays as full as it was: at a wider screen the next character goes behind it.
 func TestWideCharFullRowWithoutAutowrap(t *testing.T) {
-	for _, tc := range []struct{ row, then, want string }{
-		{"abcd", "中", "abcd"},
-		{"中中", "中", "中\uffff中\uffff"},
-		{"abc中", "中", "abc"}, // that one stands in the next row, whose end is far
-		{"abcd", "中x", "abcx"},
-		{"abcd", "x", "abcx"},
+	for _, tc := range []struct{ row, then, want, wider string }{
+		{"abcd", "中", "abcd", "abcdx"},
+		{"abcd", "中日", "abcd", "abcdx"},
+		{"中中", "日日", "中\uffff中\uffff", "中\uffff中\uffffx"},
+		{"abcd", "中y", "abcy", "abcyx"},
+		{"abcd", "\x1b[4h中日", "abcd", "abcdx"},        // insert mode
+		{"ab中", "\x1b[2b", "ab中\uffff", "ab中\uffffx"}, // twice more
 	} {
+		row := func(s *Screen, y int) string {
+			var b strings.Builder
+			for _, run := range s.RenderRowWire(y) {
+				b.WriteString(run.T)
+			}
+			return strings.TrimRight(b.String(), " ")
+		}
 		s := New(2, 4)
 		writeString(t, s, tc.row+"\x1b[?7l"+tc.then)
-		var got strings.Builder
-		for _, run := range s.RenderRowWire(0) {
-			got.WriteString(run.T)
+		if row(s, 0) != tc.want || row(s, 1) != "" || s.curY != 0 || s.curX != 3 {
+			t.Errorf("%q and then %q without autowrap gives %q and %q with the cursor at %d:%d, want %q alone and 0:3", tc.row, tc.then, row(s, 0), row(s, 1), s.curY, s.curX, tc.want)
 		}
-		if strings.TrimRight(got.String(), " ") != tc.want {
-			t.Errorf("%q and then %q without autowrap gives %q, want %q", tc.row, tc.then, got.String(), tc.want)
+		s.Resize(2, 8)
+		writeString(t, s, "x")
+		if row(s, 0) != tc.wider {
+			t.Errorf("%q and then %q without autowrap, widened, and x gives %q, want %q", tc.row, tc.then, row(s, 0), tc.wider)
 		}
 	}
 }

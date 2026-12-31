@@ -826,19 +826,19 @@ func (s *Screen) putCombining(r rune) {
 
 // takeWrap does a pending wrap before a character w columns wide and reports whether there
 // is room for it. As in xterm, DECAWM is asked only now, for the program may have switched
-// it since. With it off the row stays full: a narrow character replaces its last one, and
-// a wide one is dropped, as in xterm.js.
+// it since. With it off a narrow character replaces the last one of the full row. A wide
+// one is left out, as xterm.js does it, and the row is as full as before, so the next one
+// finds no room either.
 func (s *Screen) takeWrap(w int) (room bool) {
+	if s.pendingWrap && !s.AutoWrap && w == 2 {
+		return false
+	}
 	pending := s.pendingWrap
 	s.pendingWrap = false
-	switch {
-	case !pending:
-		return true
-	case s.AutoWrap:
+	if pending && s.AutoWrap {
 		s.autowrap()
-		return true
 	}
-	return w == 1
+	return true
 }
 
 func (s *Screen) put(r rune) {

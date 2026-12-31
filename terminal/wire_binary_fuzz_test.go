@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/binary"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -40,13 +41,16 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 		}
 
 		// Build rows and changed indices; every changed row carries exactly one
-		// run whose text is txt, so the walk below can assert that text round-trips.
+		// run, its number and txt, so the walk below can assert that each text
+		// round-trips and comes back in its own row.
 		changed := make([]int, nc)
 		rows := make([][]vt.WireRun, h)
+		wants := make([]string, nc)
 		for i := range nc {
 			idx := h - 1 - i // so that a row's place in the frame is not its place on the screen
 			changed[i] = idx
-			rows[idx] = []vt.WireRun{{T: txt, F: -1, B: -1, A: 0, Uc: -1}}
+			wants[i] = strconv.Itoa(i) + txt
+			rows[idx] = []vt.WireRun{{T: wants[i], F: -1, B: -1, A: 0, Uc: -1}}
 		}
 
 		buf := encodeScreenMsg(0, h, 0, 0, 0, changed, rows, curStyle, false, false, false, false, false)
@@ -137,6 +141,9 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 			t.Fatalf("trailing bytes: consumed %d of %d", off, len(buf))
 		}
 		for i, rest := range texts {
+			if _, inText := (&vt.WireRun{T: rest}).SplitCombining(); len(inText) != 0 {
+				t.Fatalf("changed row %d: the text %q has marks in it, want them at the end of the frame", i, rest)
+			}
 			got := ""
 			for cell := 0; rest != ""; cell++ {
 				_, n := utf8.DecodeRuneInString(rest)
@@ -144,8 +151,8 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 				delete(marks[i], cell)
 				rest = rest[n:]
 			}
-			if got != txt || len(marks[i]) != 0 {
-				t.Fatalf("changed row %d: decoded text %q, with the marks %q, and %v left for no cell, want %q (text must round-trip)", i, texts[i], got, marks[i], txt)
+			if got != wants[i] || len(marks[i]) != 0 {
+				t.Fatalf("changed row %d: decoded text %q, with the marks %q, and %v left for no cell, want %q (text must round-trip)", i, texts[i], got, marks[i], wants[i])
 			}
 		}
 	})

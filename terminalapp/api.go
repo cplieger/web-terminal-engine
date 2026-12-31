@@ -31,19 +31,19 @@ type Rows struct {
 	Codes     map[errcode.Code]httpwire.Spec
 }
 
-// table is the table of every call, with what httpwire.New needs beside the documents.
-func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, []httpwire.Option, error) {
+// table is the table of every call, who admits, and what httpwire.New needs beside them.
+func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *accesswire.Guard, []httpwire.Option, error) {
 	guard, err := accesswire.New(accesswire.Config{Accounts: a.people.Service, Audit: audit(a.log), Logger: a.log})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rate, err := httpserver.NewKeyedRateLimiter(httpserver.KeyedRate{})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	catalog, err := httpwire.NewCatalog(accesswire.Specs(), accesswire.RouteSpecs(), reachapi.Specs(), own.Codes)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	schemes := append(guard.Schemes(), accesswire.SetupScheme())
 	t := &httpwire.Table{
@@ -58,32 +58,29 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, []h
 	})
 	for _, err := range []error{err1, err2, err3} {
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false))
-	if len(a.c.Schema) > 0 {
-		self := httpwire.DescriptionAdapter()
-		t.Adapters = append(t.Adapters, use(&self, false))
-	}
-	return t, []httpwire.Option{
-		httpwire.WithGuard(guard), httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.key.Sealer()),
+	options := []httpwire.Option{
+		httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.key.Sealer()),
 		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return cmp.Or(p.Hint(), p.Credential()) }),
-	}, nil
+	}
+	if len(a.c.Schema) == 0 { // an app whose documents are being made
+		return t, guard, append(options, httpwire.WithSchema([]byte(`{"openapi":"3.1.0"}`))), nil
+	}
+	self := httpwire.DescriptionAdapter()
+	t.Adapters = append(t.Adapters, use(&self, false))
+	return t, guard, append(options, httpwire.WithSchema(a.c.Schema), httpwire.WithReference(a.c.Reference), httpwire.WithAppVersion(a.c.Version)), nil
 }
 
 // newAPI answers the calls, and the names of the credentials that the ports look for.
 func (a *App) newAPI(m *terminal.SessionManager, own *Rows) (*httpwire.API, httpserver.CredentialNames, error) {
-	t, options, err := a.table(m, own)
+	t, guard, options, err := a.table(m, own)
 	if err != nil {
 		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
 	}
-	if len(a.c.Schema) > 0 {
-		options = append(options, httpwire.WithSchema(a.c.Schema), httpwire.WithReference(a.c.Reference), httpwire.WithAppVersion(a.c.Version))
-	} else {
-		options = append(options, httpwire.WithSchema([]byte(`{"openapi":"3.1.0"}`)))
-	}
-	api, err := httpwire.New(t, own.Bindings, options...)
+	api, err := httpwire.New(t, own.Bindings, append(options, httpwire.WithGuard(guard))...)
 	if err != nil {
 		return nil, httpserver.CredentialNames{}, fmt.Errorf("terminalapp: %w", err)
 	}

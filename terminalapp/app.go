@@ -5,13 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/access"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
+	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -220,6 +225,13 @@ func (a *App) outage(ctx context.Context, why error) error {
 	if err != nil {
 		return err
 	}
+	catalog, err := httpwire.NewCatalog(accesswire.Specs())
+	if err != nil {
+		return err
+	}
+	calls := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		catalog.WriteError(w, r, &httpwire.Error{Code: errcode.Code(access.CodeAccountsUnavailable)})
+	})
 	c := a.portsConfig()
 	ports, err := httpserver.OpenPorts(ctx, &c)
 	if err != nil {
@@ -231,7 +243,7 @@ func (a *App) outage(ctx context.Context, why error) error {
 	}
 	a.ports.Store(ports)
 	return ports.Run(ctx, &httpserver.Site{
-		Handler: page, PagePolicy: policy, CredentialNames: func() httpserver.CredentialNames { return httpserver.CredentialNames{} },
+		Handler: split(calls, page), PagePolicy: policy, Errors: httpwire.ListenerResponder(catalog), CredentialNames: func() httpserver.CredentialNames { return httpserver.CredentialNames{} },
 		Drain: func(context.Context) { a.health.draining.Store(true) },
 	})
 }

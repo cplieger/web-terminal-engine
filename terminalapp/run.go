@@ -47,6 +47,9 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 		return errors.Join(err, ports.Close(), a.Close(ctx))
 	}
 	a.restart.Store(&stop)
+	limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
+	a.settings.changed.Store(&limits)
+	limits(*a.settings.now.Load()) // a save can have come since the manager was made
 	parts := []lifecycle.Part{
 		{Name: "ports", Run: serve},
 		{Name: "admin_socket", Run: func(ctx context.Context) error { return httpserver.Run(ctx, a.adminServer(), admin) }},

@@ -64,8 +64,8 @@ func (Number) Range() (lo, hi int64) { return 0, 1_000_000 }
 
 // Terminals is the section "terminals".
 type Terminals struct {
-	MaxOpen   Number  `json:"max_open"`
-	KeptLines Lines `json:"kept_lines"`
+	MaxOpen   Number `json:"max_open"`
+	KeptLines Lines  `json:"kept_lines"`
 }
 
 // appSettings are the settings in the app's own file.
@@ -84,9 +84,9 @@ type appSettings struct {
 
 func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 	s := &appSettings{
-		level: c.Level,
+		level:   c.Level,
 		general: &settings.Section[General]{Name: "general", Check: func(f settings.Findings, g General) { g.check(f) }},
-		log:   &settings.Section[Log]{Name: "log", Local: true, Default: func() Log { return Log{Level: "info"} }},
+		log:     &settings.Section[Log]{Name: "log", Local: true, Default: func() Log { return Log{Level: "info"} }},
 		terminals: &settings.Section[Terminals]{Name: "terminals", Default: func() Terminals {
 			return Terminals{MaxOpen: 50, KeptLines: 100_000}
 		}},

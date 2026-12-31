@@ -9,12 +9,12 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -50,16 +50,19 @@ func TestMain(m *testing.M) {
 type home struct {
 	t       *testing.T
 	dir     string
+	ports   []string // the environment of its three ports
+	base    string   // https://127.0.0.1:port
+	ops     string   // http://127.0.0.1:port
 	running *running
 }
 
 type running struct {
 	cmd  *exec.Cmd
 	log  *lines
-	base string // https://127.0.0.1:port
 	http *http.Client
 	// account is whose page this is, which each call of a page names.
 	account string
+	tag     string // for the save of a setting
 }
 
 // lines is the log, whole, and by the line for who waits.
@@ -70,7 +73,22 @@ type lines struct {
 }
 
 func newHome(t *testing.T) *home {
+	t.Helper()
 	h := &home{t: t, dir: t.TempDir()}
+	for _, name := range []string{"LISTEN_ADDR", "PLAIN_LISTEN_ADDR", "OPS_LISTEN_ADDR"} {
+		l, err := net.Listen("tcp", "127.0.0.1:0") // the same port at every start, as in a compose file
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ports = append(h.ports, name+"="+l.Addr().String())
+		switch name {
+		case "LISTEN_ADDR":
+			h.base = "https://" + l.Addr().String()
+		case "OPS_LISTEN_ADDR":
+			h.ops = "http://" + l.Addr().String()
+		}
+		_ = l.Close()
+	}
 	if err := os.Mkdir(filepath.Join(h.dir, "run"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +97,15 @@ func newHome(t *testing.T) *home {
 
 func (h *home) command(args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(context.WithoutCancel(h.t.Context()), binary, args...)
-	cmd.Env = append(os.Environ(), "DATA_DIR="+h.dir, "KEY_PATH=", "ADMIN_SOCKET="+filepath.Join(h.dir, "run", "s"))
+	cmd.Env = append(append(os.Environ(), h.ports...), "DATA_DIR="+h.dir, "KEY_PATH=", "ADMIN_SOCKET="+filepath.Join(h.dir, "run", "s"))
 	return cmd
 }
 
-var ready = regexp.MustCompile(`msg=app\.service\.ready .*https=(\S+) `)
+// start starts the app and waits until it serves.
+func (h *home) start() { h.t.Helper(); h.startUntil("msg=app.service.ready ") }
 
-func (h *home) start() {
+// startUntil starts it and waits for a line of its log.
+func (h *home) startUntil(line string) {
 	h.t.Helper()
 	cmd := h.command()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -118,14 +138,13 @@ func (h *home) start() {
 	})
 	for limit := time.After(patience); ; {
 		select {
-		case line := <-l.next:
-			if at := ready.FindStringSubmatch(line); at != nil {
-				h.running.base = "https://" + at[1]
+		case said := <-l.next:
+			if strings.Contains(said, line) {
 				h.running.http = h.client()
 				return
 			}
 		case <-l.done:
-			h.t.Fatalf("the app ended before it served:\n%s", l.all.String())
+			h.t.Fatalf("the app ended before it said that:\n%s", l.all.String())
 		case <-limit:
 			h.t.Fatal("the app does not serve")
 		}
@@ -186,16 +205,19 @@ func (h *home) try(method, path, key string, body any) (status int, answer []byt
 		}
 		in = bytes.NewReader(b)
 	}
-	r, err := http.NewRequestWithContext(h.t.Context(), method, h.running.base+"/api"+path, in)
+	r, err := http.NewRequestWithContext(h.t.Context(), method, h.base+"/api"+path, in)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
+	if h.running.tag != "" {
+		r.Header.Set("If-Match", `"`+h.running.tag+`"`)
+	}
 	client := h.running.http
 	if key == "" {
-		r.Header.Set("Origin", h.running.base)
+		r.Header.Set("Origin", h.base)
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		if h.running.account != "" {
 			r.Header.Set("Account-Expect", h.running.account)
@@ -276,7 +298,7 @@ func (h *home) open(key string) string {
 func (h *home) dial(id, key string) *websocket.Conn {
 	h.t.Helper()
 	//nolint:bodyclose // the library closes it
-	ws, _, err := websocket.Dial(h.t.Context(), h.running.base+"/api/terminals/"+id+"/open", &websocket.DialOptions{
+	ws, _, err := websocket.Dial(h.t.Context(), h.base+"/api/terminals/"+id+"/open", &websocket.DialOptions{
 		HTTPClient: &http.Client{Transport: h.running.http.Transport}, HTTPHeader: http.Header{"Authorization": {"Bearer " + key}},
 	})
 	if err != nil {
@@ -326,6 +348,8 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := newHome(t)
 	h.start()
 	h.refused(401, "auth_required", "GET", "/terminals/all", "", nil)
+	// A program in a terminal is on this machine too, and must not make itself the owner.
+	h.refused(401, "auth_setup_token_required", "POST", "/auth/setup/password", "", object{"username": "owner@example.org", "password": password})
 	h.setUp()
 	all := h.key("everything", "view", "screen", "tabs", "commands", "settings")
 	look := h.key("look", "view", "screen")
@@ -355,4 +379,126 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 		t.Errorf("after a restart the list has %v", got)
 	}
 	h.open(all)
+}
+
+// health is what the container's check says.
+func (h *home) health() error {
+	h.t.Helper()
+	return h.command("health").Run()
+}
+
+func (h *home) get(url string) (status int, body string) {
+	h.t.Helper()
+	r, err := http.NewRequestWithContext(h.t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	res, err := h.running.http.Do(r)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// Whoever comes while the store does not open reads why, and the files stay as they are.
+func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
+	h := newHome(t)
+	h.start()
+	h.setUp()
+	if err := h.health(); err != nil {
+		t.Errorf("the check of a good app: %v", err)
+	}
+	h.stop()
+	file := filepath.Join(h.dir, "sqlite-live", "accounts.db")
+	broken := bytes.Repeat([]byte("no database "), 2000)
+	if err := os.WriteFile(file, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.startUntil("msg=store.files.open_failed ")
+	for deadline := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
+		c, err := net.Dial("tcp", strings.TrimPrefix(h.base, "https://"))
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nobody answers at the app's address")
+		}
+	}
+	if status, page := h.get(h.base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") || !strings.Contains(page, "damaged") {
+		t.Errorf("the page answers %d:\n%s", status, page)
+	}
+	h.refused(503, "accounts_unavailable", "GET", "/terminals/all", "", nil)
+	if status, why := h.get(h.ops + "/healthz"); status != 503 || !strings.Contains(why, "damaged") {
+		t.Errorf("/healthz answers %d: %s", status, why)
+	}
+	if h.health() == nil {
+		t.Error("the container's check passes")
+	}
+	h.stop()
+	if is, _ := os.ReadFile(file); !bytes.Equal(is, broken) {
+		t.Error("the broken file was changed")
+	}
+}
+
+// setting reads or saves the section terminals.
+func (h *home) mostOpen(key string) (n int, tag string) {
+	h.t.Helper()
+	var view struct {
+		Tag   string
+		Value struct {
+			MaxOpen int `json:"max_open"`
+		}
+	}
+	h.call(200, "GET", "/settings/terminals", key, nil, &view)
+	return view.Value.MaxOpen, view.Tag
+}
+
+func (h *home) setMostOpen(key string, n int) {
+	h.t.Helper()
+	_, h.running.tag = h.mostOpen(key)
+	h.call(200, "PUT", "/settings/terminals", key, object{"value": object{"max_open": n, "kept_lines": 1000}}, nil)
+	h.running.tag = ""
+}
+
+// A setting holds at once, a backup brings it back, and the key of a program still opens the
+// app after that.
+func TestABackupComesBack(t *testing.T) {
+	h := newHome(t)
+	h.start()
+	h.setUp()
+	key := h.key("everything", "view", "screen", "tabs", "commands", "settings")
+	h.setMostOpen(key, 1)
+	h.open(key)
+	h.refused(409, "terminal_limit", "POST", "/terminals", key, object{"id": string(terminal.NewTerminalID())})
+	var made struct{ Attempt string }
+	h.call(202, "POST", "/backups/make", key, object{}, &made)
+	for deadline := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
+		var a struct{ Run, Failed, Ended string }
+		h.call(200, "GET", "/backups/attempts/"+made.Attempt, key, nil, &a)
+		if a.Ended != "" && a.Failed == "" {
+			made.Attempt = a.Run
+			break
+		}
+		if a.Failed != "" || time.Now().After(deadline) {
+			t.Fatalf("the backup: %+v", a)
+		}
+	}
+	h.setMostOpen(key, 2)
+	h.open(key)
+	h.refused(403, "person_required", "POST", "/backups/restore", key, object{"run": made.Attempt})
+	h.call(202, "POST", "/backups/restore", "", object{"run": made.Attempt}, nil)
+	r := h.running
+	select { // it ends by itself, and Docker starts it again
+	case <-r.log.done:
+	case <-time.After(patience):
+		t.Fatal("the app does not end to bring the backup back")
+	}
+	h.stop()
+	h.start()
+	if n, _ := h.mostOpen(key); n != 1 {
+		t.Errorf("%d terminals may be open after the restore, want 1 as in the backup", n)
+	}
 }

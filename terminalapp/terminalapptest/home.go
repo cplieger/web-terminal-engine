@@ -447,7 +447,7 @@ func (h *Home) Tag(path, key string) string {
 // Eventually waits until is.
 func (h *Home) Eventually(is func() bool) {
 	h.t.Helper()
-	for deadline := time.Now().Add(Patience); !is(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(Patience); !is(); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			h.t.Fatal("it never happens")
 		}

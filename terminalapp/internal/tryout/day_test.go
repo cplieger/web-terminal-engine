@@ -47,6 +47,14 @@ func (h app) wrong(key string) (codes []string) {
 	return codes
 }
 
+// alarms fails unless /metrics has the code as wrong now.
+func (h app) alarms(code, id string) {
+	h.Eventually(func() bool {
+		_, page := h.Get(h.Ops + "/metrics")
+		return strings.Contains(page, `tryout_condition{code="`+code+`",id="`+id+`"} 1`)
+	})
+}
+
 // backup makes one and answers its name.
 func (h app) backup(key string) (run string) {
 	h.Eventually(func() bool { // the app makes its first one by itself
@@ -255,6 +263,7 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 	if got := h.wrong(key); !slices.Contains(got, "store_unavailable") {
 		t.Errorf("the status says %v", got)
 	}
+	h.alarms("store_unavailable", "")
 	h.Refused(503, "terminals_restoring", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})
 	h.Refused(503, "store_damaged", "GET", terminals, key, nil)
 	h.SignIn(secret)
@@ -271,6 +280,30 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 		t.Errorf("%d terminals may be open, want 7 as in the backup", view.Value.MaxOpen)
 	}
 	h.Open(key)
+}
+
+// The disk with the data goes away under a running app: it says so to a program, a person and an
+// alarm, and the terminals go on.
+func TestTheFolderGoesAway(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "screen", "tabs", "commands", "settings")
+	shell := h.Dial(h.Open(key), key)
+	away := h.Dir + "-away"
+	if err := os.Rename(h.Dir, away); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(away, h.Dir) })
+	for _, who := range []string{key, ""} {
+		if got := h.wrong(who); !slices.Contains(got, "store_gone") {
+			t.Errorf("the status says %v", got)
+		}
+	}
+	h.alarms("store_gone", "tryout")
+	h.alarms("store_gone", "accounts")
+	shell.Type("echo on-$((6*7))\n")
+	shell.Shows("on-42")
 }
 
 // A second copy on the same folder ends and says why, and the first goes on.

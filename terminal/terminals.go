@@ -449,7 +449,7 @@ func (m *SessionManager) readyLocked(why *NotReady) {
 		m.notReady = unready{message: why.Message, reason: why.Reason}
 	}
 	m.waitLocked(m.list.waiting, why != nil && why.Restoring && !m.list.restoreBegan)
-	if !wasComplete && !m.list.complete() && m.notReady != before {
+	if !wasComplete && !m.list.complete() && !m.list.restoreBegan && m.notReady != before {
 		m.movedLocked(true, false) // a page reads again what the list waits for
 	}
 }

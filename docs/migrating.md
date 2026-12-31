@@ -4,11 +4,11 @@ To find the steps between two pins, run `git diff <old tag>..<new tag> -- docs/m
 
 Each section below names one change a consumer has to act on, newest first, and lists the edits in the order to make them. The sections cover every such change since the last stable release, v6.5.0. A section applies to the Go module, the npm package `@cplieger/web-terminal-engine`, or both, as it says.
 
-## A new terminal is answered whole
+## A new terminal is answered with its short name
 
-This applies to the Go module. `terminals.create` of the package `terminalwire` answers the terminal as `terminals.all` lists it, where it answered the `id` alone, and `SessionManager.OpenTerminal` returns a `Terminal`. `POST /api/sessions` stays as it is.
+This applies to the Go module. `terminals.create` of the package `terminalwire` answers the `alias` beside the `id`, and `SessionManager.OpenTerminal` returns a `Terminal`, where it returned the id. `POST /api/sessions` stays as it is.
 
-1. Generate your client and your document again. `CreatedTerminal` is gone, and the answer is a `Terminal`.
+1. Generate your client and your document again.
 2. Go code that calls `OpenTerminal` reads the `ID` of what it returns.
 
 ## The Go module requires core

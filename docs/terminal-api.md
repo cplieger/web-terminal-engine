@@ -18,7 +18,7 @@ The rows give you what your other calls have: a check of who may make each call,
 | `terminals.messages` | `GET /terminals/messages` | `Screen` |
 | `terminals.open` | `GET /terminals/{id}/open`, a WebSocket | `Screen` |
 
-Each terminal is named by its [lasting id](sessions.md#terminals-with-a-lasting-id), which the caller makes. The same `terminals.create` can be sent again after a lost answer and still opens one terminal. It answers the terminal as `terminals.all` lists it.
+Each terminal is named by its [lasting id](sessions.md#terminals-with-a-lasting-id), which the caller makes. The same `terminals.create` can be sent again after a lost answer and still opens one terminal. It answers the terminal's `id` and its `alias`, the short name for the address of your page. Its title and state are in `terminals.all` alone, which takes the right `View`.
 
 ## Mounting them
 

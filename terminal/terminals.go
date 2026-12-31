@@ -99,8 +99,10 @@ type Terminal struct {
 // Terminals is the whole list at one moment, in the order every page shows.
 type Terminals struct {
 	// NotReady says why no terminal can be opened yet (WithReady), "" when one can.
-	NotReady  string
-	Terminals []Terminal
+	NotReady string
+	// NotReadyReason is "" when one can be opened too.
+	NotReadyReason NotReadyReason
+	Terminals      []Terminal
 	// Limit is how many terminals the manager keeps at once (WithMaxSessions), one whose
 	// program has ended among them until it is closed. 0 is no limit.
 	Limit int
@@ -148,9 +150,10 @@ var (
 	ErrTerminalRate     = errors.New("terminal: terminals are opened too fast")
 )
 
-// RetryError is a refusal that ends by itself.
+// RetryError is a refusal that ends by itself, but for NotReadyFailed.
 type RetryError struct {
-	Err error // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
+	Err    error          // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
+	Reason NotReadyReason // what the host said (WithReady), "" when it was not the host
 	// Message is what to show meanwhile, "" for none.
 	Message string
 	After   time.Duration // when to ask again
@@ -165,13 +168,19 @@ func (e *RetryError) Error() string {
 
 func (e *RetryError) Unwrap() error { return e.Err }
 
+// unready is what the list says of a NotReady.
+type unready struct {
+	message string
+	reason  NotReadyReason
+}
+
 // terminalList is what the pages can read of the terminals. Guarded by the manager's
 // mu.
 type terminalList struct {
 	watchers map[*terminalsWatcher]struct{}
 	closed   closedTerminals
 	run      string
-	notReady string
+	notReady unready
 	rows     []Terminal
 	messages []TerminalMessage
 	last     uint64
@@ -196,8 +205,8 @@ func (m *SessionManager) listedLocked() error {
 	switch {
 	case m.closed:
 		return ErrManagerClosed
-	case m.list.hostWaiting && m.notReady != "":
-		return &RetryError{Err: ErrTerminalsRestoring, Message: m.notReady, After: restoringRetry}
+	case m.list.hostWaiting && m.notReady.message != "":
+		return &RetryError{Err: ErrTerminalsRestoring, Reason: m.notReady.reason, Message: m.notReady.message, After: restoringRetry}
 	case !m.list.complete():
 		return &RetryError{Err: ErrTerminalsRestoring, Message: RestoringMessage, After: restoringRetry}
 	}
@@ -211,7 +220,10 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 	if err := m.listedLocked(); err != nil {
 		return Terminals{}, err
 	}
-	return Terminals{NotReady: m.list.notReady, Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions}, nil
+	return Terminals{
+		NotReady: m.list.notReady.message, NotReadyReason: m.list.notReady.reason,
+		Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions,
+	}, nil
 }
 
 // terminalsWatcher is one OnTerminals. Its fields are guarded by the manager's mu,
@@ -417,14 +429,19 @@ func (m *SessionManager) askReady() *NotReady {
 		own.Message = RestoringMessage
 	}
 	own.Message = rowText(cmp.Or(own.Message, notReadyMessage))
+	switch own.Reason {
+	case NotReadyInstalling, NotReadyRetrying, NotReadyFailed:
+	default:
+		own.Reason = NotReadyStarting
+	}
 	return &own
 }
 
 // readyLocked takes the answer of askReady into the list. Caller holds m.mu.
 func (m *SessionManager) readyLocked(why *NotReady) {
-	m.notReady = ""
+	m.notReady = unready{}
 	if why != nil {
-		m.notReady = why.Message
+		m.notReady = unready{message: why.Message, reason: why.Reason}
 	}
 	m.waitLocked(m.list.waiting, why != nil && why.Restoring && !m.list.restoreBegan)
 }
@@ -545,7 +562,7 @@ func notReadyError(why *NotReady) error {
 	if why == nil {
 		return nil
 	}
-	return &RetryError{Err: ErrTerminalNotReady, Message: why.Message, After: cmp.Or(why.RetryAfter, notReadyRetry)}
+	return &RetryError{Err: ErrTerminalNotReady, Reason: why.Reason, Message: why.Message, After: cmp.Or(why.RetryAfter, notReadyRetry)}
 }
 
 // openRefusal is the gate's refusal in the words of a call for a terminal.

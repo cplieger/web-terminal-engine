@@ -72,6 +72,7 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 			Name: "terminals.create", Method: http.MethodPost, Path: "/terminals", Access: tabs, Status: http.StatusCreated,
 			Request: reflect.TypeFor[NewTerminal](), Response: reflect.TypeFor[CreatedTerminal](),
 			Codes:       []errcode.Code{CodeUnknown, CodeLimit, CodeRateLimited, CodeNotReady, CodeRestoring, CodeStopping},
+			Reasons:     map[errcode.Code]httpwire.ReasonSet{CodeNotReady: {Listed: NotReadyReason("").Values()}},
 			Summary:     "Open a terminal",
 			Description: "The caller makes the `id`. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
 		},
@@ -160,12 +161,18 @@ type (
 func (s *service) all(context.Context, httpwire.NoParts) (TerminalList, error) {
 	list, err := s.m.Terminals()
 	if refusal, ok := errors.AsType[*terminal.RetryError](err); ok {
-		return TerminalList{Restoring: true, NotReady: refusal.Message, Terminals: []Terminal{}}, nil
+		return TerminalList{
+			Restoring: true, NotReady: refusal.Message, NotReadyReason: oneOf(string(refusal.Reason), NotReadyReason("")),
+			Terminals: []Terminal{},
+		}, nil
 	}
 	if err != nil {
 		return TerminalList{}, err
 	}
-	out := TerminalList{NotReady: list.NotReady, Terminals: make([]Terminal, len(list.Terminals)), Limit: countOf(uint64(max(list.Limit, 0)))}
+	out := TerminalList{
+		NotReady: list.NotReady, NotReadyReason: oneOf(string(list.NotReadyReason), NotReadyReason("")),
+		Terminals: make([]Terminal, len(list.Terminals)), Limit: countOf(uint64(max(list.Limit, 0))),
+	}
 	for i := range list.Terminals {
 		out.Terminals[i] = terminalOf(&list.Terminals[i])
 	}

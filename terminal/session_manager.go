@@ -350,8 +350,8 @@ type SessionManager struct {
 	// opening holds each create that has not inserted yet, by its terminal's id.
 	opening map[TerminalID]*building
 	list    terminalList
-	// notReady is what ready said at the last sweep, "" for ready.
-	notReady      string
+	// notReady is what ready said at the last sweep, its zero for ready.
+	notReady      unready
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	subsMu        sync.Mutex

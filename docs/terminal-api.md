@@ -74,7 +74,7 @@ Two options of the engine belong to it:
 | `terminal_limit` | 409 | As many terminals are open as the server allows. |
 | `terminal_order_stale` | 409 | The terminal to move in front of is gone. Nothing moved. |
 | `terminal_rate_limited` | 429 | Terminals are opened too fast. |
-| `terminal_not_ready` | 503 | The server cannot open one yet. The message says why. |
+| `terminal_not_ready` | 503 | The server cannot open one yet. Its `reason` is `starting`, `installing`, `retrying` or `failed`, and only `failed` does not end by waiting. The message says more. The list has both as `not_ready_reason` and `not_ready`. |
 | `terminals_restoring` | 503 | The saved terminals are coming back. |
 | `terminals_stopping` | 503 | The server is shutting down. |
 | `terminal_close_unsaved` | 503 | The terminal is closed, but it may come back at the next start. |

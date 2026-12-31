@@ -44,8 +44,25 @@ func WithCreateRate(burst int, every time.Duration) ManagerOption {
 	}
 }
 
+// NotReadyReason says what a server that is not ready waits for, for a page that has
+// words of its own.
+type NotReadyReason string
+
+const (
+	// NotReadyStarting is the reason of a NotReady that names none.
+	NotReadyStarting NotReadyReason = "starting"
+	// NotReadyInstalling is a program or tool that is still being installed.
+	NotReadyInstalling NotReadyReason = "installing"
+	// NotReadyRetrying is an installation that failed and is tried again.
+	NotReadyRetrying NotReadyReason = "retrying"
+	// NotReadyFailed does not end by waiting: somebody has to repair the server.
+	NotReadyFailed NotReadyReason = "failed"
+)
+
 // NotReady says why no session may start yet (WithReady).
 type NotReady struct {
+	// Reason is one of the constants; OpenTerminal and Terminals answer with it.
+	Reason NotReadyReason
 	// Message is what the page shows while it waits, such as "tools installing".
 	Message string
 	// RetryAfter is when to ask again; 0 means 5 seconds, or 1 for a bare Restoring.

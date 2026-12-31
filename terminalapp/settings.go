@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -19,31 +18,6 @@ type LogLevel string
 
 // Values are those of the setting.
 func (LogLevel) Values() []string { return []string{"debug", "info", "warn", "error"} }
-
-// Zone is a time zone by its name, "Europe/Paris", or empty for that of the container.
-type Zone string
-
-// Bytes bounds a Zone.
-func (Zone) Bytes() (lo, hi int) { return 0, 64 }
-
-// General is the section "general".
-type General struct {
-	TimeZone Zone `json:"time_zone"`
-}
-
-func (g General) check(f settings.Findings) {
-	if _, err := g.zone(); err != nil {
-		f.Refuse("time_zone", errcode.FieldPattern, "time_zone")
-	}
-}
-
-// zone is nil for that of the container.
-func (g General) zone() (*time.Location, error) {
-	if g.TimeZone == "" || g.TimeZone == "Local" {
-		return nil, nil //nolint:nilnil // nil is a zone of its own here
-	}
-	return time.LoadLocation(string(g.TimeZone))
-}
 
 // Log is the section "log".
 type Log struct {
@@ -71,7 +45,7 @@ type Terminals struct {
 // appSettings are the settings in the app's own file.
 type appSettings struct {
 	all       *settings.Settings
-	general   *settings.Section[General]
+	general   *settings.Section[settingsapi.GeneralSettings]
 	log       *settings.Section[Log]
 	terminals *settings.Section[Terminals]
 	backups   *settings.Section[backupapi.Settings]
@@ -85,7 +59,7 @@ type appSettings struct {
 func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 	s := &appSettings{
 		level:   c.Level,
-		general: &settings.Section[General]{Name: "general", Check: func(f settings.Findings, g General) { g.check(f) }},
+		general: settingsapi.General(),
 		log:     &settings.Section[Log]{Name: "log", Local: true, Default: func() Log { return Log{Level: "info"} }},
 		terminals: &settings.Section[Terminals]{Name: "terminals", Default: func() Terminals {
 			return Terminals{MaxOpen: 50, KeptLines: 100_000}
@@ -100,7 +74,7 @@ func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 func (s *appSettings) rows() []settingsapi.Row {
 	return []settingsapi.Row{
 		&settingsapi.Section[Terminals, settingsapi.NoSecrets]{Section: s.terminals, Title: "Terminals"},
-		&settingsapi.Section[General, settingsapi.NoSecrets]{Section: s.general, Title: "General"},
+		&settingsapi.Section[settingsapi.GeneralSettings, settingsapi.NoSecrets]{Section: s.general, Title: "General"},
 		&settingsapi.Section[Log, settingsapi.NoSecrets]{Section: s.log, Title: "Log"},
 	}
 }
@@ -124,7 +98,7 @@ func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 		if level.UnmarshalText([]byte(logs.Value.Level)) == nil {
 			s.level.Set(level)
 		}
-		if zone, err := general.Value.zone(); err == nil {
+		if zone, err := general.Value.TimeZone.Location(); err == nil {
 			s.zone.Store(zone)
 		}
 		s.now.Store(&terminals.Value)

@@ -10,6 +10,7 @@ import (
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/storewire/backupapi"
+	"github.com/cplieger/go/storewire/settingsapi"
 )
 
 // backupPlace is where somebody mounts other folders for the backups, such as a share.
@@ -33,7 +34,7 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 	a.calls, err = backupapi.New(backupapi.Config{
 		Backups: a.backups, Store: conf.Store, Open: conf.Open, Dir: conf.Dir, Place: backupPlace,
 		Section: a.settings.backups, SettingsFile: a.c.ID, Changes: "backups", Who: who, Logger: a.log, Zone: a.settings.zone.Load,
-		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: scoped(access.RightSettings), Restore: byOwner(), Setup: accesswire.SetupAccess(),
+		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: byOwner(), Restore: byOwner(), Setup: accesswire.SetupAccess(),
 		Restart: func() {
 			if stop := a.restart.Load(); stop != nil {
 				a.log.Info("app.service.restarting", "detail", "somebody has asked to bring something back, which the next start tries")
@@ -49,6 +50,16 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 		},
 	})
 	return err
+}
+
+// backupRow is the section of the backups. Only the owner changes it, as with the folder:
+// whoever keeps fewer backups takes some away.
+func (a *App) backupRow() settingsapi.Row {
+	row := a.calls.Row()
+	if s, ok := row.(*settingsapi.Section[backupapi.Settings, settingsapi.NoSecrets]); ok {
+		s.SaveAccess = byOwner()
+	}
+	return row
 }
 
 // carryOut brings back what somebody has asked for, before the store opens. Where that cannot

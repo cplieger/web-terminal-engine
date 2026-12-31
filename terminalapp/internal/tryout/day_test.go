@@ -115,7 +115,10 @@ func TestABackupComesBack(t *testing.T) {
 	h.Open(key)
 	h.Refused(409, "terminal_limit", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})
 	var made struct{ Attempt string }
-	h.Call(202, "POST", "/backups/make", key, kit.Object{}, &made)
+	h.Eventually(func() bool { // the first start makes one by itself
+		status, answer := h.Try("POST", "/backups/make", key, kit.Object{})
+		return status == 202 && json.Unmarshal(answer, &made) == nil
+	})
 	var backup struct{ Run, Failed, Ended string }
 	h.Eventually(func() bool {
 		h.Call(200, "GET", "/backups/attempts/"+made.Attempt, key, nil, &backup)

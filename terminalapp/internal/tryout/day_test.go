@@ -51,6 +51,7 @@ type home struct {
 	t       *testing.T
 	dir     string
 	ports   []string // the environment of its three ports
+	waits   string   // the file that an app with work before its first terminal waits for
 	base    string   // https://127.0.0.1:port
 	ops     string   // http://127.0.0.1:port
 	running *running
@@ -97,7 +98,7 @@ func newHome(t *testing.T) *home {
 
 func (h *home) command(args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(context.WithoutCancel(h.t.Context()), binary, args...)
-	cmd.Env = append(append(os.Environ(), h.ports...), "DATA_DIR="+h.dir, "KEY_PATH=", "ADMIN_SOCKET="+filepath.Join(h.dir, "run", "s"))
+	cmd.Env = append(append(os.Environ(), h.ports...), "DATA_DIR="+h.dir, "KEY_PATH=", "ADMIN_SOCKET="+filepath.Join(h.dir, "run", "s"), "TRYOUT_WAITS_FOR="+h.waits)
 	return cmd
 }
 
@@ -417,16 +418,13 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.startUntil("msg=store.files.open_failed ")
-	for deadline := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
+	h.eventually(func() bool {
 		c, err := net.Dial("tcp", strings.TrimPrefix(h.base, "https://"))
 		if err == nil {
 			_ = c.Close()
-			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("nobody answers at the app's address")
-		}
-	}
+		return err == nil
+	})
 	if status, page := h.get(h.base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") || !strings.Contains(page, "damaged") {
 		t.Errorf("the page answers %d:\n%s", status, page)
 	}
@@ -500,5 +498,66 @@ func TestABackupComesBack(t *testing.T) {
 	h.start()
 	if n, _ := h.mostOpen(key); n != 1 {
 		t.Errorf("%d terminals may be open after the restore, want 1 as in the backup", n)
+	}
+}
+
+// An app that keeps its terminals and has work to do before it opens them: the server is ready
+// meanwhile, the list says why it is empty, nothing saved is lost by a stop in the middle of it,
+// and then the terminals are back under their ids.
+func TestTheTerminalsComeBackAfterTheWork(t *testing.T) {
+	h := newHome(t)
+	h.waits = filepath.Join(h.dir, "installed")
+	installed := func() {
+		if err := os.WriteFile(h.waits, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed()
+	h.start()
+	h.setUp()
+	key := h.key("everything", "view", "screen", "tabs", "commands")
+	h.eventually(func() bool {
+		status, _ := h.try("POST", "/terminals", key, object{"id": "aaaaaaaaaaaaaaaa"})
+		return status == 201
+	})
+	ids := []string{"aaaaaaaaaaaaaaaa", h.open(key)}
+	h.stop()
+
+	for range 2 { // the second start finds what a stop in the middle of the work has left
+		if err := os.Remove(h.waits); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		h.start()
+		if status, why := h.get(h.ops + "/readyz"); status != 200 {
+			t.Errorf("/readyz answers %d during the work: %s", status, why)
+		}
+		var all struct {
+			Restoring bool
+			Terminals []object
+		}
+		h.call(200, "GET", "/terminals/all", key, nil, &all)
+		if !all.Restoring || len(all.Terminals) != 0 {
+			t.Errorf("during the work the list says %+v", all)
+		}
+		status, answer := h.try("POST", "/terminals", key, object{"id": "bbbbbbbbbbbbbbbb"})
+		if status != 503 || !strings.Contains(string(answer), "The tools are being installed") {
+			t.Errorf("a new terminal during the work answers %d %s", status, answer)
+		}
+		h.stop()
+	}
+	h.start()
+	installed()
+	h.eventually(func() bool { return len(h.terminals(key)) > 0 })
+	if got := h.terminals(key); !slices.Equal(got, ids) {
+		t.Errorf("the terminals %v came back, want %v", got, ids)
+	}
+}
+
+func (h *home) eventually(is func() bool) {
+	h.t.Helper()
+	for deadline := time.Now().Add(patience); !is(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatal("it never happens")
+		}
 	}
 }

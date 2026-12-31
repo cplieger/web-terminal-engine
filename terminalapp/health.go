@@ -30,15 +30,15 @@ type outage struct {
 
 // outages has the last for every other error.
 var outages = []outage{
-	{sqlitestore.ErrDamaged, "DATA_DIR", "the store cannot open: its file is damaged, so a backup has to take its place", httpserver.OutageDamaged},
-	{sqlitestore.ErrNewer, "DATA_DIR", "the store cannot open: its file was written by a newer version of the app", httpserver.OutageNewer},
-	{sqlitestore.ErrNetworkFolder, "DATA_DIR", "the store cannot open: its folder is on a network share, so it has to move to a local disk", httpserver.OutageUnreadable},
-	{sqlitestore.ErrMissing, "DATA_DIR", "the store cannot open: one of its files is missing", httpserver.OutageUnreadable},
-	{sqlitestore.ErrCopied, "DATA_DIR", "the store cannot open: its file was copied while the app ran, so a backup has to take its place", httpserver.OutageDamaged},
-	{sqlitestore.ErrLogMissing, "DATA_DIR", "the store cannot open: the file beside it that holds its newest saves is missing or empty", httpserver.OutageDamaged},
-	{sqlitestore.ErrNoRoom, "DATA_DIR", "the store cannot open: the disk has too little room for its update", httpserver.OutageUnwritable},
-	{errKeyFile, "KEY_PATH", "the key file does not open: put the one back that this store was used with", httpserver.OutageKey},
-	{nil, "DATA_DIR", "the store cannot open: the log says why", httpserver.OutageUnreadable},
+	{sqlitestore.ErrDamaged, varData, "the store cannot open: its file is damaged, so a backup has to take its place", httpserver.OutageDamaged},
+	{sqlitestore.ErrNewer, varData, "the store cannot open: its file was written by a newer version of the app", httpserver.OutageNewer},
+	{sqlitestore.ErrNetworkFolder, varData, "the store cannot open: its folder is on a network share, so it has to move to a local disk", httpserver.OutageUnreadable},
+	{sqlitestore.ErrMissing, varData, "the store cannot open: one of its files is missing", httpserver.OutageUnreadable},
+	{sqlitestore.ErrCopied, varData, "the store cannot open: its file was copied while the app ran, so a backup has to take its place", httpserver.OutageDamaged},
+	{sqlitestore.ErrLogMissing, varData, "the store cannot open: the file beside it that holds its newest saves is missing or empty", httpserver.OutageDamaged},
+	{sqlitestore.ErrNoRoom, varData, "the store cannot open: the disk has too little room for its update", httpserver.OutageUnwritable},
+	{errKeyFile, varKey, "the key file does not open: put the one back that this store was used with", httpserver.OutageKey},
+	{nil, varData, "the store cannot open: the log says why", httpserver.OutageUnreadable},
 }
 
 func outageOf(err error) *outage {

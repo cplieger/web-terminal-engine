@@ -50,7 +50,7 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
 	a.settings.changed.Store(&limits)
 	limits(*a.settings.now.Load()) // a save can have come since the manager was made
-	parts := []lifecycle.Part{
+	parts := append([]lifecycle.Part{
 		{Name: "ports", Run: serve},
 		{Name: "admin_socket", Run: func(ctx context.Context) error { return httpserver.Run(ctx, a.adminServer(), admin) }},
 		{Name: "terminals", Run: func(ctx context.Context) error {
@@ -69,14 +69,14 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 				return nil
 			}
 		}},
-	}
+	}, s.Parts...)
 	addrs := ports.Addrs()
 	a.health.serving.Store(true)
 	a.log.InfoContext(ctx, "app.service.ready", "version", a.c.Version, "https", addrs.HTTPS, "http", addrs.Plain, "ops", a.ops, "admin_socket", a.env.AdminSocket)
 	closing := a.close
 	a.close = nil
 	return lifecycle.Run(ctx, lifecycle.Config{
-		Logger: a.log, Parts: append(parts, s.Parts...), Close: closing,
+		Logger: a.log, Parts: parts, Close: closing,
 		Drain: func() { a.health.draining.Store(true) },
 	})
 }
@@ -90,7 +90,8 @@ func (a *App) site(ctx context.Context, s *Serving) (*httpserver.Ports, func(con
 	var handler http.Handler = api
 	policy := ""
 	if a.c.Page != nil {
-		page, err := httpserver.SPA(httpserver.SPAConfig{Assets: a.c.Page, CSPAdd: a.c.PageCSP, Errors: api.Responder(), Logger: a.log, APIPrefix: prefix})
+		var page http.Handler
+		page, err = httpserver.SPA(httpserver.SPAConfig{Assets: a.c.Page, CSPAdd: a.c.PageCSP, Errors: api.Responder(), Logger: a.log, APIPrefix: prefix})
 		if err != nil {
 			return nil, nil, err
 		}

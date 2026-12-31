@@ -23,8 +23,8 @@ var keyPart = sqlitestore.Part{
 }
 
 const (
-	purposeSignIn sealed.Purpose = "sign-in-key"
-	keyLen                       = 32
+	purposeSignIn = sealed.Purpose("sign-in-key")
+	keyLen        = 32
 	// keyFileWait bounds the wait for another process that holds the key file.
 	keyFileWait = 10 * time.Second
 )
@@ -91,8 +91,8 @@ func keysOf(ctx context.Context, db *sqlitestore.DB, sealer *sealed.Sealer) (*si
 		_, _ = rand.Read(from) // it never fails
 		if kept, err = sealer.SealAtRest(purposeSignIn, from); err == nil {
 			err = db.Save(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-				_, err := t.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key) values('key', ?)`, kept)
-				return err
+				_, e := t.ExecContext(ctx, `insert into terminalapp_signin(name, sealed_key) values('key', ?)`, kept)
+				return e
 			})
 		}
 	} else {

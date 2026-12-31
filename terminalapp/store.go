@@ -31,7 +31,7 @@ func storeConfig(c *Config, dataDir string, signIn sqlitestore.Part, own ...sqli
 		Dir: filepath.Join(dataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
 		Files: []sqlitestore.File{
 			{Name: accountsFile, Parts: []sqlitestore.Part{accessdb.Part(), signIn, keyPart}},
-			{Name: c.ID, Parts: append(own[:len(own):len(own)], c.Parts...)},
+			{Name: c.ID, Parts: append(slices.Clip(own), c.Parts...)},
 		},
 	}
 }

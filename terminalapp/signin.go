@@ -107,7 +107,8 @@ func openPeople(ctx context.Context, c *Config, db *sqlitestore.DB, set *signin.
 		// Each terminal that somebody looks at is one, and each page has one for its lists.
 		MaxHolds: 200,
 	})
-	if err = errors.Join(err1, err2, err3); err != nil {
+	err = errors.Join(err1, err2, err3)
+	if err != nil {
 		return p, err
 	}
 	limits := ratelimit.DefaultConfig()

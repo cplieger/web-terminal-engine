@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
-	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
@@ -61,7 +61,8 @@ type App struct {
 // tells whoever comes what is wrong, and the files stay as they are.
 func Open(ctx context.Context, c *Config) (a *App, err error) {
 	a = &App{c: *c, renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
-	if err := a.c.check(); err != nil {
+	err = a.c.check()
+	if err != nil {
 		return nil, err
 	}
 	a.log = a.c.Logger
@@ -74,20 +75,21 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 			a = nil
 		}
 	}()
-	if err := a.openOps(ctx); err != nil {
+	err = a.openOps(ctx)
+	if err != nil {
 		return a, err
 	}
-	switch err := a.openData(ctx); {
+	switch err = a.openData(ctx); {
 	case err == nil:
 	case ctx.Err() != nil: // a stop says nothing about the files
 		return a, ErrStopped
 	case errors.Is(err, sqlitestore.ErrLocked), errors.Is(err, sqlitestore.ErrNotMounted), errors.Is(err, sqlitestore.ErrConfig):
 		return a, fmt.Errorf("%w: %s", err, storecmd.Explain(c.Program, err))
 	default:
-		if err := a.outage(ctx, err); err != nil {
-			return a, err
+		if err = a.outage(ctx, err); err == nil {
+			err = ErrStopped
 		}
-		return a, ErrStopped
+		return a, err
 	}
 	a.health.open.Store(true)
 	return a, nil
@@ -144,7 +146,8 @@ func (a *App) openData(ctx context.Context) error {
 		return err
 	}
 	conf := storeConfig(&a.c, a.env.DataDir, signIn.Part(), a.settings.all.Part())
-	if err := a.openBackups(&conf); err != nil {
+	err = a.openBackups(&conf)
+	if err != nil {
 		return err
 	}
 	a.carryOut(ctx)
@@ -155,13 +158,16 @@ func (a *App) openData(ctx context.Context) error {
 	var err1, err2 error
 	a.db, err1 = a.store.DB(a.c.ID)
 	a.accounts, err2 = a.store.DB(accountsFile)
-	if err := errors.Join(err1, err2); err != nil {
+	err = errors.Join(err1, err2)
+	if err != nil {
 		return err
 	}
-	if err := a.settings.follow(ctx, a.db); err != nil {
+	err = a.settings.follow(ctx, a.db)
+	if err != nil {
 		return err
 	}
-	if err := madeKey(ctx, a.key, a.accounts, a.log); err != nil {
+	err = madeKey(ctx, a.key, a.accounts, a.log)
+	if err != nil {
 		return err
 	}
 	if a.people, err = openPeople(ctx, &a.c, a.accounts, signIn, a.key.Sealer(), a.clientAddr); err != nil {
@@ -177,8 +183,8 @@ func (a *App) Close(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeWait)
 	defer cancel()
 	var errs []error
-	for i := len(a.close) - 1; i >= 0; i-- {
-		errs = append(errs, a.close[i](ctx))
+	for _, end := range slices.Backward(a.close) {
+		errs = append(errs, end(ctx))
 	}
 	a.close = nil
 	return errors.Join(errs...)
@@ -230,7 +236,7 @@ func (a *App) outage(ctx context.Context, why error) error {
 		return err
 	}
 	calls := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		catalog.WriteError(w, r, &httpwire.Error{Code: errcode.Code(access.CodeAccountsUnavailable)})
+		catalog.WriteError(w, r, &httpwire.Error{Code: access.CodeAccountsUnavailable})
 	})
 	c := a.portsConfig()
 	ports, err := httpserver.OpenPorts(ctx, &c)

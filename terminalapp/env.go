@@ -28,6 +28,8 @@ type Env struct {
 }
 
 const (
+	varData    = "DATA_DIR"
+	varKey     = "KEY_PATH"
 	varProduct = "LISTEN_ADDR"
 	varPlain   = "PLAIN_LISTEN_ADDR"
 	varOps     = "OPS_LISTEN_ADDR"
@@ -42,16 +44,16 @@ func adminSocket(program string) string {
 // LoadEnv reads the environment of program.
 func LoadEnv(program string, p Ports) (*Env, error) {
 	e := &Env{
-		DataDir:     cmp.Or(envx.String(envx.K("DATA_DIR")), "/data"),
+		DataDir:     cmp.Or(envx.String(envx.K(varData)), "/data"),
 		Addr:        httpserver.ListenAddr(envx.String(envx.K(varProduct)), p.Product),
 		PlainAddr:   httpserver.ListenAddr(envx.String(envx.K(varPlain)), p.Plain),
 		OpsAddr:     opsAddr(p),
 		AdminSocket: adminSocket(program),
 	}
 	// sealed makes this directory for the owner alone, whatever the mode of the volume.
-	e.KeyPath = cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(e.DataDir, "keys", "key"))
+	e.KeyPath = cmp.Or(envx.String(envx.K(varKey)), filepath.Join(e.DataDir, "keys", "key"))
 	var errs []error
-	for _, path := range []struct{ name, value string }{{"DATA_DIR", e.DataDir}, {"KEY_PATH", e.KeyPath}, {"ADMIN_SOCKET", e.AdminSocket}} {
+	for _, path := range []struct{ name, value string }{{varData, e.DataDir}, {varKey, e.KeyPath}, {"ADMIN_SOCKET", e.AdminSocket}} {
 		if !filepath.IsAbs(path.value) {
 			errs = append(errs, fmt.Errorf("%s: want an absolute path", path.name))
 		}

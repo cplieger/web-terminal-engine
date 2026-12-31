@@ -40,31 +40,78 @@ func Codes(own health.Codes) health.Codes {
 	}}, settingsapi.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
 }
 
-// Conditions are what is wrong, the worst first.
-type Conditions []health.Condition
+// ConditionType is an app's type for all that can be wrong with it, so that its API document
+// lists it. Values answers the names of Codes with the app's own, Open true and Bytes 1 and 64:
+// a page from before a code was there shows it all the same.
+type ConditionType interface {
+	~string
+	Values() []string
+	Open() bool
+	Bytes() (lo, hi int)
+}
 
-// Count bounds the list by what no app reaches.
-func (Conditions) Count() (lo, hi int) { return 0, 1000 }
+// ConditionCode is the ConditionType of an app without codes of its own.
+type ConditionCode string
 
-// Status is how the app is.
-type Status struct {
+// Values lists what can be wrong with every terminal.
+func (ConditionCode) Values() []string { return Codes(nil).Names() }
+
+// Open says that the list grows.
+func (ConditionCode) Open() bool { return true }
+
+// Bytes bounds a code.
+func (ConditionCode) Bytes() (lo, hi int) { return 1, 64 }
+
+// Status is how the app is. What is wrong now comes the worst first, and status.codes.all says
+// what each code means.
+type Status[C ConditionType] struct {
+	httpwire.Conditions[C]
 	StartedAt time.Time `json:"started_at"`
 	Version   string    `json:"version"`
 	// TimeZone is the one of the app's nights and days.
 	TimeZone string `json:"time_zone"`
-	// Conditions are what is wrong now. status.codes.all says what each code means.
-	Conditions Conditions `json:"conditions"`
 	// Unknown are the codes of which nobody can tell now, such as those of a disk that does not
 	// answer. None of them counts as over.
-	Unknown []string `json:"unknown"`
+	Unknown []C `json:"unknown"`
+}
+
+// StatusForm is what status.get answers. StatusAs makes it.
+type StatusForm interface {
+	lists() []string
+	row(*App) (reflect.Type, httpwire.Binding)
+}
+
+// StatusAs is the answer with the codes of C.
+func StatusAs[C ConditionType]() StatusForm { return statusAs[C]{} }
+
+type statusAs[C ConditionType] struct{}
+
+func (statusAs[C]) lists() []string { return C("").Values() }
+
+func (statusAs[C]) row(a *App) (reflect.Type, httpwire.Binding) {
+	return reflect.TypeFor[Status[C]](), httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status[C], error) {
+		all, unasked := a.wrong(ctx)
+		if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
+			return Status[C]{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
+		}
+		unknown := make([]C, len(unasked))
+		for i, code := range unasked {
+			unknown[i] = C(code)
+		}
+		return Status[C]{
+			Conditions: httpwire.ConditionsOf[C](ctx, all), Unknown: unknown,
+			StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()),
+		}, nil
+	})
 }
 
 type plainCall = httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]
 
 func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
+	status, get := a.c.Status.row(a)
 	return []httpwire.Endpoint{
 		{
-			Name: "status.get", Method: http.MethodGet, Path: "/status", Access: scoped(access.RightView), Response: reflect.TypeFor[Status](),
+			Name: "status.get", Method: http.MethodGet, Path: "/status", Access: scoped(access.RightView), Response: status,
 			Codes:   []errcode.Code{httpwire.CodeStoreUnavailable},
 			Summary: "Read what is wrong now", Description: "Answers what is wrong with the app now, each as a code with its facts and since when, and the version that runs. When both lists are empty, all is well.",
 		}, {
@@ -72,23 +119,16 @@ func (a *App) statusRows() ([]httpwire.Endpoint, []httpwire.Binding) {
 			Summary: "List what can be wrong", Description: "Answers every code that a condition in status.get can have: how bad it is, what its id names, and what its facts mean.",
 		},
 	}, []httpwire.Binding{
-		httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status, error) {
-			all, unasked := a.wrong(ctx)
-			if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
-				return Status{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
-			}
-			return Status{StartedAt: a.started, Version: a.c.Version, TimeZone: settingsapi.ZoneName(a.settings.zone.Load()), Conditions: all, Unknown: unasked}, nil
-		}),
+		get,
 		httpwire.Bind("status.codes.all", func(context.Context, plainCall) (health.Codes, error) { return a.codes, nil }),
 	}
 }
 
 // wrong is what is wrong now, problems before warnings, and the codes of which nobody can
 // tell. It is asked for each time and kept nowhere.
-func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
+func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []string) {
 	a.asking.Lock()
 	defer a.asking.Unlock()
-	all, unasked = Conditions{}, []string{}
 	if o := a.health.broken.Load(); o != nil {
 		c := health.Condition{Code: codeStoreUnavailable, Level: health.LevelProblem, Since: a.started}
 		c.Facts.SetText(factReason, health.Text(o.class))

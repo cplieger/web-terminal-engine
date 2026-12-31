@@ -40,9 +40,11 @@ type Config struct {
 	Health func() (checks []health.Check, more map[string]any)
 	// Codes are what can be wrong with this app alone, and Conditions answers what of them is
 	// wrong now, for status.get and /metrics. It is asked for each time. One without a Since
-	// stands since it was first answered.
+	// stands since it was first answered. Status is StatusAs of the app's own type for all that
+	// can be wrong with it, nil for an app without Codes.
 	Codes      health.Codes
 	Conditions func(context.Context) []health.Condition
+	Status     StatusForm
 	// Parts are the app's own tables, in the file ID of the store.
 	Parts []sqlitestore.Part
 	// Sections and Rows are the app's own settings, a row for each section, and Landed puts
@@ -76,6 +78,9 @@ func (c *Config) check() error {
 	}
 	if c.Level == nil {
 		c.Level = new(slog.LevelVar)
+	}
+	if c.Status == nil {
+		c.Status = StatusAs[ConditionCode]()
 	}
 	switch {
 	case c.Program == "" || c.Title == "":

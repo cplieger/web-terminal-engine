@@ -121,6 +121,9 @@ func newApp(c *Config) (*App, error) {
 	if err := errors.Join(a.c.check(), a.codes.Validate()); err != nil {
 		return nil, err
 	}
+	if !slices.Equal(a.c.Status.lists(), a.codes.Names()) {
+		return nil, errors.New("terminalapp: the type of Config.Status lists other codes than Codes(Config.Codes)")
+	}
 	a.log = a.c.Logger
 	return a, nil
 }

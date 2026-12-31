@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -34,7 +35,8 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 		maxLen := int(width)%20 + 1
 		txt := "A"
 		if len(text) > 0 {
-			txt = string(text[:min(len(text), maxLen)])
+			// The screen holds runes, so a run's text is always valid.
+			txt = strings.ToValidUTF8(string(text[:min(len(text), maxLen)]), "\uFFFD")
 		}
 
 		// Build rows and changed indices; every changed row carries exactly one

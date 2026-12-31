@@ -13,5 +13,6 @@ require (
 	github.com/cplieger/go/ownersock v1.1.0-dev.23
 	github.com/cplieger/go/sqlitestore v1.0.0-dev.30
 	github.com/cplieger/go/storewire v1.0.0-dev.19
+	github.com/cplieger/go/wiregen/v3 v3.0.0-dev.107
 	github.com/cplieger/web-terminal-engine/v6 v6.6.0-dev.143
 )

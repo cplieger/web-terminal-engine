@@ -561,8 +561,8 @@ func (m *SessionManager) openedBuildingLocked(b *building) {
 // createWith returns the inserted session's creation time, initial position and
 // resolved title, so the create response can place and label the new tab. A Go
 // create starts at once at 80x24; the route's starts on its first client's first
-// resize or at the Handler.deferStart fallback. onInsert is a restore's: it runs
-// under m.mu as the session is inserted.
+// resize or at the Handler.deferStart fallback. onInsert runs under m.mu as the
+// session is inserted.
 func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert func(SessionID, *Handler), admit admitTerminal) (SessionInfo, error) {
 	b, err := m.buildHandler(spec.Build, from, admit)
 	if err != nil {

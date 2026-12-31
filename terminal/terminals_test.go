@@ -362,6 +362,7 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			t.Parallel()
 			m := terminalsManager(t)
 			shared := NewTerminalID()
+			quiet(m) // so that no sweep changes a row in between
 			got := make([]Terminal, 20)
 			var wg sync.WaitGroup
 			for i := range got {
@@ -383,12 +384,15 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			}
 			listed := list.Terminals[0]
 			for i := range got {
-				if one := &got[i]; one.ID != listed.ID || one.Alias != listed.Alias || one.Alias == "" || !one.CreatedAt.Equal(listed.CreatedAt) {
-					t.Errorf("a call got %+v, want the row of the list, %+v", *one, listed)
+				if got[i] != listed {
+					t.Errorf("a call got %+v, want the row of the list, %+v", got[i], listed)
 				}
 			}
 			if !ifNone && listed.ID != shared {
 				t.Errorf("the terminal is %s, want the caller's id %s", listed.ID, shared)
+			}
+			if listed.Alias == "" || listed.Title == "" || listed.Program == "" {
+				t.Errorf("the list has %+v, want a name, a title and a program", listed)
 			}
 		})
 	}

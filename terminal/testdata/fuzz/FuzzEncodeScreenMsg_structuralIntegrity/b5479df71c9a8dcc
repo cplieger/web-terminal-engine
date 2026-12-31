@@ -1,0 +1,6 @@
+go test fuzz v1
+byte('\x0e')
+byte('_')
+byte('®')
+byte('3')
+[]byte("\xdf֩\xa2")

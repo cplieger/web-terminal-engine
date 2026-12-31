@@ -138,6 +138,63 @@ func TestCombiningMarkStaysWithItsCharacter(t *testing.T) {
 	}
 }
 
+// With autowrap off a full row has no room for a wide character, however many come, and
+// stays as full as it was: at a wider screen the next character goes behind it.
+func TestWideCharFullRowWithoutAutowrap(t *testing.T) {
+	for _, tc := range []struct{ row, then, want, wider string }{
+		{"abcd", "中", "abcd", "abcdx"},
+		{"abcd", "中日", "abcd", "abcdx"},
+		{"中中", "日日", "中\uffff中\uffff", "中\uffff中\uffffx"},
+		{"abcd", "中y", "abcy", "abcyx"},
+		{"abcd", "\x1b[4h中日", "abcd", "abcdx"},          // insert mode
+		{"ab中", "\x1b[2b", "ab中\uffff", "ab中\uffffx"},   // twice more
+		{"abcd", "中\u0301", "abcd", "abcdx"},            // with a mark of its own
+		{"abcd", "\u1112\u1161\u11ab", "abcd", "abcdx"}, // a syllable in its parts
+		{"abcd", "中y\u0301", "abcy\u0301", "abcy\u0301x"},
+	} {
+		row := func(s *Screen, y int) string {
+			var b strings.Builder
+			for _, run := range s.RenderRowWire(y) {
+				b.WriteString(run.T)
+			}
+			return strings.TrimRight(b.String(), " ")
+		}
+		s := New(2, 4)
+		writeString(t, s, tc.row+"\x1b[?7l"+tc.then)
+		if row(s, 0) != tc.want || row(s, 1) != "" || s.curY != 0 || s.curX != 3 {
+			t.Errorf("%q and then %q without autowrap gives %q and %q with the cursor at %d:%d, want %q alone and 0:3", tc.row, tc.then, row(s, 0), row(s, 1), s.curY, s.curX, tc.want)
+		}
+		s.Resize(2, 8)
+		writeString(t, s, "x")
+		if row(s, 0) != tc.wider {
+			t.Errorf("%q and then %q without autowrap, widened, and x gives %q, want %q", tc.row, tc.then, row(s, 0), tc.wider)
+		}
+	}
+}
+
+// Half of a wide character would stand outside the margins, whether the row is full or the
+// cursor has just come to the last column.
+func TestWideCharAtARightMarginWithoutAutowrap(t *testing.T) {
+	const margins = "\x1b[?69h\x1b[1;4s\x1b[H"
+	for input, want := range map[string]string{
+		"abcd\x1b[?7l中":                "abcd",
+		"abc\x1b[?7l中":                 "abc",
+		"abc\x1b[?7l中y":                "abcy",
+		"\x1b[1;7Hz\x1b[Habc\x1b[?7l中": "abc   z",
+		"abc中":                         "abc",
+	} {
+		s := New(2, 8)
+		writeString(t, s, margins+input)
+		var got strings.Builder
+		for _, run := range s.RenderRowWire(0) {
+			got.WriteString(run.T)
+		}
+		if strings.TrimRight(got.String(), " ") != want {
+			t.Errorf("%q within four columns gives %q, want %q", input, got.String(), want)
+		}
+	}
+}
+
 // --- Wide char split across writes and resizes ---
 
 func TestWideCharSplitWritesThenResize1Col(t *testing.T) {

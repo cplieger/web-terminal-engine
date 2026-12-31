@@ -74,7 +74,7 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 			Codes:       []errcode.Code{CodeUnknown, CodeLimit, CodeRateLimited, CodeNotReady, CodeRestoring, CodeStopping},
 			Reasons:     map[errcode.Code]httpwire.ReasonSet{CodeNotReady: {Listed: NotReadyReason("").Values()}},
 			Summary:     "Open a terminal",
-			Description: "The caller makes the `id`. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
+			Description: "The caller makes the `id`, and the answer has the terminal's short name beside it. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
 		},
 		{
 			Name: "terminals.close", Method: http.MethodPost, Path: "/terminals/{id}/close", Access: tabs, Params: params,
@@ -193,11 +193,11 @@ func (s *service) messages(context.Context, httpwire.NoParts) (TerminalMessages,
 }
 
 func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, NewTerminal, httpwire.None]) (httpwire.Status[CreatedTerminal], error) {
-	id, err := s.m.OpenTerminal(ctx, terminal.TerminalID(c.Body.ID), c.Body.IfNone)
+	t, err := s.m.OpenTerminal(ctx, terminal.TerminalID(c.Body.ID), c.Body.IfNone)
 	if err != nil {
 		return httpwire.Status[CreatedTerminal]{}, err
 	}
-	return httpwire.Status[CreatedTerminal]{Location: s.prefix + "/terminals/" + string(id), Body: CreatedTerminal{ID: ID(id)}}, nil
+	return httpwire.Status[CreatedTerminal]{Location: s.prefix + "/terminals/" + string(t.ID), Body: CreatedTerminal{ID: ID(t.ID), Alias: t.Alias}}, nil
 }
 
 func (s *service) close(ctx context.Context, c noBody) (httpwire.None, error) {

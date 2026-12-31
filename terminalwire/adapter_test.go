@@ -220,6 +220,9 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	}
 	at := "/terminals/" + string(id)
 	first := s.list().Terminals[0]
+	if again.Alias == "" || again.Alias != first.Alias {
+		t.Errorf("a create answers the name %q, want that of the list, %q", again.Alias, first.Alias)
+	}
 	for _, step := range []struct {
 		path, key string
 		body      any

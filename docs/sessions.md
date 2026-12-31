@@ -111,7 +111,7 @@ A host with an API of its own can use these calls of the manager in place of the
 | Call | What it does |
 | --- | --- |
 | `Terminals()` | Returns the whole list in the order every page shows, and why no terminal can be opened yet, if so. |
-| `OpenTerminal(ctx, id, ifNone)` | Opens a terminal under `id`. A repeat gives the same terminal, also while the first call is under way or after its program ended. With `ifNone` and a new `id` it opens one only when none lives, and returns the first living one otherwise. |
+| `OpenTerminal(ctx, id, ifNone)` | Opens a terminal under `id` and returns it as the list has it. A repeat gives the same terminal, also while the first call is under way or after its program ended. With `ifNone` and a new `id` it opens one only when none lives, and returns the first living one otherwise. |
 | `CloseTerminal(ctx, id)` | Ends the terminal. `saved` says whether the stored set is without it. |
 | `NameTerminal(id, name)` | Sets the name a person gave it. An empty name gives the automatic title back. |
 | `HintTerminal(id, hint)` | Sets a client's guess at a title, the third source under [Titles](#titles). |

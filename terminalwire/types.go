@@ -233,9 +233,11 @@ type NewTerminal struct {
 	IfNone bool `json:"if_none,omitempty"`
 }
 
-// CreatedTerminal is the terminal that a NewTerminal got.
+// CreatedTerminal is the terminal that a NewTerminal got: what a page needs to open it and
+// to name it in its address. The rest is in the list, which may take another right.
 type CreatedTerminal struct {
-	ID ID `json:"id"`
+	ID    ID     `json:"id"`
+	Alias string `json:"alias"`
 }
 
 // TerminalName is what a person calls a terminal, "" for its automatic name.

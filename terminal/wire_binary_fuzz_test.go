@@ -76,7 +76,7 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 
 		// Walk each changed row and verify the frame round-trips the fields we
 		// set: the decoded row index matches changed[i], the row carries exactly
-		// the one run we encoded, and that run's text decodes back to txt. The
+		// the one run we encoded, and that run's text decodes back to what was encoded. The
 		// walk also proves the payload is self-framing (every length field lands
 		// in bounds and the bytes are consumed exactly, with no trailing slack).
 		off := 27

@@ -78,8 +78,8 @@ func openTerminal(t *testing.T, m *SessionManager) TerminalID {
 	t.Helper()
 	id := NewTerminalID()
 	got, err := m.OpenTerminal(t.Context(), id, false)
-	if err != nil || got != id {
-		t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
+	if err != nil || got.ID != id {
+		t.Fatalf("OpenTerminal(%s) = %s, %v", id, got.ID, err)
 	}
 	return id
 }
@@ -362,7 +362,8 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			t.Parallel()
 			m := terminalsManager(t)
 			shared := NewTerminalID()
-			got := make([]TerminalID, 20)
+			quiet(m) // so that no sweep changes a row in between
+			got := make([]Terminal, 20)
 			var wg sync.WaitGroup
 			for i := range got {
 				wg.Go(func() {
@@ -381,13 +382,17 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			if err != nil || len(list.Terminals) != 1 {
 				t.Fatalf("the list = %+v, %v, want one terminal", list, err)
 			}
-			for _, id := range got {
-				if id != list.Terminals[0].ID {
-					t.Errorf("a call got %s, want %s", id, list.Terminals[0].ID)
+			listed := list.Terminals[0]
+			for i := range got {
+				if got[i] != listed {
+					t.Errorf("a call got %+v, want the row of the list, %+v", got[i], listed)
 				}
 			}
-			if !ifNone && got[0] != shared {
-				t.Errorf("the terminal is %s, want the caller's id %s", got[0], shared)
+			if !ifNone && listed.ID != shared {
+				t.Errorf("the terminal is %s, want the caller's id %s", listed.ID, shared)
+			}
+			if listed.Alias == "" || listed.Title == "" || listed.Program == "" {
+				t.Errorf("the list has %+v, want a name, a title and a program", listed)
 			}
 		})
 	}
@@ -408,15 +413,15 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 		}
 	}
 	id, another := NewTerminalID(), NewTerminalID()
-	calls := map[string]func(context.Context) (TerminalID, error){
-		"a repeat":     func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, false) },
-		"an if-none":   func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, another, true) },
-		"both of them": func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, true) },
+	calls := map[string]func(context.Context) (Terminal, error){
+		"a repeat":     func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, id, false) },
+		"an if-none":   func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, another, true) },
+		"both of them": func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, id, true) },
 	}
 	var wg sync.WaitGroup
-	gets := func(what string, call func(context.Context) (TerminalID, error)) {
-		if got, err := call(t.Context()); err != nil || got != id {
-			t.Errorf("%s = %s, %v, want %s", what, got, err, id)
+	gets := func(what string, call func(context.Context) (Terminal, error)) {
+		if got, err := call(t.Context()); err != nil || got.ID != id {
+			t.Errorf("%s = %s, %v, want %s", what, got.ID, err, id)
 		}
 	}
 	wg.Go(func() { gets("the first", calls["a repeat"]) })
@@ -425,7 +430,7 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 		wg.Go(func() { gets(what, call) })
 		short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		if got, err := call(short); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s in the middle = %s, %v, want that it waits", what, got, err)
+			t.Errorf("%s in the middle = %s, %v, want that it waits", what, got.ID, err)
 		}
 		cancel()
 	}
@@ -458,7 +463,7 @@ func TestOpenTerminal_aLateRepeatBringsNothingBack(t *testing.T) {
 	for _, id := range []TerminalID{closed, overtaken} {
 		for _, ifNone := range []bool{false, true} {
 			if got, err := m.OpenTerminal(t.Context(), id, ifNone); !errors.Is(err, ErrTerminalUnknown) {
-				t.Errorf("a late open under %s (ifNone %v) = %s, %v, want %v", id, ifNone, got, err, ErrTerminalUnknown)
+				t.Errorf("a late open under %s (ifNone %v) = %s, %v, want %v", id, ifNone, got.ID, err, ErrTerminalUnknown)
 			}
 		}
 	}
@@ -484,8 +489,8 @@ func TestOpenTerminal_ifNoneLooksAtTheProgram(t *testing.T) {
 		}
 	}
 	id := NewTerminalID()
-	if got, err := m.OpenTerminal(t.Context(), id, true); err != nil || got != id {
-		t.Errorf("OpenTerminal = %s, %v, want a new one, %s", got, err, id)
+	if got, err := m.OpenTerminal(t.Context(), id, true); err != nil || got.ID != id {
+		t.Errorf("OpenTerminal = %s, %v, want a new one, %s", got.ID, err, id)
 	}
 }
 
@@ -615,34 +620,40 @@ func TestTerminals_theHostIsNotReady(t *testing.T) {
 		return why.Load()
 	}))
 	quiet(m)
-	shows := func(message string) {
+	shows := func(reason NotReadyReason, message string) {
 		t.Helper()
 		p := follow(m, 0)
 		m.diffStatuses()
 		p.stop()
-		if p.err != nil || p.reads != 1 || p.list.NotReady != message {
-			t.Errorf("the page read %d times and shows %+v (%v), want once, whole and %q", p.reads, p.list, p.err, message)
+		if p.err != nil || p.reads != 1 || p.list.NotReady != message || p.list.NotReadyReason != reason {
+			t.Errorf("the page read %d times and shows %+v (%v), want once, whole and %s %q", p.reads, p.list, p.err, reason, message)
 		}
 	}
-	refused := func(message string, after time.Duration) {
+	refused := func(reason NotReadyReason, message string, after time.Duration) {
 		t.Helper()
-		shows(message)
+		shows(reason, message)
 		_, err := m.OpenTerminal(t.Context(), NewTerminalID(), false)
-		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalNotReady) || refusal.Message != message || refusal.After != after {
-			t.Errorf("an open = %v, want a RetryError with %q after %v", err, message, after)
+		if refusal, ok := errors.AsType[*RetryError](err); !ok || !errors.Is(err, ErrTerminalNotReady) || refusal.Reason != reason || refusal.Message != message || refusal.After != after {
+			t.Errorf("an open = %+v, want a RetryError with %s %q after %v", err, reason, message, after)
 		}
 	}
-	why.Store(&NotReady{Message: "installing", RetryAfter: 7 * time.Second})
-	refused("installing", 7*time.Second)
+	why.Store(&NotReady{Message: "the tools", RetryAfter: 7 * time.Second})
+	refused(NotReadyStarting, "the tools", 7*time.Second)
+	for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+		why.Store(&NotReady{Reason: reason, Message: "the tools"})
+		refused(reason, "the tools", notReadyRetry)
+	}
+	why.Store(&NotReady{Reason: "a word of the host's", Message: "the tools still"})
+	refused(NotReadyStarting, "the tools still", notReadyRetry)
 	broken.Store(true)
-	refused(notReadyMessage, notReadyRetry)
+	refused(NotReadyFailed, notReadyMessage, notReadyRetry)
 	m.diffStatuses()
 	if n := strings.Count(logs.String(), callbackPanicked); n != 1 {
 		t.Errorf("%d lines tell of the panic, want 1 for all sweeps", n)
 	}
 	broken.Store(false)
 	why.Store(nil)
-	shows("")
+	shows("", "")
 	openTerminal(t, m)
 }
 
@@ -835,8 +846,8 @@ func TestRestoreSessionSet_anIDThatIsTaken(t *testing.T) {
 	l := newSaveLog()
 	m := terminalsManager(t, WithSessionSetSave(l.save, nil))
 	for _, id := range ids {
-		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
-			t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got.ID != id {
+			t.Fatalf("OpenTerminal(%s) = %s, %v", id, got.ID, err)
 		}
 	}
 	if _, err := m.RestoreSessionSet(t.Context(), &set, func(_ context.Context, i int, _ SessionSetEntry) (CreateSpec, bool) {
@@ -853,8 +864,8 @@ func TestRestoreSessionSet_anIDThatIsTaken(t *testing.T) {
 		t.Errorf("the saved set holds %v, want four ids and %v among them", storedIDs(saved), ids)
 	}
 	for _, id := range ids {
-		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
-			t.Errorf("a repeat of the open under %s = %s, %v", id, got, err)
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got.ID != id {
+			t.Errorf("a repeat of the open under %s = %s, %v", id, got.ID, err)
 		}
 	}
 }
@@ -904,6 +915,52 @@ func TestOpenTerminal_asksTheHostItself(t *testing.T) {
 	openTerminal(t, m)
 	if list, err := m.Terminals(); err != nil || list.NotReady != "" || len(list.Terminals) != 1 {
 		t.Errorf("Terminals = %+v, %v, want one and ready", list, err)
+	}
+}
+
+// While the saved terminals wait, a page hears each time that the server waits for something
+// else, however the host has said that there are some.
+func TestTerminals_whatTheyWaitForChanges(t *testing.T) {
+	t.Parallel()
+	saved := []ManagerOption{
+		WithPendingRestore(&SessionSet{Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "a"}}}),
+		WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil),
+	}
+	for name, tc := range map[string]struct {
+		restoring bool
+		options   []ManagerOption
+	}{
+		"by its check":    {restoring: true},
+		"by the set":      {options: saved},
+		"in both of them": {restoring: true, options: saved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var why atomic.Pointer[NotReady]
+			var broken atomic.Bool
+			m := terminalsManager(t, append(slices.Clone(tc.options), WithManagerLogger(slog.New(slog.DiscardHandler)), WithReady(func() *NotReady {
+				if broken.Load() {
+					panic("the host's own fault")
+				}
+				return why.Load()
+			}))...)
+			quiet(m)
+			waitsFor := func(reason NotReadyReason, message string) {
+				t.Helper()
+				p := follow(m, 0)
+				m.diffStatuses()
+				p.stop()
+				if refusal, ok := errors.AsType[*RetryError](p.err); !ok || p.reads == 0 || !errors.Is(p.err, ErrTerminalsRestoring) || refusal.Reason != reason || refusal.Message != message {
+					t.Errorf("the page read %d times and has %+v, want at least once and %v with %s %q", p.reads, p.err, ErrTerminalsRestoring, reason, message)
+				}
+			}
+			for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+				why.Store(&NotReady{Reason: reason, Message: "the tools", Restoring: tc.restoring})
+				waitsFor(reason, "the tools")
+			}
+			broken.Store(true)
+			waitsFor(NotReadyFailed, notReadyMessage)
+		})
 	}
 }
 

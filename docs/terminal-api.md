@@ -18,7 +18,7 @@ The rows give you what your other calls have: a check of who may make each call,
 | `terminals.messages` | `GET /terminals/messages` | `Screen` |
 | `terminals.open` | `GET /terminals/{id}/open`, a WebSocket | `Screen` |
 
-Each terminal is named by its [lasting id](sessions.md#terminals-with-a-lasting-id), which the caller makes. The same `terminals.create` can be sent again after a lost answer and still opens one terminal.
+Each terminal is named by its [lasting id](sessions.md#terminals-with-a-lasting-id), which the caller makes. The same `terminals.create` can be sent again after a lost answer and still opens one terminal. It answers the terminal's `id` and its `alias`, the short name for the address of your page. Its title and state are in `terminals.all` alone, which takes the right `View`.
 
 ## Mounting them
 
@@ -63,6 +63,7 @@ Two options of the engine belong to it:
 
 - While the server brings its saved terminals back, `restoring` is `true` and the list is empty. Keep what you show, and read again when the list changes.
 - `limit` says how many terminals the server keeps at once, `0` for no limit. While the list has that many, the page offers no new one.
+- `kept_in_browser` says whether a page may keep the last lines of a terminal in the browser for a quick start. `SetKeptInBrowser(false)` turns it off while the server runs. [The whole page](https://github.com/cplieger/web-terminal-ui/blob/dev/docs/whole-page.md) of web-terminal-ui then deletes what it has kept. A page of your own that keeps lines has to do the same.
 - `terminals.messages` has the messages and sounds of the last minute. Remember `last` at your first read, and show what has a higher `number`. When `run` is another one, the server has started again and the numbers begin anew.
 - After a socket that did not open or that ended, ask `terminals.open.check`, a `GET` at the socket's path with `/check` behind it. It answers `204` when the page may connect again, or says why not.
 
@@ -74,7 +75,7 @@ Two options of the engine belong to it:
 | `terminal_limit` | 409 | As many terminals are open as the server allows. |
 | `terminal_order_stale` | 409 | The terminal to move in front of is gone. Nothing moved. |
 | `terminal_rate_limited` | 429 | Terminals are opened too fast. |
-| `terminal_not_ready` | 503 | The server cannot open one yet. The message says why. |
+| `terminal_not_ready` | 503 | The server cannot open one yet. Its `reason` is `starting`, `installing`, `retrying` or `failed`, and only `failed` does not end by waiting. The message says more. The list has both as `not_ready_reason` and `not_ready`. |
 | `terminals_restoring` | 503 | The saved terminals are coming back. |
 | `terminals_stopping` | 503 | The server is shutting down. |
 | `terminal_close_unsaved` | 503 | The terminal is closed, but it may come back at the next start. |

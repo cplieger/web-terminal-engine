@@ -197,7 +197,7 @@ const DefaultMaxSessions = 50
 // is closed, as its tab and its history stay. Past the limit Create and CreateWith
 // return ErrSessionLimit and the create route answers 409 session_limit.
 // RestoreSessionSet restores every entry all the same: the limit stops new
-// sessions, it takes none away.
+// sessions, it takes none away. SetMaxSessions changes it later.
 func WithMaxSessions(n int) ManagerOption {
 	return func(c *managerConfig) { c.maxSessions = max(n, 0) }
 }
@@ -207,7 +207,8 @@ func WithMaxSessions(n int) ManagerOption {
 // reaped (the operator's browser closed without deleting them). Zero (the
 // default) disables reaping. This is keyed on client presence, not on a
 // per-session socket, so a backgrounded tab with no live socket is not reaped
-// while any client of the same browser is still connected.
+// while any client of the same browser is still connected. While a restore is pending or
+// runs, nothing is reaped, and the time counts from its end. SetIdleReaper changes d later.
 func WithIdleReaper(d time.Duration) ManagerOption {
 	return func(c *managerConfig) { c.idleWindow = d }
 }
@@ -339,7 +340,7 @@ type SessionManager struct {
 	// loopsDone closes once reapLoop and sweepLoop have both returned, so
 	// Shutdown can wait for the manager's OWN goroutines and not only for its
 	// sessions'. Derived from m.wg by an observer started in NewSessionManager
-	// after both loops are counted.
+	// after sweepLoop is counted.
 	loopsDone chan struct{}
 	idleSince time.Time
 	// order holds exactly the keys of sessions; every site that changes the
@@ -349,16 +350,17 @@ type SessionManager struct {
 	// opening holds each create that has not inserted yet, by its terminal's id.
 	opening map[TerminalID]*building
 	list    terminalList
-	// notReady is what ready said at the last sweep, "" for ready.
-	notReady      string
+	// notReady is what ready said at the last sweep, its zero for ready.
+	notReady      unready
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	subsMu        sync.Mutex
 	ready         func() *NotReady  // WithReady
 	creates       *ratelimit.Bucket // WithCreateRate; nil is no limit
 	createEvery   time.Duration
-	idleWindow    time.Duration
-	maxSessions   int // WithMaxSessions; 0 is no limit
+	idleMoved     chan struct{} // one slot: SetIdleReaper wakes reapLoop
+	idleWindow    time.Duration // guarded by mu; 0 is no reaper
+	maxSessions   int           // guarded by mu; 0 is no limit
 	activeClients int
 	// orderGen and layoutGen count successful CLIENT writes (SetSessionOrder,
 	// SetPaneLayout) and nothing else: RestoreSessionSet compares them to tell
@@ -408,7 +410,8 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		activity:     cfg.activity,
 		idleSince:    time.Now(),
 		layout:       defaultPaneLayout(),
-		idleWindow:   cfg.idleWindow,
+		idleWindow:   max(cfg.idleWindow, 0),
+		idleMoved:    make(chan struct{}, 1),
 		maxSessions:  cfg.maxSessions,
 		ready:        cfg.ready,
 		createEvery:  cfg.createEvery,
@@ -426,9 +429,7 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 		go m.saver.run(m.saveCapture)
 	}
 	if m.idleWindow > 0 {
-		ctx, cancel := context.WithCancel(context.Background())
-		m.reaperCancel = cancel
-		m.wg.Go(func() { m.reapLoop(ctx) })
+		m.startReaper()
 	}
 	// The status sweep computes per-session status and pushes changes to
 	// subscribers. It runs regardless of subscribers (cheap, a near-no-op when
@@ -436,8 +437,8 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 	sctx, scancel := context.WithCancel(context.Background())
 	m.sweepCancel = scancel
 	m.wg.Go(func() { m.sweepLoop(sctx) })
-	// Both loops are counted before this observer starts, which is what makes the
-	// Wait below safe against a loop that returns immediately.
+	// sweepLoop is counted before this observer starts, which is what makes the Wait below
+	// safe, also for a reapLoop that startReaper adds later: sweepLoop runs until Shutdown.
 	m.loopsDone = make(chan struct{})
 	go func(done chan struct{}) {
 		m.wg.Wait()
@@ -560,8 +561,8 @@ func (m *SessionManager) openedBuildingLocked(b *building) {
 // createWith returns the inserted session's creation time, initial position and
 // resolved title, so the create response can place and label the new tab. A Go
 // create starts at once at 80x24; the route's starts on its first client's first
-// resize or at the Handler.deferStart fallback. onInsert is a restore's: it runs
-// under m.mu as the session is inserted.
+// resize or at the Handler.deferStart fallback. onInsert runs under m.mu as the
+// session is inserted.
 func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert func(SessionID, *Handler), admit admitTerminal) (SessionInfo, error) {
 	b, err := m.buildHandler(spec.Build, from, admit)
 	if err != nil {
@@ -607,7 +608,7 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	m.ending = slices.DeleteFunc(m.ending, func(t *teardown) bool { return t == ending })
 	// Refresh the idle clock so the reaper cannot reap a session created while the
 	// manager is idle (activeClients == 0) before its first client attaches.
-	m.idleSince = now
+	m.idleSince = time.Now() // now can be old: the lock can take its time
 	alias := spec.Alias
 	if !validSessionAlias(alias) || m.aliasHeldLocked(alias) {
 		alias = m.mintAliasLocked()
@@ -1551,10 +1552,11 @@ func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
 func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
 func (m *SessionManager) handleList(w http.ResponseWriter, _ *http.Request) {
-	if m.maxSessions > 0 {
-		w.Header().Set("Session-Limit", strconv.Itoa(m.maxSessions))
+	all := m.List()
+	if n := m.limit(); n > 0 {
+		w.Header().Set("Session-Limit", strconv.Itoa(n))
 	}
-	writeJSON(w, http.StatusOK, m.List())
+	writeJSON(w, http.StatusOK, all)
 }
 
 // handleSetOrder serves PUT /api/sessions/order: 204 on success, 400 on an
@@ -1887,17 +1889,70 @@ func (m *SessionManager) clientDisconnected() {
 	m.mu.Unlock()
 }
 
+// SetMaxSessions changes WithMaxSessions while the manager runs, such as from a settings
+// page; 0 or less means no limit. It ends no session: with n of them or more, a new one is
+// refused until enough are closed. OnTerminals tells of the change; the Session-Limit header
+// is the limit at that read.
+func (m *SessionManager) SetMaxSessions(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n = max(n, 0); n == m.maxSessions {
+		return
+	}
+	m.maxSessions = n
+	m.movedLocked(true, false) // the list says the limit
+}
+
+func (m *SessionManager) limit() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.maxSessions
+}
+
+// SetIdleReaper changes WithIdleReaper while the manager runs; with zero or less no session
+// is reaped any more, but for those whose end has begun. The time without a client until
+// now counts: with nobody connected for longer than d, every session ends at once. An app
+// that wants to spare them holds a PageOpen for the page that makes the change.
+func (m *SessionManager) SetIdleReaper(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d = max(d, 0); m.closed || d == m.idleWindow {
+		return
+	}
+	m.idleWindow = d
+	if m.reaperCancel == nil {
+		m.startReaper()
+	}
+	select {
+	case m.idleMoved <- struct{}{}:
+	default:
+	}
+}
+
+// startReaper starts the loop, while sweepLoop still runs, so that no wait for both is
+// over. Caller holds m.mu, or nobody else has m yet.
+func (m *SessionManager) startReaper() {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.reaperCancel = cancel
+	m.wg.Go(func() { m.reapLoop(ctx) })
+}
+
 func (m *SessionManager) reapLoop(ctx context.Context) {
-	interval := min(m.idleWindow, 30*time.Second)
-	t := time.NewTicker(interval)
-	defer t.Stop()
 	for {
+		m.mu.Lock()
+		window := m.idleWindow
+		m.mu.Unlock()
+		var look <-chan time.Time
+		if window > 0 {
+			look = time.After(min(window, 30*time.Second))
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			m.maybeReap()
+		case <-m.idleMoved:
+		case <-look:
 		}
+		m.maybeReap()
 	}
 }
 
@@ -1905,10 +1960,11 @@ func (m *SessionManager) reapLoop(ctx context.Context) {
 // window. It reaps all sessions together (not per-session): with no client the
 // owning browser is gone, so every session is orphaned. A backgrounded tab with
 // no socket is safe as long as any client (another tab's WS, or the status
-// stream) keeps activeClients above zero.
+// stream) keeps activeClients above zero. A restore is not interrupted: no page can show
+// what it brings back before it is over.
 func (m *SessionManager) maybeReap() {
 	m.mu.Lock()
-	if m.activeClients > 0 || len(m.sessions) == 0 || time.Since(m.idleSince) < m.idleWindow {
+	if m.idleWindow <= 0 || !m.list.complete() || m.activeClients > 0 || len(m.sessions) == 0 || time.Since(m.idleSince) < m.idleWindow {
 		m.mu.Unlock()
 		return
 	}
@@ -1925,6 +1981,8 @@ func (m *SessionManager) maybeReap() {
 	m.mu.Unlock()
 	for i, s := range victims {
 		endings[i].end(s.handler)
+	}
+	for _, s := range victims { // a log that hangs holds up no end
 		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,6 +195,17 @@ func (s *server) create() terminalwire.ID {
 	return id
 }
 
+func TestRows_whetherAPageMayKeepLines(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	for _, may := range []bool{false, true} {
+		s.m.SetKeptInBrowser(may)
+		if got := s.list().KeptInBrowser; got != may {
+			t.Errorf("the list says that a page may keep lines: %v, want %v", got, may)
+		}
+	}
+}
+
 // One terminal from its open to its close, each call as a page makes it.
 func TestRows_theLifeOfATerminal(t *testing.T) {
 	t.Parallel()
@@ -208,6 +220,9 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	}
 	at := "/terminals/" + string(id)
 	first := s.list().Terminals[0]
+	if again.Alias == "" || again.Alias != first.Alias {
+		t.Errorf("a create answers the name %q, want that of the list, %q", again.Alias, first.Alias)
+	}
 	for _, step := range []struct {
 		path, key string
 		body      any
@@ -301,8 +316,9 @@ func TestRows_answerWhatTheyDeclare(t *testing.T) {
 
 func TestRows_theHostIsNotReady(t *testing.T) {
 	t.Parallel()
-	why := &terminal.NotReady{Restoring: true, Message: "reading the disk"}
-	s := newServer(t, terminal.WithReady(func() *terminal.NotReady { return why }))
+	var why atomic.Pointer[terminal.NotReady]
+	why.Store(&terminal.NotReady{Restoring: true, Message: "reading the disk", Reason: terminal.NotReadyInstalling})
+	s := newServer(t, terminal.WithReady(why.Load))
 	if list := s.list(); !list.Restoring || len(list.Terminals) != 0 {
 		t.Errorf("the list is %+v, want that it is restoring", list)
 	}
@@ -314,6 +330,19 @@ func TestRows_theHostIsNotReady(t *testing.T) {
 	s.api.ServeHTTP(w, s.request(http.MethodPost, "/terminals", "tabs", create))
 	if !strings.Contains(w.Body.String(), "reading the disk") || w.Header().Get("Retry-After") != "1" {
 		t.Errorf("a create answers %s and Retry-After %q, want the host's words and 1", w.Body, w.Header().Get("Retry-After"))
+	}
+	if list := s.list(); !list.Restoring || list.NotReady != "reading the disk" || list.NotReadyReason != "installing" {
+		t.Errorf("once the host was asked the list is %+v, want its words and its reason", list)
+	}
+	why.Store(&terminal.NotReady{Reason: terminal.NotReadyFailed})
+	w = httptest.NewRecorder()
+	s.api.ServeHTTP(w, s.request(http.MethodPost, "/terminals", "tabs", create))
+	var refusal struct{ Code, Reason string }
+	if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil || refusal.Code != string(terminalwire.CodeNotReady) || refusal.Reason != "failed" {
+		t.Errorf("a create answers %s (%v), want %s with the reason failed", w.Body, err, terminalwire.CodeNotReady)
+	}
+	if list := s.list(); list.Restoring || list.NotReady == "" || list.NotReadyReason != "failed" {
+		t.Errorf("the list is %+v, want the reason failed", list)
 	}
 }
 

@@ -99,11 +99,15 @@ type Terminal struct {
 // Terminals is the whole list at one moment, in the order every page shows.
 type Terminals struct {
 	// NotReady says why no terminal can be opened yet (WithReady), "" when one can.
-	NotReady  string
-	Terminals []Terminal
+	NotReady string
+	// NotReadyReason is "" when one can be opened too.
+	NotReadyReason NotReadyReason
+	Terminals      []Terminal
 	// Limit is how many terminals the manager keeps at once (WithMaxSessions), one whose
 	// program has ended among them until it is closed. 0 is no limit.
 	Limit int
+	// KeptInBrowser is SetKeptInBrowser's.
+	KeptInBrowser bool
 }
 
 // TerminalMessage is what a program said once: a message (OSC 9) or a sound (DECPS).
@@ -148,9 +152,10 @@ var (
 	ErrTerminalRate     = errors.New("terminal: terminals are opened too fast")
 )
 
-// RetryError is a refusal that ends by itself.
+// RetryError is a refusal that ends by itself, but for NotReadyFailed.
 type RetryError struct {
-	Err error // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
+	Err    error          // ErrTerminalNotReady, ErrTerminalsRestoring or ErrTerminalRate
+	Reason NotReadyReason // what the host said (WithReady), "" when it was not the host
 	// Message is what to show meanwhile, "" for none.
 	Message string
 	After   time.Duration // when to ask again
@@ -165,13 +170,19 @@ func (e *RetryError) Error() string {
 
 func (e *RetryError) Unwrap() error { return e.Err }
 
+// unready is what the list says of a NotReady.
+type unready struct {
+	message string
+	reason  NotReadyReason
+}
+
 // terminalList is what the pages can read of the terminals. Guarded by the manager's
 // mu.
 type terminalList struct {
 	watchers map[*terminalsWatcher]struct{}
 	closed   closedTerminals
 	run      string
-	notReady string
+	notReady unready
 	rows     []Terminal
 	messages []TerminalMessage
 	last     uint64
@@ -179,6 +190,7 @@ type terminalList struct {
 	// not been asked yet or says it still has to restore. What it says counts until
 	// the restore began: a sweep may have asked just before.
 	waiting, hostWaiting, restoreBegan bool
+	keptNowhere                        bool // SetKeptInBrowser(false)
 }
 
 func newTerminalList(waiting, hostWaiting bool) terminalList {
@@ -196,8 +208,8 @@ func (m *SessionManager) listedLocked() error {
 	switch {
 	case m.closed:
 		return ErrManagerClosed
-	case m.list.hostWaiting && m.notReady != "":
-		return &RetryError{Err: ErrTerminalsRestoring, Message: m.notReady, After: restoringRetry}
+	case !m.list.complete() && !m.list.restoreBegan && m.notReady.message != "":
+		return &RetryError{Err: ErrTerminalsRestoring, Reason: m.notReady.reason, Message: m.notReady.message, After: restoringRetry}
 	case !m.list.complete():
 		return &RetryError{Err: ErrTerminalsRestoring, Message: RestoringMessage, After: restoringRetry}
 	}
@@ -211,7 +223,22 @@ func (m *SessionManager) Terminals() (Terminals, error) {
 	if err := m.listedLocked(); err != nil {
 		return Terminals{}, err
 	}
-	return Terminals{NotReady: m.list.notReady, Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions}, nil
+	return Terminals{
+		NotReady: m.list.notReady.message, NotReadyReason: m.list.notReady.reason,
+		Terminals: slices.Clone(m.list.rows), Limit: m.maxSessions, KeptInBrowser: !m.list.keptNowhere,
+	}, nil
+}
+
+// SetKeptInBrowser says whether a page may keep the last lines of each terminal in the
+// browser, for a quick start. It may until told otherwise. The page has to obey it, as the
+// whole page of web-terminal-ui does: it deletes what it has kept once it reads the list.
+func (m *SessionManager) SetKeptInBrowser(may bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.list.keptNowhere == may {
+		m.list.keptNowhere = !may
+		m.movedLocked(true, false)
+	}
 }
 
 // terminalsWatcher is one OnTerminals. Its fields are guarded by the manager's mu,
@@ -300,6 +327,7 @@ func (m *SessionManager) waitLocked(waiting, hostWaiting bool) {
 	was := m.list.complete()
 	m.list.waiting, m.list.hostWaiting = waiting, hostWaiting
 	if m.list.complete() != was {
+		m.idleSince = time.Now() // from here on a page can show what a restore brought back
 		m.publishLocked()
 		m.movedLocked(true, false)
 	}
@@ -402,8 +430,12 @@ func (m *SessionManager) askReady() *NotReady {
 	if m.ready == nil {
 		return nil
 	}
-	why := &NotReady{}
+	var why *NotReady
 	callback("ready", func() { why = m.ready() }, func(attrs ...any) {
+		m.mu.Lock()
+		waiting := m.list.hostWaiting // as it said last
+		m.mu.Unlock()
+		why = &NotReady{Reason: NotReadyFailed, Message: notReadyMessage, Restoring: waiting}
 		if !m.readyPanicked.Swap(true) {
 			m.logger.Error(callbackPanicked, attrs...)
 		}
@@ -416,16 +448,25 @@ func (m *SessionManager) askReady() *NotReady {
 		own.Message = RestoringMessage
 	}
 	own.Message = rowText(cmp.Or(own.Message, notReadyMessage))
+	switch own.Reason {
+	case NotReadyInstalling, NotReadyRetrying, NotReadyFailed:
+	default:
+		own.Reason = NotReadyStarting
+	}
 	return &own
 }
 
 // readyLocked takes the answer of askReady into the list. Caller holds m.mu.
 func (m *SessionManager) readyLocked(why *NotReady) {
-	m.notReady = ""
+	before, wasComplete := m.notReady, m.list.complete()
+	m.notReady = unready{}
 	if why != nil {
-		m.notReady = why.Message
+		m.notReady = unready{message: why.Message, reason: why.Reason}
 	}
 	m.waitLocked(m.list.waiting, why != nil && why.Restoring && !m.list.restoreBegan)
+	if !wasComplete && !m.list.complete() && !m.list.restoreBegan && m.notReady != before {
+		m.movedLocked(true, false) // a page reads again what the list waits for
+	}
 }
 
 // closedTerminals remembers ids for a while after their terminal is gone, so that a
@@ -476,16 +517,16 @@ func (c *closedTerminals) get(id TerminalID, now time.Time) (gen uint64, ok bool
 	return t.gen, ok && now.Sub(t.when) <= closedFor
 }
 
-// OpenTerminal opens a terminal under id, which the caller made, and returns once it
-// stands in the list. The same id again gives the same terminal, also while the
+// OpenTerminal opens a terminal under id, which the caller made, and returns it as the
+// list has it, once it stands there. The same id again gives the same terminal, also while the
 // first call is still under way or its program has ended. With ifNone and an id that
 // names none, it opens one only when none lives, and returns the first living one
 // otherwise. An id closed a short while ago gives ErrTerminalUnknown. While the host is
 // not ready, or when terminals are opened too fast, it is refused with a RetryError; at
 // the limit with ErrSessionLimit.
-func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, error) {
+func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (Terminal, error) {
 	if !id.Valid() {
-		return "", ErrTerminalID
+		return Terminal{}, ErrTerminalID
 	}
 	for ctx.Err() == nil {
 		opened, wait, err := m.tryOpen(id, ifNone, m.askReady())
@@ -497,14 +538,15 @@ func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone
 		case <-ctx.Done():
 		}
 	}
-	return "", ctx.Err()
+	return Terminal{}, ctx.Err()
 }
 
 // tryOpen is one try: it opens the terminal or finds it, or gives the end of the open
 // it has to wait for.
-func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened TerminalID, wait <-chan struct{}, err error) {
-	opened = id
-	_, err = m.createWith(CreateSpec{}, createByRoute, nil, func() (TerminalID, error) {
+func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened Terminal, wait <-chan struct{}, err error) {
+	_, err = m.createWith(CreateSpec{}, createByRoute, func(sid SessionID, _ *Handler) {
+		opened = m.terminalLocked(m.sessions[sid])
+	}, func() (TerminalID, error) {
 		m.readyLocked(unready) // the list and this answer say the same
 		m.publishLocked()
 		if refused := m.admitLocked(id); refused != nil {
@@ -512,7 +554,7 @@ func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) 
 		}
 		var there *session
 		if there, wait = m.openedLocked(id, ifNone); there != nil {
-			opened = there.terminal
+			opened = m.terminalLocked(there)
 		}
 		if there != nil || wait != nil {
 			return "", errOpened
@@ -520,7 +562,7 @@ func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) 
 		return id, notReadyError(unready)
 	})
 	if err != nil && !errors.Is(err, errOpened) {
-		return "", nil, m.openRefusal(err)
+		return Terminal{}, nil, m.openRefusal(err)
 	}
 	return opened, wait, nil
 }
@@ -544,7 +586,7 @@ func notReadyError(why *NotReady) error {
 	if why == nil {
 		return nil
 	}
-	return &RetryError{Err: ErrTerminalNotReady, Message: why.Message, After: cmp.Or(why.RetryAfter, notReadyRetry)}
+	return &RetryError{Err: ErrTerminalNotReady, Reason: why.Reason, Message: why.Message, After: cmp.Or(why.RetryAfter, notReadyRetry)}
 }
 
 // openRefusal is the gate's refusal in the words of a call for a terminal.

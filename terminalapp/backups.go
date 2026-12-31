@@ -33,7 +33,7 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 		return err
 	}
 	if a.figures != nil {
-		if err = a.figures.Register(a.backups.Metrics()); err != nil {
+		if err := a.figures.Register(a.backups.Metrics()); err != nil {
 			return err
 		}
 	}

@@ -227,6 +227,14 @@ func (b *begun) date(all []health.Condition) {
 	*b = still
 }
 
+// openStore is nil while the store does not answer.
+func (a *App) openStore() *sqlitestore.Set {
+	if !a.health.open.Load() {
+		return nil
+	}
+	return a.store
+}
+
 // metrics is the page of /metrics.
 func (a *App) metrics() (http.Handler, error) {
 	r := measure.NewRegistry(a.c.ID, measure.WithLogger(a.log))
@@ -253,13 +261,7 @@ func (a *App) metrics() (http.Handler, error) {
 		}
 		return nil
 	}, condition, open)
-	store := sqlitestore.Metrics(func() *sqlitestore.Set {
-		if !a.health.open.Load() {
-			return nil
-		}
-		return a.store
-	})
-	for _, m := range []measure.Metric{build, now, store} {
+	for _, m := range []measure.Metric{build, now, sqlitestore.Metrics(a.openStore)} {
 		if err := r.Register(m); err != nil {
 			return nil, err
 		}

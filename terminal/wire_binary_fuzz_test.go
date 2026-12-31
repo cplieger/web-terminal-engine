@@ -3,6 +3,7 @@ package terminal
 import (
 	"encoding/binary"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cplieger/web-terminal-engine/v6/vt"
 )
@@ -11,7 +12,8 @@ import (
 // encodes them via encodeScreenMsg, and walks the output bytes to confirm the
 // frame round-trips and is self-framing: the header counts match, each changed
 // row's decoded index and run text equal what was encoded (decode(encode(x))
-// == x for those fields), and the payload consumes exactly the encoded length
+// == x for those fields, the combining marks at the end of the frame put back
+// on their characters), and the payload consumes exactly the encoded length
 // with no trailing bytes. There is no Go decoder (the TS side owns decode), so
 // the walk decodes inline against the documented frame layout.
 func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
@@ -72,6 +74,7 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 		// walk also proves the payload is self-framing (every length field lands
 		// in bounds and the bytes are consumed exactly, with no trailing slack).
 		off := 27
+		texts := make([]string, numCh)
 		for i := range int(numCh) {
 			if off+2 > len(buf) {
 				t.Fatalf("truncated at row_idx %d", i)
@@ -100,9 +103,7 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 			if off+tlen > len(buf) {
 				t.Fatalf("truncated text (len %d) for row %d", tlen, i)
 			}
-			if got := string(buf[off : off+tlen]); got != txt {
-				t.Fatalf("changed row %d: decoded text %q, want %q (text must round-trip)", i, got, txt)
-			}
+			texts[i] = string(buf[off : off+tlen])
 			off += tlen
 			off += 4 + 4 + 2 + 4 // fg + bg + attrs + uc
 			if off+2 > len(buf) {
@@ -111,8 +112,35 @@ func FuzzEncodeScreenMsg_structuralIntegrity(f *testing.F) {
 			ulen := int(binary.LittleEndian.Uint16(buf[off:]))
 			off += 2 + ulen
 		}
+		marks := make([]map[int]string, numCh)
+		for off < len(buf) {
+			if off+8 > len(buf) {
+				t.Fatalf("truncated in the marks, %d bytes left", len(buf)-off)
+			}
+			row, run, cell, mlen := binary.LittleEndian.Uint16(buf[off:]), binary.LittleEndian.Uint16(buf[off+2:]), binary.LittleEndian.Uint16(buf[off+4:]), int(binary.LittleEndian.Uint16(buf[off+6:]))
+			off += 8
+			if int(row) >= len(marks) || run != 0 || off+mlen > len(buf) {
+				t.Fatalf("marks for run %d of row %d with %d bytes, want run 0 of %d rows within the frame", run, row, mlen, len(marks))
+			}
+			if marks[row] == nil {
+				marks[row] = map[int]string{}
+			}
+			marks[row][int(cell)] = string(buf[off : off+mlen])
+			off += mlen
+		}
 		if off != len(buf) {
 			t.Fatalf("trailing bytes: consumed %d of %d", off, len(buf))
+		}
+		for i, rest := range texts {
+			got := ""
+			for cell := 0; rest != ""; cell++ {
+				_, n := utf8.DecodeRuneInString(rest)
+				got += rest[:n] + marks[i][cell]
+				rest = rest[n:]
+			}
+			if got != txt {
+				t.Fatalf("changed row %d: decoded text %q with the marks %v, want %q (text must round-trip)", i, texts[i], marks[i], txt)
+			}
 		}
 	})
 }

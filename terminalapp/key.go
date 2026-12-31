@@ -58,6 +58,11 @@ func (a *App) fitKey(ctx context.Context) error {
 	switch {
 	case k.Foreign:
 		away = &keyForeign
+		// Its key is taken from everything at once, or a secret saved meanwhile would open
+		// with this file alone.
+		if fault := a.key.Close(); fault != nil {
+			return fmt.Errorf("%w: %w", errKeyFile, fault)
+		}
 	case has:
 		return nil
 	case err != nil || k.Sealed > 0: // a file that does not open can hold something sealed
@@ -70,14 +75,18 @@ func (a *App) fitKey(ctx context.Context) error {
 		return a.store.NewKey(ctx, a.key.Sealer()) // or the file of another installation passes for it at the next start
 	}
 	a.health.away.Store(away)
-	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Put the key file back that this store was used with, and start the app again. Where it is lost for good, move away what lies there and make a new one by the command new-key.",
+	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Put the key file back that this store was used with, and start the app again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",
 		"code", away.condition.Name, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
 	return nil
 }
 
 // newKey makes a new key file in place of one that is gone for good, by the word of a person.
-// It answers how many stored values open no more.
+// It answers how many stored values open no more. An app that has its key makes none, also when
+// the file goes away while it runs: what it seals then still opens with the old one.
 func (a *App) newKey(ctx context.Context) (lost int, err error) {
+	if a.health.away.Load() != &keyMissing {
+		return 0, accessadmin.ErrKeyThere
+	}
 	k, err := a.store.CheckKey(ctx, a.key.Sealer())
 	if err != nil {
 		return 0, err

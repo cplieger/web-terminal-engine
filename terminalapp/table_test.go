@@ -168,6 +168,15 @@ func TestNobodyKnowsIsNotWell(t *testing.T) {
 	if all, unasked := a.wrong(t.Context()); !slices.Contains(unasked, "settings_unconfirmed") {
 		t.Errorf("over a closed store %v is wrong and %v unknown", all, unasked)
 	}
+	page, err := a.metrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	page.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
+	if got := w.Body.String(); strings.Contains(got, `code="settings_unconfirmed"`) || !strings.Contains(got, `code="store_unavailable"`) {
+		t.Errorf("the figures say that all is well with what nobody has ever asked:\n%s", got)
+	}
 }
 
 // Somebody at home sets the app up without a code, unless something older lies there. A program

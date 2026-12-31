@@ -16,6 +16,7 @@ import (
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/go/core/memlimit"
 	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
@@ -42,6 +43,7 @@ type App struct {
 	needs   needs        // what of it waits for a person
 	said    *health.ConditionLog
 	known   health.LastKnown  // what of it nobody can judge now
+	seldom  *slogx.Limited    // for lines that would come with each look
 	figures *measure.Registry // the page of /metrics, nil before it is open
 	begun   begun
 
@@ -103,7 +105,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	}
 	switch err = a.openData(ctx); {
 	case err == nil && a.noFile != nil:
-		a.health.open.Store(true)
+		a.opened()
 		if err = a.withoutFile(ctx); err == nil {
 			err = ErrStopped
 		}
@@ -122,13 +124,13 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 		}
 		return a, err
 	}
-	a.health.open.Store(true)
+	a.opened()
 	return a, nil
 }
 
 // newApp is an app that has opened nothing.
 func newApp(c *Config) (*App, error) {
-	a := &App{c: *c, started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
+	a := &App{c: *c, seldom: slogx.NewLimited(time.Hour, 16), started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
 	if err := errors.Join(a.c.check(), a.codes.Validate()); err != nil {
 		return nil, err
 	}
@@ -182,6 +184,18 @@ func (a *App) openOps(ctx context.Context) error {
 		}
 	})
 	return nil
+}
+
+// opened says that the store answers, until the app begins to close it. Whoever looks at that
+// moment is waited for.
+func (a *App) opened() {
+	a.health.open.Store(true)
+	a.closes(func(context.Context) error {
+		a.asking.Lock()
+		defer a.asking.Unlock()
+		a.health.open.Store(false)
+		return nil
+	})
 }
 
 func (a *App) closes(f func(context.Context) error) { a.close = append(a.close, f) }

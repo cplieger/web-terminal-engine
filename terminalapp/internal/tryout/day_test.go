@@ -371,6 +371,11 @@ func TestTheKeyFileIsGone(t *testing.T) {
 		}
 		h.Dial(h.Open(key), key).Type("exit\n")
 		h.Refused(503, "auth_second_factor_unavailable", "POST", "/auth/login/code", "", kit.Object{"ticket": h.Ticket(), "code": "123456"})
+		if content != nil {
+			if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
+				t.Errorf("a new key took the place of a foreign one:\n%s", out)
+			}
+		}
 		h.Stop()
 		if now, err := os.ReadFile(file); !bytes.Equal(now, content) || (err == nil) != (content != nil) {
 			t.Errorf("the app has written a key file: %v", err)
@@ -385,8 +390,11 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key took the place of one that is there:\n%s", out)
 	}
+	put(nil) // under the running app, which has the key still
+	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
+		t.Errorf("a new key took the place of the one that the app runs with:\n%s", out)
+	}
 	h.Stop()
-	put(nil)
 	h.StartUntil("msg=store.key_file.away ")
 	h.WaitFor("msg=app.service.ready ")
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err != nil || !strings.Contains(string(out), "no longer open: 1") {

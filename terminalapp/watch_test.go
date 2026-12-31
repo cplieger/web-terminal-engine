@@ -14,8 +14,7 @@ import (
 	"github.com/cplieger/go/sqlitestore/settings"
 )
 
-// The log has a trouble once when it begins and once when it is over, and nothing while nobody
-// can tell.
+// The log has a trouble once when it begins and once when it is over.
 func TestTheLogSaysWhatBeginsAndEnds(t *testing.T) {
 	records := capture.Default(t)
 	a := opened(t)

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -171,8 +172,8 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 	if a.c.Conditions != nil {
 		all = append(all, a.c.Conditions(ctx)...)
 	}
-	a.begun.date(all)
 	all = a.known.Fill(all, unasked...)
+	a.begun.date(all)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {
 		isProblem := func(c *health.Condition) int {
 			if c.Level == health.LevelProblem {
@@ -193,7 +194,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		}
 		s, err := db.State(ctx)
 		if err != nil && ctx.Err() == nil {
-			a.log.WarnContext(ctx, "store.state.unread", "detail", "The list of what is wrong has only what is known without it.", "error", err)
+			a.unread(ctx, "The list of what is wrong has only what is known without it.", err)
 		}
 		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 	}
@@ -207,7 +208,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 	all = append(all, signIn...)
 	if err != nil {
 		unasked = append(unasked, factorCodes().Names()...)
-		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has come in without a second factor.", "error", err)
+		a.unread(ctx, "Nobody can say whether somebody has come in without a second factor.", err)
 	}
 	if a.db == nil {
 		return all, unasked
@@ -220,9 +221,14 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 	})
 	if err != nil {
 		unasked = append(unasked, settingsapi.CondUnconfirmed, settings.CondInvalid)
-		a.log.WarnContext(ctx, "store.state.unread", "detail", "Nobody can say whether somebody has to look at the settings.", "error", err)
+		a.unread(ctx, "Nobody can say whether somebody has to look at the settings.", err)
 	}
 	return all, unasked
+}
+
+// unread says why something cannot be asked, once an hour, since it is asked for all the time.
+func (a *App) unread(ctx context.Context, detail string, err error) {
+	a.seldom.Log(ctx, a.log, slog.LevelWarn, detail, "store.state.unread", "detail", detail, "error", err)
 }
 
 // begun remembers since when a condition stands that does not say it itself, by its code and
@@ -262,8 +268,12 @@ func (a *App) metrics() (http.Handler, error) {
 	open := measure.NewGaugeDesc("terminals", "Terminals that are open.", measure.UnitCount, nil)
 	now := measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
 		files := []string{a.c.ID, accountsFile}
-		all, _ := a.wrong(ctx)
+		all, unasked := a.wrong(ctx)
 		for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
+			if !s.Active && slices.Contains(unasked, s.Code) {
+				e.EmitLast(condition, s.Code, s.ID) // nobody can tell, and 0 would say that all is well
+				continue
+			}
 			v := 0.0
 			if s.Active {
 				v = 1

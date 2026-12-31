@@ -195,6 +195,17 @@ func (s *server) create() terminalwire.ID {
 	return id
 }
 
+func TestRows_whetherAPageMayKeepLines(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	for _, may := range []bool{false, true} {
+		s.m.SetKeptInBrowser(may)
+		if got := s.list().KeptInBrowser; got != may {
+			t.Errorf("the list says that a page may keep lines: %v, want %v", got, may)
+		}
+	}
+}
+
 // One terminal from its open to its close, each call as a page makes it.
 func TestRows_theLifeOfATerminal(t *testing.T) {
 	t.Parallel()
@@ -209,12 +220,6 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	}
 	at := "/terminals/" + string(id)
 	first := s.list().Terminals[0]
-	for _, may := range []bool{false, true} {
-		s.m.SetKeptInBrowser(may)
-		if got := s.list().KeptInBrowser; got != may {
-			t.Errorf("the list says that a page may keep lines: %v, want %v", got, may)
-		}
-	}
 	for _, step := range []struct {
 		path, key string
 		body      any

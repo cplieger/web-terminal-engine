@@ -85,7 +85,7 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 			if _, own := members[name]; own {
 				continue
 			}
-			if text, err := json.Marshal(value); err == nil {
+			if text, fault := json.Marshal(value); fault == nil {
 				members[name] = text
 			}
 		}

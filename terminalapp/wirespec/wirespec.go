@@ -20,10 +20,10 @@ import (
 // Own is what one app adds.
 type Own struct {
 	Rows    func(*terminalapp.App) *terminalapp.Rows
-	Enums   []wiregen.EnumRef
 	TSNames map[wiregen.Type]string
 	// Description is one sentence on the API, for the document.
 	Description string
+	Enums       []wiregen.EnumRef
 }
 
 // Registry is the registry of the app that c describes.

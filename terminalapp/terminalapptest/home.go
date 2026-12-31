@@ -36,23 +36,26 @@ const (
 	Password = "a long and good password"
 )
 
+// ticket is what a sign-in goes on with that wants a second factor.
+const ticket = "ticket"
+
 // Object is a JSON object.
 type Object = map[string]any
 
 // Home is where one app lives, over several starts of it: its data folder, its ports and its
 // environment. A test that ends stops it.
 type Home struct {
-	t *testing.T
+	t       *testing.T
+	running *running
 	// Dir is DATA_DIR.
 	Dir string
-	// Env is added to the environment of each start, "NAME=value".
-	Env []string
 	// Base, Plain and Ops are the addresses of the product, the plain and the operations port.
 	Base, Plain, Ops string
 
-	binary  string
-	ports   []string
-	running *running
+	binary string
+	// Env is added to the environment of each start, "NAME=value".
+	Env   []string
+	ports []string
 }
 
 type running struct {
@@ -60,9 +63,9 @@ type running struct {
 	next chan string
 	done chan struct{}
 	http *http.Client
-	log  bytes.Buffer // read it once done is closed
 	// account is whose page this is, which each call of a page names.
 	account string
+	log     bytes.Buffer // read it once done is closed
 }
 
 // Build compiles the main package of the test's folder without its page (the build tag noui) and
@@ -70,7 +73,7 @@ type running struct {
 // TestMain, and remove its folder there.
 func Build(dir string) (binary string, err error) {
 	binary = filepath.Join(dir, "app")
-	out, err := exec.CommandContext(context.Background(), "go", "build", "-tags", "noui", "-o", binary, ".").CombinedOutput() //nolint:gosec // G204: the test's own folder
+	out, err := exec.CommandContext(context.Background(), "go", "build", "-tags", "noui", "-o", binary, ".").CombinedOutput()
 	if err != nil {
 		_, _ = os.Stderr.Write(out)
 	}
@@ -343,12 +346,12 @@ func (h *Home) SetUp() (secret []byte) {
 	var begun struct {
 		Text string `json:"text"`
 	}
-	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/begin", "", Object{"ticket": first.Pending.Ticket}, &begun)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/begin", "", Object{ticket: first.Pending.Ticket}, &begun)
 	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ReplaceAll(begun.Text, " ", ""))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/finish", "", Object{"ticket": first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now()))}, nil)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/finish", "", Object{ticket: first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now()))}, nil)
 	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 	return secret
 }
@@ -363,7 +366,7 @@ func (h *Home) SignIn(secret []byte) {
 		} `json:"pending"`
 	}
 	h.Call(http.StatusOK, http.MethodPost, "/auth/login/password", "", Object{"username": Username, "password": Password}, &first)
-	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{"ticket": first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{ticket: first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
 	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 }
 

@@ -37,7 +37,6 @@ type App struct {
 	log     *slog.Logger
 	started time.Time
 	codes   health.Codes // what can be wrong
-	asking  sync.Mutex   // one looks at a time, so that begun follows the order of the looks
 	begun   begun
 
 	health  standing
@@ -57,14 +56,15 @@ type App struct {
 	ports    atomic.Pointer[httpserver.Ports]
 	manager  atomic.Pointer[terminal.SessionManager] // nil before Run
 
-	// lost says that the store began beside the key of one that was gone.
-	lost atomic.Bool
-
 	// renamed gets a value when the app's names have changed, and restart begins to end it.
 	renamed chan struct{}
 	restart atomic.Pointer[context.CancelFunc]
 	// close has what Open has opened, the last one last.
 	close []func(context.Context) error
+
+	asking sync.Mutex // one looks at a time, so that begun follows the order of the looks
+	// lost says that the store began beside the key of one that was gone.
+	lost atomic.Bool
 }
 
 // Open reads the environment and opens everything but the product ports. The operations port
@@ -189,7 +189,7 @@ func (a *App) openData(ctx context.Context) error {
 	if a.settings, err = newSettings(&a.c, a.key.Sealer()); err != nil {
 		return err
 	}
-	conf := storeConfig(&a.c, a.env, signIn.Part(), a.settings.all.Part(), settingsapi.Part())
+	conf := storeConfig(&a.c, a.env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{a.settings.all.Part(), settingsapi.Part()})
 	err = a.openBackups(&conf)
 	if err != nil {
 		return err
@@ -205,19 +205,33 @@ func (a *App) openData(ctx context.Context) error {
 	}
 	// The other file can be damaged alone. Who the people are is known then.
 	if a.db, a.noFile = a.store.DB(a.c.ID); a.noFile == nil {
-		set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
-		err = a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
-		if err != nil {
-			return err
-		}
-		err = a.settings.follow(ctx, a.db)
-		if err != nil {
+		if err := a.beginSettings(ctx, created); err != nil {
 			return err
 		}
 	}
-	hadKey := a.key.Sealer().KeyIDs().Current != ""
-	err = madeKey(ctx, a.key, a.accounts, a.log)
+	if err := a.openAccounts(ctx, signIn); err != nil {
+		return err
+	}
+	if a.noFile == nil {
+		a.openedBackups(ctx)
+	}
+	return nil
+}
+
+// beginSettings puts the settings in force, and asks for a look at them where they are younger
+// than the data.
+func (a *App) beginSettings(ctx context.Context, created bool) error {
+	set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
+	err := a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
 	if err != nil {
+		return err
+	}
+	return a.settings.follow(ctx, a.db)
+}
+
+func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
+	hadKey := a.key.Sealer().KeyIDs().Current != ""
+	if err := madeKey(ctx, a.key, a.accounts, a.log); err != nil {
 		return err
 	}
 	keys, err := keysOf(ctx, a.accounts, a.key.Sealer(), hadKey)
@@ -229,9 +243,6 @@ func (a *App) openData(ctx context.Context) error {
 		return err
 	}
 	a.closes(a.people.close)
-	if a.noFile == nil {
-		a.openedBackups(ctx)
-	}
 	return nil
 }
 

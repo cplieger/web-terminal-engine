@@ -14,6 +14,7 @@ import (
 	"github.com/cplieger/access/accessadmin"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/go/health/v2/probe"
+	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/go/storewire/reachapi"
@@ -84,7 +85,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err != nil {
 			return nil, err
 		}
-		store := storeConfig(&own, env, signIn.Part(), sections.all.Part(), settingsapi.Part())
+		store := storeConfig(&own, env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{sections.all.Part(), settingsapi.Part()})
 		b := backupConfig(&own, env.DataDir, &store)
 		return func() int { return storecmd.Run(ctx, b, args, stdout, stderr) }, nil
 	}()

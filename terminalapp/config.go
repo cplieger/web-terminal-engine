@@ -59,13 +59,13 @@ type Config struct {
 	// Gone are variables that this version no longer reads, since a setting has taken their
 	// place. The log names those that are set.
 	Gone []string
-	// Schema and Reference are the built documents of the API.
-	Schema    []byte
-	Reference []byte
 	// Logger is slog.Default() while nil, and Level what it writes at least, which the
 	// settings move.
 	Logger *slog.Logger
 	Level  *slog.LevelVar
+	// Schema and Reference are the built documents of the API.
+	Schema    []byte
+	Reference []byte
 }
 
 var goodID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)

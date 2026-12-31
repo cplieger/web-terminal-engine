@@ -25,11 +25,11 @@ const prefix = "/api"
 
 // Rows are calls of one app alone.
 type Rows struct {
+	Codes     map[errcode.Code]httpwire.Spec
 	Endpoints []httpwire.Endpoint
 	Bindings  []httpwire.Binding
 	Areas     []httpwire.Area
 	Adapters  []httpwire.AdapterUse
-	Codes     map[errcode.Code]httpwire.Spec
 }
 
 // table is the table of every call, who admits, and what httpwire.New needs beside them.

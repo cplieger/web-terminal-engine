@@ -1,6 +1,7 @@
 package terminalapp
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"reflect"
@@ -94,29 +95,8 @@ func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
 		all = append(all, c)
 	}
 	if a.health.open.Load() {
-		for _, db := range []*sqlitestore.DB{a.db, a.accounts} {
-			if db == nil {
-				continue // which is said above
-			}
-			s, err := db.State(ctx)
-			if err != nil && ctx.Err() == nil {
-				a.log.WarnContext(ctx, "store.state.unread", "detail", "the list of what is wrong has only what is known without it", "error", err)
-			}
-			all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
-		}
-		all = append(all, a.backups.State(time.Now()).Conditions...)
-	}
-	if a.health.open.Load() && a.db != nil {
-		var waits []health.Condition
-		err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) (err error) {
-			waits, err = settingsapi.Conditions(ctx, t)
-			return err
-		})
-		if err != nil {
-			unasked = append(unasked, settingsapi.CondUnconfirmed)
-			a.log.WarnContext(ctx, "store.state.unread", "detail", "nobody can say whether somebody has to confirm the settings", "error", err)
-		}
-		all = append(all, waits...)
+		of, not := a.wrongInStore(ctx)
+		all, unasked = append(all, of...), append(unasked, not...)
 	}
 	if p := a.ports.Load(); p != nil {
 		all = append(all, p.Conditions()...)
@@ -126,14 +106,42 @@ func (a *App) wrong(ctx context.Context) (all Conditions, unasked []string) {
 	}
 	a.begun.date(all)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {
-		switch {
-		case x.Level == y.Level:
-			return x.Since.Compare(y.Since)
-		case x.Level == health.LevelProblem:
-			return -1
+		isProblem := func(c *health.Condition) int {
+			if c.Level == health.LevelProblem {
+				return 0
+			}
+			return 1
 		}
-		return 1
+		return cmp.Or(isProblem(&x)-isProblem(&y), x.Since.Compare(y.Since))
 	})
+	return all, unasked
+}
+
+// wrongInStore is what is wrong with the files, the backups and the settings.
+func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked []string) {
+	for _, db := range []*sqlitestore.DB{a.db, a.accounts} {
+		if db == nil {
+			continue // a file that does not open is said apart
+		}
+		s, err := db.State(ctx)
+		if err != nil && ctx.Err() == nil {
+			a.log.WarnContext(ctx, "store.state.unread", "detail", "the list of what is wrong has only what is known without it", "error", err)
+		}
+		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
+	}
+	all = append(all, a.backups.State(time.Now()).Conditions...)
+	if a.db == nil {
+		return all, unasked
+	}
+	err := a.db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
+		waits, err := settingsapi.Conditions(ctx, t)
+		all = append(all, waits...)
+		return err
+	})
+	if err != nil {
+		unasked = append(unasked, settingsapi.CondUnconfirmed)
+		a.log.WarnContext(ctx, "store.state.unread", "detail", "nobody can say whether somebody has to confirm the settings", "error", err)
+	}
 	return all, unasked
 }
 

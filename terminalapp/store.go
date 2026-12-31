@@ -23,14 +23,14 @@ const (
 )
 
 // storeConfig is what the store of c under dataDir is opened with, by the server and by
-// `<program> store` alike.
-func storeConfig(c *Config, env *Env, signIn sqlitestore.Part, own ...sqlitestore.Part) sqlitestore.Config {
+// `<program> store` alike. accounts and own are what the module adds to each of the two files.
+func storeConfig(c *Config, env *Env, accounts, own []sqlitestore.Part) sqlitestore.Config {
 	return sqlitestore.Config{
 		Signs: []string{env.KeyPath},
 		Dir:   filepath.Join(env.DataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
 		Files: []sqlitestore.File{
-			{Name: accountsFile, Parts: []sqlitestore.Part{accessdb.Part(), signIn, keyPart}},
-			{Name: c.ID, Parts: append(slices.Clip(own), c.Parts...)},
+			{Name: accountsFile, Parts: append([]sqlitestore.Part{accessdb.Part(), keyPart}, accounts...)},
+			{Name: c.ID, Parts: slices.Concat(own, c.Parts)},
 		},
 	}
 }

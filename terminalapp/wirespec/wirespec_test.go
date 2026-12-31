@@ -37,5 +37,4 @@ func TestTheDocumentsAndTheClientCanBeWritten(t *testing.T) {
 			t.Errorf("the document does not know %s", path)
 		}
 	}
-
 }

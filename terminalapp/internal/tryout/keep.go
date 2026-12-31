@@ -27,9 +27,9 @@ type keeper struct {
 	app     *terminalapp.App
 	kept    *terminal.SessionSet
 	m       *terminal.SessionManager
+	settled chan struct{} // closes once this app opens no terminal by itself any more
 	file    string
 	ready   atomic.Bool
-	settled chan struct{} // closes once this app opens no terminal by itself any more
 }
 
 func newKeeper(ctx context.Context, a *terminalapp.App, file string) (*keeper, error) {
@@ -48,7 +48,7 @@ func newKeeper(ctx context.Context, a *terminalapp.App, file string) (*keeper, e
 	})
 }
 
-func (k *keeper) save(ctx context.Context, set terminal.SessionSet) error {
+func (k *keeper) save(ctx context.Context, set *terminal.SessionSet) error {
 	text, err := json.Marshal(set)
 	if err != nil {
 		return err
@@ -61,7 +61,7 @@ func (k *keeper) save(ctx context.Context, set terminal.SessionSet) error {
 
 func (k *keeper) options() []terminal.ManagerOption {
 	o := []terminal.ManagerOption{
-		terminal.WithSessionSetSave(k.save, nil),
+		terminal.WithSessionSetSave(func(ctx context.Context, set terminal.SessionSet) error { return k.save(ctx, &set) }, nil),
 		terminal.WithReady(func() *terminal.NotReady {
 			if k.ready.Load() {
 				return nil

@@ -83,6 +83,22 @@ func (s *appSettings) rows() []settingsapi.Row {
 	}
 }
 
+// openEffects are the effects that wait until somebody has confirmed the settings.
+func openEffects(ctx context.Context, t *sqlitestore.Tx) ([]settingsapi.Effect, error) {
+	open := []settingsapi.Effect{}
+	for _, one := range settingsapi.Effect("").Values() {
+		effect := settingsapi.Effect(one)
+		yes, err := settingsapi.Confirmed(ctx, t, effect)
+		if err != nil {
+			return nil, err
+		}
+		if !yes {
+			open = append(open, effect)
+		}
+	}
+	return open, nil
+}
+
 // follow puts in force what db says.
 func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 	return db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
@@ -102,19 +118,12 @@ func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 		if level.UnmarshalText([]byte(logs.Value.Level)) == nil {
 			s.level.Set(level)
 		}
-		if zone, err := general.Value.TimeZone.Location(); err == nil {
+		if zone, unknown := general.Value.TimeZone.Location(); unknown == nil {
 			s.zone.Store(zone)
 		}
-		open := []settingsapi.Effect{}
-		for _, one := range settingsapi.Effect("").Values() {
-			effect := settingsapi.Effect(one)
-			yes, err := settingsapi.Confirmed(ctx, t, effect)
-			if err != nil {
-				return err
-			}
-			if !yes {
-				open = append(open, effect)
-			}
+		open, err := openEffects(ctx, t)
+		if err != nil {
+			return err
 		}
 		s.open.Store(&open)
 		s.now.Store(&terminals.Value)

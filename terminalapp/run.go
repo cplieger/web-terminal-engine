@@ -21,13 +21,13 @@ import (
 type Serving struct {
 	// Manager has the terminals. Run shuts it down.
 	Manager *terminal.SessionManager
-	// Rows are calls of the app alone.
-	Rows Rows
-	// Parts run as long as the app does, such as the work before the first terminal opens.
-	Parts []lifecycle.Part
 	// Drain is called as the stop begins, before the terminals end. It returns when nothing of
 	// the app opens a terminal any more.
 	Drain func(ctx context.Context)
+	// Parts run as long as the app does, such as the work before the first terminal opens.
+	Parts []lifecycle.Part
+	// Rows are calls of the app alone.
+	Rows Rows
 }
 
 // errStoreStopped ends an app that does not know whether its last save is on the disk.

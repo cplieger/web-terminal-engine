@@ -66,7 +66,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"terminals.all": access.RightView, "terminals.seen": access.RightView, "terminals.messages": RightScreen, "terminals.open": RightScreen,
 		"terminals.create": RightTabs, "terminals.close": RightTabs, "terminals.rename": RightTabs, "terminals.hint": RightTabs, "terminals.move": RightTabs,
 		"settings.terminals.save": access.RightSettings, "settings.log.save": access.RightSettings, "settings.general.save": access.RightSettings,
-		"settings.import": access.RightSettings, "backups.make": access.RightSettings, "backups.move": access.RightSettings, "backups.state": access.RightView,
+		"settings.terminals.get": access.RightSettings, "settings.sections": access.RightSettings, "settings.import": access.RightSettings, "backups.make": access.RightSettings, "backups.move": access.RightSettings, "backups.state": access.RightView,
 	}
 	seen := map[string]bool{}
 	for _, use := range table.Adapters {

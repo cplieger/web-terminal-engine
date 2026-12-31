@@ -70,6 +70,14 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h.Open(all)
 }
 
+func TestAnAppSaysItsVersionWithoutAFolder(t *testing.T) {
+	h := kit.New(t, binary)
+	h.Env = []string{"DATA_DIR=not-absolute"}
+	if out, err := h.Command("version").Output(); err != nil || string(out) != "test\n" {
+		t.Errorf("version says %q, %v", out, err)
+	}
+}
+
 // Whoever comes while the store does not open reads why, and the files stay as they are.
 func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 	h := kit.New(t, binary)

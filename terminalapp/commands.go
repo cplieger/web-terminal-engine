@@ -22,9 +22,10 @@ import (
 
 // The commands every app has, by the word after its name.
 const (
-	CommandHealth = "health"
-	CommandAdmin  = "admin"
-	CommandStore  = "store"
+	CommandHealth  = "health"
+	CommandAdmin   = "admin"
+	CommandStore   = "store"
+	CommandVersion = "version"
 )
 
 // Command runs one of them and answers the exit code. ok is false for any other word.
@@ -42,6 +43,9 @@ func Command(c *Config, args []string, stdout, stderr io.Writer) (code int, ok b
 		return admin(ctx, c, args[1:], stdout, stderr), true
 	case CommandStore:
 		return storeCommand(ctx, c, args[1:], stdout, stderr), true
+	case CommandVersion:
+		_, _ = fmt.Fprintln(stdout, c.Version)
+		return 0, true
 	}
 	return 0, false
 }

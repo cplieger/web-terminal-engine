@@ -69,6 +69,9 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	if a.env, err = LoadEnv(c.Program, c.Ports); err != nil {
 		return nil, err
 	}
+	if set := setOf(c.Gone); len(set) > 0 {
+		a.log.InfoContext(ctx, "app.env.not_read", "detail", "a setting in the app has taken the place of each; take them out of the compose file", "names", set)
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, a.Close(ctx))

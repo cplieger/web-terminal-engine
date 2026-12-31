@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -54,7 +55,12 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 	sections, err2 := a.people.set.Adapter(a.people.Service, a.settingsSet())
 	terminals, err3 := terminalwire.Adapter(terminalwire.Config{
 		Manager: m, Prefix: prefix, View: scoped(access.RightView), Tabs: scoped(RightTabs), Screen: scoped(RightScreen),
-		MayType: func(ctx context.Context) bool { return may(ctx, access.RightCommands) },
+		MayType: func(ctx context.Context) bool {
+			types := may(ctx, access.RightCommands)
+			// The line of a socket is written when it ends, and says who had it open.
+			httpserver.AddLogAttrs(ctx, slog.String("by", who(ctx)), slog.Bool("may_type", types))
+			return types
+		},
 	})
 	for _, err := range []error{err1, err2, err3} {
 		if err != nil {
@@ -121,6 +127,9 @@ func use(ad *httpwire.Adapter, admits bool, skip ...string) httpwire.AdapterUse 
 	}
 	return u
 }
+
+// May reports whether whoever makes the call has right, for a rule of the app's own.
+func May(ctx context.Context, right string) bool { return may(ctx, right) }
 
 // may reports whether whoever makes the call has right.
 func may(ctx context.Context, right string) bool {

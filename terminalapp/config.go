@@ -45,6 +45,9 @@ type Config struct {
 	Landed   func(context.Context) error
 	// Rights are what an API key may do in this app alone, after those of every terminal.
 	Rights []account.Right
+	// Gone are variables that this version no longer reads, since a setting has taken their
+	// place. The log names those that are set.
+	Gone []string
 	// Schema and Reference are the built documents of the API.
 	Schema    []byte
 	Reference []byte

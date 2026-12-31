@@ -107,6 +107,7 @@ func (a *App) site(ctx context.Context, s *Serving) (*httpserver.Ports, func(con
 	site := &httpserver.Site{
 		Handler: handler, PagePolicy: policy, CredentialNames: func() httpserver.CredentialNames { return names },
 		Errors: httpwire.ListenerResponder(api.Table().Catalog, api),
+		Log:    []httpserver.LogOption{httpserver.WithClientIPFunc(func(r *http.Request) string { return a.clientAddr(r).IP().String() })},
 		Drain: func(ctx context.Context) {
 			if err := api.Shutdown(ctx); err != nil && ctx.Err() == nil {
 				a.log.WarnContext(ctx, "api.lines.not_ended", "error", err)

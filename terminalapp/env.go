@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/cplieger/go/core/envx"
@@ -39,6 +40,16 @@ func opsAddr(p Ports) string { return httpserver.ListenAddr(envx.String(envx.K(v
 
 func adminSocket(program string) string {
 	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), "/run/"+program+"/admin.sock")
+}
+
+// setOf answers those of names that the environment has, by their names alone.
+func setOf(names []string) (set []string) {
+	for _, name := range names {
+		if _, ok := os.LookupEnv(name); ok {
+			set = append(set, name)
+		}
+	}
+	return set
 }
 
 // LoadEnv reads the environment of program.

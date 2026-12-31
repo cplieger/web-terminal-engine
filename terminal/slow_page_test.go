@@ -511,7 +511,7 @@ func TestBellOfAnOvertakenFrameIsHeard(t *testing.T) {
 		p.print(0, 1)
 		page.settle(t)
 		p.h.mu.Lock()
-		p.h.screen.Write([]byte("\x07")) //nolint:errcheck // screen.Write always returns nil
+		p.h.screen.Write([]byte("\x07"))
 		p.h.mu.Unlock()
 		frame, _ := p.h.buildFrame()
 		page.state.batchGen.Add(1) // as a batch taken since does

@@ -78,8 +78,8 @@ func openTerminal(t *testing.T, m *SessionManager) TerminalID {
 	t.Helper()
 	id := NewTerminalID()
 	got, err := m.OpenTerminal(t.Context(), id, false)
-	if err != nil || got != id {
-		t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
+	if err != nil || got.ID != id {
+		t.Fatalf("OpenTerminal(%s) = %s, %v", id, got.ID, err)
 	}
 	return id
 }
@@ -362,7 +362,8 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			t.Parallel()
 			m := terminalsManager(t)
 			shared := NewTerminalID()
-			got := make([]TerminalID, 20)
+			quiet(m) // so that no sweep changes a row in between
+			got := make([]Terminal, 20)
 			var wg sync.WaitGroup
 			for i := range got {
 				wg.Go(func() {
@@ -381,13 +382,17 @@ func TestOpenTerminal_oneIDIsOneTerminal(t *testing.T) {
 			if err != nil || len(list.Terminals) != 1 {
 				t.Fatalf("the list = %+v, %v, want one terminal", list, err)
 			}
-			for _, id := range got {
-				if id != list.Terminals[0].ID {
-					t.Errorf("a call got %s, want %s", id, list.Terminals[0].ID)
+			listed := list.Terminals[0]
+			for i := range got {
+				if got[i] != listed {
+					t.Errorf("a call got %+v, want the row of the list, %+v", got[i], listed)
 				}
 			}
-			if !ifNone && got[0] != shared {
-				t.Errorf("the terminal is %s, want the caller's id %s", got[0], shared)
+			if !ifNone && listed.ID != shared {
+				t.Errorf("the terminal is %s, want the caller's id %s", listed.ID, shared)
+			}
+			if listed.Alias == "" || listed.Title == "" || listed.Program == "" {
+				t.Errorf("the list has %+v, want a name, a title and a program", listed)
 			}
 		})
 	}
@@ -408,15 +413,15 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 		}
 	}
 	id, another := NewTerminalID(), NewTerminalID()
-	calls := map[string]func(context.Context) (TerminalID, error){
-		"a repeat":     func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, false) },
-		"an if-none":   func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, another, true) },
-		"both of them": func(ctx context.Context) (TerminalID, error) { return m.OpenTerminal(ctx, id, true) },
+	calls := map[string]func(context.Context) (Terminal, error){
+		"a repeat":     func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, id, false) },
+		"an if-none":   func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, another, true) },
+		"both of them": func(ctx context.Context) (Terminal, error) { return m.OpenTerminal(ctx, id, true) },
 	}
 	var wg sync.WaitGroup
-	gets := func(what string, call func(context.Context) (TerminalID, error)) {
-		if got, err := call(t.Context()); err != nil || got != id {
-			t.Errorf("%s = %s, %v, want %s", what, got, err, id)
+	gets := func(what string, call func(context.Context) (Terminal, error)) {
+		if got, err := call(t.Context()); err != nil || got.ID != id {
+			t.Errorf("%s = %s, %v, want %s", what, got.ID, err, id)
 		}
 	}
 	wg.Go(func() { gets("the first", calls["a repeat"]) })
@@ -425,7 +430,7 @@ func TestOpenTerminal_callsInItsMiddleWait(t *testing.T) {
 		wg.Go(func() { gets(what, call) })
 		short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		if got, err := call(short); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s in the middle = %s, %v, want that it waits", what, got, err)
+			t.Errorf("%s in the middle = %s, %v, want that it waits", what, got.ID, err)
 		}
 		cancel()
 	}
@@ -458,7 +463,7 @@ func TestOpenTerminal_aLateRepeatBringsNothingBack(t *testing.T) {
 	for _, id := range []TerminalID{closed, overtaken} {
 		for _, ifNone := range []bool{false, true} {
 			if got, err := m.OpenTerminal(t.Context(), id, ifNone); !errors.Is(err, ErrTerminalUnknown) {
-				t.Errorf("a late open under %s (ifNone %v) = %s, %v, want %v", id, ifNone, got, err, ErrTerminalUnknown)
+				t.Errorf("a late open under %s (ifNone %v) = %s, %v, want %v", id, ifNone, got.ID, err, ErrTerminalUnknown)
 			}
 		}
 	}
@@ -484,8 +489,8 @@ func TestOpenTerminal_ifNoneLooksAtTheProgram(t *testing.T) {
 		}
 	}
 	id := NewTerminalID()
-	if got, err := m.OpenTerminal(t.Context(), id, true); err != nil || got != id {
-		t.Errorf("OpenTerminal = %s, %v, want a new one, %s", got, err, id)
+	if got, err := m.OpenTerminal(t.Context(), id, true); err != nil || got.ID != id {
+		t.Errorf("OpenTerminal = %s, %v, want a new one, %s", got.ID, err, id)
 	}
 }
 
@@ -841,8 +846,8 @@ func TestRestoreSessionSet_anIDThatIsTaken(t *testing.T) {
 	l := newSaveLog()
 	m := terminalsManager(t, WithSessionSetSave(l.save, nil))
 	for _, id := range ids {
-		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
-			t.Fatalf("OpenTerminal(%s) = %s, %v", id, got, err)
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got.ID != id {
+			t.Fatalf("OpenTerminal(%s) = %s, %v", id, got.ID, err)
 		}
 	}
 	if _, err := m.RestoreSessionSet(t.Context(), &set, func(_ context.Context, i int, _ SessionSetEntry) (CreateSpec, bool) {
@@ -859,8 +864,8 @@ func TestRestoreSessionSet_anIDThatIsTaken(t *testing.T) {
 		t.Errorf("the saved set holds %v, want four ids and %v among them", storedIDs(saved), ids)
 	}
 	for _, id := range ids {
-		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got != id {
-			t.Errorf("a repeat of the open under %s = %s, %v", id, got, err)
+		if got, err := m.OpenTerminal(t.Context(), id, false); err != nil || got.ID != id {
+			t.Errorf("a repeat of the open under %s = %s, %v", id, got.ID, err)
 		}
 	}
 }

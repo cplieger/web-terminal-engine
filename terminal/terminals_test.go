@@ -913,6 +913,52 @@ func TestOpenTerminal_asksTheHostItself(t *testing.T) {
 	}
 }
 
+// While the saved terminals wait, a page hears each time that the server waits for something
+// else, however the host has said that there are some.
+func TestTerminals_whatTheyWaitForChanges(t *testing.T) {
+	t.Parallel()
+	saved := []ManagerOption{
+		WithPendingRestore(&SessionSet{Version: SessionSetVersion, Sessions: []SessionSetEntry{{Alias: "a"}}}),
+		WithSessionSetSave(func(context.Context, SessionSet) error { return nil }, nil),
+	}
+	for name, tc := range map[string]struct {
+		restoring bool
+		options   []ManagerOption
+	}{
+		"by its check":    {restoring: true},
+		"by the set":      {options: saved},
+		"in both of them": {restoring: true, options: saved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var why atomic.Pointer[NotReady]
+			var broken atomic.Bool
+			m := terminalsManager(t, append(slices.Clone(tc.options), WithManagerLogger(slog.New(slog.DiscardHandler)), WithReady(func() *NotReady {
+				if broken.Load() {
+					panic("the host's own fault")
+				}
+				return why.Load()
+			}))...)
+			quiet(m)
+			waitsFor := func(reason NotReadyReason, message string) {
+				t.Helper()
+				p := follow(m, 0)
+				m.diffStatuses()
+				p.stop()
+				if refusal, ok := errors.AsType[*RetryError](p.err); !ok || p.reads == 0 || !errors.Is(p.err, ErrTerminalsRestoring) || refusal.Reason != reason || refusal.Message != message {
+					t.Errorf("the page read %d times and has %+v, want at least once and %v with %s %q", p.reads, p.err, ErrTerminalsRestoring, reason, message)
+				}
+			}
+			for _, reason := range []NotReadyReason{NotReadyInstalling, NotReadyRetrying, NotReadyFailed} {
+				why.Store(&NotReady{Reason: reason, Message: "the tools", Restoring: tc.restoring})
+				waitsFor(reason, "the tools")
+			}
+			broken.Store(true)
+			waitsFor(NotReadyFailed, notReadyMessage)
+		})
+	}
+}
+
 // The host says "still to restore" until it has called the restore, and a sweep may have
 // asked it just before. The list does not go back to waiting for that.
 func TestTerminals_theHostHasYetToRestore(t *testing.T) {

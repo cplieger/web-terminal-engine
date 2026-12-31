@@ -152,7 +152,8 @@ func (NotReadyReason) Values() []string {
 type TerminalList struct {
 	// NotReady says why no terminal can be opened yet, "" when one can.
 	NotReady string `json:"not_ready"`
-	// NotReadyReason is there while NotReady says something.
+	// NotReadyReason is what the server waits for. Without one, and while Restoring, the
+	// saved terminals are all it waits for.
 	NotReadyReason NotReadyReason `json:"not_ready_reason,omitempty"`
 	Terminals      []Terminal     `json:"terminals"`
 	// Limit is how many terminals the server keeps at once, 0 for no limit. While as many

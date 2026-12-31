@@ -205,7 +205,7 @@ func (m *SessionManager) listedLocked() error {
 	switch {
 	case m.closed:
 		return ErrManagerClosed
-	case m.list.hostWaiting && m.notReady.message != "":
+	case !m.list.complete() && !m.list.restoreBegan && m.notReady.message != "":
 		return &RetryError{Err: ErrTerminalsRestoring, Reason: m.notReady.reason, Message: m.notReady.message, After: restoringRetry}
 	case !m.list.complete():
 		return &RetryError{Err: ErrTerminalsRestoring, Message: RestoringMessage, After: restoringRetry}
@@ -415,8 +415,12 @@ func (m *SessionManager) askReady() *NotReady {
 	if m.ready == nil {
 		return nil
 	}
-	why := &NotReady{Reason: NotReadyFailed}
+	var why *NotReady
 	callback("ready", func() { why = m.ready() }, func(attrs ...any) {
+		m.mu.Lock()
+		waiting := m.list.hostWaiting // as it said last
+		m.mu.Unlock()
+		why = &NotReady{Reason: NotReadyFailed, Message: notReadyMessage, Restoring: waiting}
 		if !m.readyPanicked.Swap(true) {
 			m.logger.Error(callbackPanicked, attrs...)
 		}
@@ -439,11 +443,15 @@ func (m *SessionManager) askReady() *NotReady {
 
 // readyLocked takes the answer of askReady into the list. Caller holds m.mu.
 func (m *SessionManager) readyLocked(why *NotReady) {
+	before, wasComplete := m.notReady, m.list.complete()
 	m.notReady = unready{}
 	if why != nil {
 		m.notReady = unready{message: why.Message, reason: why.Reason}
 	}
 	m.waitLocked(m.list.waiting, why != nil && why.Restoring && !m.list.restoreBegan)
+	if !wasComplete && !m.list.complete() && m.notReady != before {
+		m.movedLocked(true, false) // a page reads again what the list waits for
+	}
 }
 
 // closedTerminals remembers ids for a while after their terminal is gone, so that a

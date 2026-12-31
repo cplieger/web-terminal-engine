@@ -68,7 +68,7 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 			return nil, nil, nil, err
 		}
 	}
-	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false))
+	t.Adapters = append(t.Adapters, use(people, true, waits...), use(sections, false), use(terminals, false), use(a.calls.Adapter(), false), use(a.needs.Adapter(), false))
 	options := []httpwire.Option{
 		httpwire.WithKeyRate(rate), httpwire.WithLogger(a.log), httpwire.WithSealer(a.key.Sealer()),
 		httpwire.WithCursorOwner(func(p httpwire.Principal) string { return cmp.Or(p.Hint(), p.Credential()) }),
@@ -158,6 +158,11 @@ func Scoped(right string) httpwire.Access { return scoped(right) }
 
 func scoped(right string) httpwire.Access {
 	return httpwire.Access{Class: httpwire.Scoped, Scope: right, Schemes: everybody()}
+}
+
+// byPerson is for a person who has signed in, and for no key.
+func byPerson(right string) httpwire.Access {
+	return httpwire.Access{Class: httpwire.Session, Scope: right, PersonOnly: true, Schemes: []string{accesswire.SchemeSession}}
 }
 
 // byOwner is for the owner once they have just signed in in full, and for no key.

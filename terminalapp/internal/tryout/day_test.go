@@ -44,7 +44,24 @@ func (h app) wrong(key string) (codes []string) {
 	for _, c := range status.Conditions {
 		codes = append(codes, c.Code)
 	}
+	for _, one := range h.waiting(key) {
+		if !slices.Contains(codes, one.Code) {
+			panic("what waits for a person has " + one.Code + ", and the status has not")
+		}
+	}
 	return codes
+}
+
+type waits struct {
+	Code, ID, Mark, Level string
+	MutedBy               string `json:"muted_by"`
+}
+
+// waiting is what waits for a person.
+func (h app) waiting(key string) []waits {
+	var list struct{ Items []waits }
+	h.Call(200, "GET", "/needs", key, nil, &list)
+	return list.Items
 }
 
 // alarms fails unless /metrics has the code as wrong now.
@@ -262,6 +279,17 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 	}
 	if got := h.wrong(key); !slices.Contains(got, "store_unavailable") {
 		t.Errorf("the status says %v", got)
+	}
+	h.alarms("store_unavailable", "")
+	// Somebody who knows it puts it away for everybody, and the alarm goes on.
+	all := h.waiting(key)
+	at := slices.IndexFunc(all, func(one waits) bool { return one.Code == "store_unavailable" })
+	if at < 0 || all[at].Level != "broken" {
+		t.Fatalf("what waits is %+v", all)
+	}
+	h.Call(200, "POST", "/needs/mute", key, kit.Object{"needs": []kit.Object{{"code": all[at].Code, "id": all[at].ID, "mark": all[at].Mark}}}, nil)
+	if slices.ContainsFunc(h.waiting(key), func(one waits) bool { return one.Code == "store_unavailable" }) {
+		t.Error("what was muted still waits")
 	}
 	h.alarms("store_unavailable", "")
 	h.Refused(503, "terminals_restoring", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})

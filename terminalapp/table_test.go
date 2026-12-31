@@ -71,7 +71,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 	want := map[string][]string{
 		access.RightView: {
 			"terminals.all", "terminals.seen", "backups.state", "backups.runs", "backups.replaced",
-			"status.get", "status.codes.all",
+			"status.get", "status.codes.all", "needs.list", "needs.seen",
 		},
 		RightScreen: {"terminals.messages", "terminals.open"},
 		RightTabs:   {"terminals.create", "terminals.close", "terminals.rename", "terminals.hint", "terminals.move"},
@@ -84,6 +84,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 			"signin.sections", "signin.changes", "signin.export",
 			"signin.address.get", "signin.factors.get",
 			"signin.stay.get", "signin.reach.get",
+			"needs.mute", "needs.unmute",
 		},
 		access.RightOwner: {
 			"signin.address.save", "signin.factors.save", "signin.stay.save", "signin.reach.save", "signin.import",

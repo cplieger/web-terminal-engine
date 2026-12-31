@@ -16,6 +16,7 @@ import (
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/storewire/needsapi"
 	"github.com/cplieger/go/storewire/settingsapi"
 )
 
@@ -40,17 +41,7 @@ func Codes(own health.Codes) health.Codes {
 	}}, settingsapi.ConditionCodes(), sqlitestore.ConditionCodes(), backup.ConditionCodes(), httpserver.ConditionCodes(), own)
 }
 
-// ConditionType is an app's type for all that can be wrong with it, so that its API document
-// lists it. Values answers the names of Codes with the app's own, Open true and Bytes 1 and 64:
-// a page from before a code was there shows it all the same.
-type ConditionType interface {
-	~string
-	Values() []string
-	Open() bool
-	Bytes() (lo, hi int)
-}
-
-// ConditionCode is the ConditionType of an app without codes of its own.
+// ConditionCode is the type for all that can be wrong with an app without codes of its own.
 type ConditionCode string
 
 // Values lists what can be wrong with every terminal.
@@ -64,7 +55,7 @@ func (ConditionCode) Bytes() (lo, hi int) { return 1, 64 }
 
 // Status is how the app is. What is wrong now comes the worst first, and status.codes.all says
 // what each code means.
-type Status[C ConditionType] struct {
+type Status[C needsapi.Codes] struct {
 	httpwire.Conditions[C]
 	StartedAt time.Time `json:"started_at"`
 	Version   string    `json:"version"`
@@ -75,22 +66,47 @@ type Status[C ConditionType] struct {
 	Unknown []C `json:"unknown"`
 }
 
-// StatusForm is what status.get answers. StatusAs makes it.
+// StatusForm is what status.get and needs.list answer. StatusAs makes it.
 type StatusForm interface {
 	lists() []string
 	row(*App) (reflect.Type, httpwire.Binding)
+	needs(*App) (needs, error)
 }
 
-// StatusAs is the answer with the codes of C.
-func StatusAs[C ConditionType]() StatusForm { return statusAs[C]{} }
+// StatusAs is the answer with the codes of C, whose Values are the names of Codes with the
+// app's own.
+func StatusAs[C needsapi.Codes]() StatusForm { return statusAs[C]{} }
 
-type statusAs[C ConditionType] struct{}
+type statusAs[C needsapi.Codes] struct{}
 
 func (statusAs[C]) lists() []string { return C("").Values() }
 
+// needs is what waits for a person: whatever is wrong, until somebody mutes it.
+type needs interface {
+	Adapter() *httpwire.Adapter
+	// Conditions are what is wrong, each since it was first seen, also before a restart.
+	Conditions(context.Context) ([]health.Condition, []string, error)
+}
+
+func (statusAs[C]) needs(a *App) (needs, error) {
+	return needsapi.New[C](needsapi.Config{
+		// The file of the accounts, since nobody can ask while it does not open.
+		Open: func() *sqlitestore.Set { return a.store }, File: accountsFile, Changes: "needs",
+		Conditions: func(ctx context.Context) ([]health.Condition, []string, error) {
+			all, unasked := a.wrong(ctx)
+			return all, unasked, nil
+		},
+		Caller: func(ctx context.Context) (person, name string) { return access.RightOwner, who(ctx) },
+		Read:   scoped(access.RightView), Mute: scoped(access.RightSettings), See: byPerson(access.RightView),
+	})
+}
+
 func (statusAs[C]) row(a *App) (reflect.Type, httpwire.Binding) {
 	return reflect.TypeFor[Status[C]](), httpwire.Bind("status.get", func(ctx context.Context, _ plainCall) (Status[C], error) {
-		all, unasked := a.wrong(ctx)
+		all, unasked, err := a.needs.Conditions(ctx)
+		if err != nil {
+			a.log.WarnContext(ctx, "needs.first_seen.unread", "detail", "each trouble is said to stand since this start", "error", err)
+		}
 		if len(all) == 0 && len(unasked) > 0 { // an empty list says that all is well
 			return Status[C]{}, &httpwire.Error{Code: httpwire.CodeStoreUnavailable}
 		}

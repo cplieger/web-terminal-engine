@@ -37,6 +37,7 @@ type App struct {
 	log     *slog.Logger
 	started time.Time
 	codes   health.Codes // what can be wrong
+	needs   needs        // what of it waits for a person
 	begun   begun
 
 	health  standing
@@ -123,6 +124,10 @@ func newApp(c *Config) (*App, error) {
 	}
 	if !slices.Equal(a.c.Status.lists(), a.codes.Names()) {
 		return nil, errors.New("terminalapp: the type of Config.Status lists other codes than Codes(Config.Codes)")
+	}
+	var err error
+	if a.needs, err = a.c.Status.needs(a); err != nil {
+		return nil, err
 	}
 	a.log = a.c.Logger
 	return a, nil

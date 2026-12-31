@@ -3,6 +3,7 @@ package terminalapp
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"time"
 
@@ -82,12 +83,23 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	addrs := ports.Addrs()
 	a.health.serving.Store(true)
 	a.log.InfoContext(ctx, "app.service.ready", "version", a.c.Version, "https", addrs.HTTPS, "http", addrs.Plain, "ops", a.ops, "admin_socket", a.env.AdminSocket)
+	accessadmin.LogSetup(ctx, a.log, a.people.Service, "docker exec <container> "+a.c.Program, firstAddress(addrs.HTTPS))
 	closing := a.close
 	a.close = nil
 	return lifecycle.Run(ctx, lifecycle.Config{
 		Logger: a.log, Parts: parts, Close: closing,
 		Drain: func() { a.health.draining.Store(true) },
 	})
+}
+
+// firstAddress is where somebody opens an app that nobody has set up: it does not know yet by
+// which name.
+func firstAddress(https string) string {
+	_, port, err := net.SplitHostPort(https)
+	if err != nil {
+		return "https://<address of this server>"
+	}
+	return "https://<address of this server>:" + port
 }
 
 // site opens the product ports and answers what serves on them.

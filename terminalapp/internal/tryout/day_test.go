@@ -115,6 +115,7 @@ func (h app) asks(path, run string, header ...string) []string {
 func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
 	h.Start()
+	h.WaitFor(`command="docker exec <container> tryout admin setup-token"`)
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 	if status, _ := h.Get(h.Plain + "/"); status != http.StatusPermanentRedirect && status != http.StatusTemporaryRedirect {
 		t.Errorf("the plain port answers %d, want the way to HTTPS", status)

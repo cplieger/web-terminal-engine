@@ -300,6 +300,7 @@ func (m *SessionManager) waitLocked(waiting, hostWaiting bool) {
 	was := m.list.complete()
 	m.list.waiting, m.list.hostWaiting = waiting, hostWaiting
 	if m.list.complete() != was {
+		m.idleSince = time.Now() // from here on a page can show what a restore brought back
 		m.publishLocked()
 		m.movedLocked(true, false)
 	}

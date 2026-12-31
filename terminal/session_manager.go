@@ -437,8 +437,8 @@ func NewSessionManager(factory func(id SessionID) *Handler, opts ...ManagerOptio
 	sctx, scancel := context.WithCancel(context.Background())
 	m.sweepCancel = scancel
 	m.wg.Go(func() { m.sweepLoop(sctx) })
-	// Both loops are counted before this observer starts, which is what makes the
-	// Wait below safe against a loop that returns immediately.
+	// sweepLoop is counted before this observer starts, which is what makes the Wait below
+	// safe, also for a reapLoop that startReaper adds later: sweepLoop runs until Shutdown.
 	m.loopsDone = make(chan struct{})
 	go func(done chan struct{}) {
 		m.wg.Wait()
@@ -608,7 +608,7 @@ func (m *SessionManager) createWith(spec CreateSpec, from createSource, onInsert
 	m.ending = slices.DeleteFunc(m.ending, func(t *teardown) bool { return t == ending })
 	// Refresh the idle clock so the reaper cannot reap a session created while the
 	// manager is idle (activeClients == 0) before its first client attaches.
-	m.idleSince = now
+	m.idleSince = time.Now() // now can be old: the lock can take its time
 	alias := spec.Alias
 	if !validSessionAlias(alias) || m.aliasHeldLocked(alias) {
 		alias = m.mintAliasLocked()
@@ -1552,10 +1552,11 @@ func (*muxAnswer) Write(b []byte) (int, error) { return len(b), nil }
 func (a *muxAnswer) WriteHeader(status int)    { a.status = status }
 
 func (m *SessionManager) handleList(w http.ResponseWriter, _ *http.Request) {
+	all := m.List()
 	if n := m.limit(); n > 0 {
 		w.Header().Set("Session-Limit", strconv.Itoa(n))
 	}
-	writeJSON(w, http.StatusOK, m.List())
+	writeJSON(w, http.StatusOK, all)
 }
 
 // handleSetOrder serves PUT /api/sessions/order: 204 on success, 400 on an
@@ -1889,8 +1890,8 @@ func (m *SessionManager) clientDisconnected() {
 }
 
 // SetMaxSessions changes WithMaxSessions while the manager runs, such as from a settings
-// page. It ends no session: with more of them than n, a new one waits until enough are
-// closed.
+// page; 0 or less means no limit. It ends no session: with n of them or more, a new one is
+// refused until enough are closed.
 func (m *SessionManager) SetMaxSessions(n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1907,15 +1908,16 @@ func (m *SessionManager) limit() int {
 	return m.maxSessions
 }
 
-// SetIdleReaper changes WithIdleReaper while the manager runs, and zero or less ends it.
-// The time without a client until now counts, so a short d can end the sessions of a
-// browser that left long ago within half a minute.
+// SetIdleReaper changes WithIdleReaper while the manager runs; with zero or less no session
+// is reaped any more, but for those whose end has begun. The time without a client until
+// now counts, so a short d ends the sessions of a browser that left long ago at once.
 func (m *SessionManager) SetIdleReaper(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	was := m.idleWindow
 	m.idleWindow = max(d, 0)
 	switch {
-	case m.closed:
+	case m.closed || m.idleWindow == was:
 	case m.reaperCancel == nil:
 		if m.idleWindow > 0 {
 			m.startReaper()
@@ -1950,8 +1952,8 @@ func (m *SessionManager) reapLoop(ctx context.Context) {
 			return
 		case <-m.idleMoved:
 		case <-look:
-			m.maybeReap()
 		}
+		m.maybeReap()
 	}
 }
 
@@ -1959,10 +1961,11 @@ func (m *SessionManager) reapLoop(ctx context.Context) {
 // window. It reaps all sessions together (not per-session): with no client the
 // owning browser is gone, so every session is orphaned. A backgrounded tab with
 // no socket is safe as long as any client (another tab's WS, or the status
-// stream) keeps activeClients above zero.
+// stream) keeps activeClients above zero. A restore is not interrupted: no page can show
+// what it brings back before it is over.
 func (m *SessionManager) maybeReap() {
 	m.mu.Lock()
-	if m.idleWindow <= 0 || m.activeClients > 0 || len(m.sessions) == 0 || time.Since(m.idleSince) < m.idleWindow {
+	if m.idleWindow <= 0 || !m.list.complete() || m.activeClients > 0 || len(m.sessions) == 0 || time.Since(m.idleSince) < m.idleWindow {
 		m.mu.Unlock()
 		return
 	}
@@ -1979,6 +1982,8 @@ func (m *SessionManager) maybeReap() {
 	m.mu.Unlock()
 	for i, s := range victims {
 		endings[i].end(s.handler)
+	}
+	for _, s := range victims { // a log that hangs holds up no end
 		m.logger.Info("session: reaped (no client for idle window)", "session", LogID(s.id))
 	}
 }

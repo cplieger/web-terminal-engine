@@ -225,8 +225,8 @@ func TestSetIdleReaper_beginsAndEndsWithoutARestart(t *testing.T) {
 }
 
 func TestSetMaxSessions_opensAndHoldsWithoutARestart(t *testing.T) {
-	t.Parallel()
-	m := terminalsManager(t, WithMaxSessions(1))
+	m := terminalsManager(t, WithMaxSessions(2))
+	quiet(m)
 	told := make(chan struct{}, 8)
 	t.Cleanup(m.OnTerminals(func(list, _ bool) {
 		if list {
@@ -234,31 +234,77 @@ func TestSetMaxSessions_opensAndHoldsWithoutARestart(t *testing.T) {
 		}
 	}))
 	openTerminal(t, m)
-	limit := func(want int) {
+	openTerminal(t, m)
+	hears := func() {
 		t.Helper()
-		for {
-			select {
-			case <-told:
-				if all, err := m.Terminals(); err == nil && all.Limit == want {
-					return
-				}
-			case <-time.After(waitPatience):
-				t.Fatalf("no page hears of the limit %d", want)
-			}
+		select {
+		case <-told:
+		case <-time.After(waitPatience):
+			t.Fatal("no page hears of the change")
 		}
 	}
-	m.SetMaxSessions(2)
-	limit(2)
+	// limit changes it while nothing else does, so that what a page hears is the limit.
+	limit := func(to, want int) {
+		t.Helper()
+		for len(told) > 0 {
+			<-told
+		}
+		m.SetMaxSessions(to)
+		hears()
+		if all, err := m.Terminals(); err != nil || all.Limit != want {
+			t.Fatalf("the page reads the limit %d, %v, want %d", all.Limit, err, want)
+		}
+	}
+	limit(3, 3)
 	openTerminal(t, m)
-	m.SetMaxSessions(1)
-	limit(1)
+	limit(1, 1)
 	if _, err := m.OpenTerminal(t.Context(), NewTerminalID(), false); !errors.Is(err, ErrSessionLimit) {
 		t.Errorf("an open past the lowered limit = %v, want %v", err, ErrSessionLimit)
 	}
-	if all, _ := m.Terminals(); len(all.Terminals) != 2 {
-		t.Errorf("%d terminals are left, want both", len(all.Terminals))
+	if all, _ := m.Terminals(); len(all.Terminals) != 3 {
+		t.Errorf("%d terminals are left, want all three", len(all.Terminals))
 	}
-	m.SetMaxSessions(-1)
-	limit(0)
+	limit(-1, 0)
 	openTerminal(t, m)
+}
+
+// A restore takes its time, and no page can show what it has brought back before it is over.
+func TestReaper_leavesARestoreAlone(t *testing.T) {
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithIdleReaper(time.Hour))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.Create(); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(on bool) {
+		m.mu.Lock()
+		m.waitLocked(on, false)
+		m.mu.Unlock()
+	}
+	wait(true)
+	m.forceIdleSince(time.Now().Add(-2 * time.Hour))
+	m.maybeReap()
+	if len(m.List()) != 1 {
+		t.Fatal("the reaper took a session out of a restore")
+	}
+	wait(false)
+	m.maybeReap()
+	if len(m.List()) != 1 {
+		t.Error("nobody had time to open what the restore brought back")
+	}
+}
+
+// A shorter time counts from when the last page left.
+func TestSetIdleReaper_countsTheTimeThatHasPassed(t *testing.T) {
+	m := NewSessionManager(catFactory, WithManagerLogger(nil), WithIdleReaper(time.Hour))
+	t.Cleanup(func() { shutdownManager(t, m) })
+	if _, err := m.Create(); err != nil {
+		t.Fatal(err)
+	}
+	m.forceIdleSince(time.Now().Add(-10 * time.Minute))
+	m.SetIdleReaper(time.Minute) // its own look comes after 30 seconds
+	for deadline := time.Now().Add(waitPatience); len(m.List()) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a session that nobody has open for ten minutes stays, with a time of one")
+		}
+	}
 }

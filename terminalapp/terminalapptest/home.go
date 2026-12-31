@@ -124,7 +124,7 @@ func (h *Home) StartUntil(text string) {
 	}
 	h.running = follow(cmd, pipe)
 	h.t.Cleanup(h.end)
-	h.waitFor(text)
+	h.WaitFor(text)
 	h.running.http = h.browser()
 }
 
@@ -152,7 +152,8 @@ func (h *Home) end() {
 	}
 }
 
-func (h *Home) waitFor(text string) {
+// WaitFor waits for a line of the log that has text, one that has not been waited for before.
+func (h *Home) WaitFor(text string) {
 	h.t.Helper()
 	r := h.running
 	for limit := time.After(Patience); ; {
@@ -413,19 +414,19 @@ func (s *Screen) Type(text string) {
 	}
 }
 
-// Shows waits until the terminal shows text.
-func (s *Screen) Shows(text string) {
+// Shows waits until the terminal shows text, and answers what came until then.
+func (s *Screen) Shows(text string) (seen string) {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), Patience)
 	defer cancel()
-	var seen []byte
-	for !bytes.Contains(seen, []byte(text)) {
+	for !strings.Contains(seen, text) {
 		_, msg, err := s.ws.Read(ctx)
 		if err != nil {
 			s.t.Fatalf("the terminal never shows %q: %v\n%q", text, err, seen)
 		}
-		seen = append(seen, msg...)
+		seen += string(msg)
 	}
+	return seen
 }
 
 // Save saves the section at path, such as "/settings/terminals", with value.

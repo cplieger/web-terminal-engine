@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"github.com/cplieger/access/account"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/settingsapi"
@@ -36,6 +37,10 @@ type Config struct {
 	PageCSP map[string][]string
 	// Metrics answers /metrics on the operations port.
 	Metrics http.Handler
+	// Health is what the app adds to /healthz, nil for nothing: checks of what it needs beside
+	// the server, and members that say more and decide nothing. /readyz is about the server
+	// alone. It is asked for each request, from the moment the operations port is open.
+	Health func() (checks []health.Check, more map[string]any)
 	// Parts are the app's own tables, in the file ID of the store.
 	Parts []sqlitestore.Part
 	// Sections and Rows are the app's own settings, a row for each section, and Landed puts

@@ -100,8 +100,12 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 
 func (a *App) openOps(ctx context.Context) error {
 	ctx, a.stopOps = context.WithCancel(context.WithoutCancel(ctx))
+	healthz := a.health.handler(false)
+	if a.c.Health != nil {
+		healthz = http.HandlerFunc(a.healthz)
+	}
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics: a.c.Metrics, Healthz: a.health.handler(false), Readyz: a.health.handler(true), Logger: a.log,
+		Metrics: a.c.Metrics, Healthz: healthz, Readyz: a.health.handler(true), Logger: a.log,
 		Setting: varOps, Addr: a.env.OpsAddr, HostPolicy: func() *httpserver.HostPolicy {
 			if p := a.ports.Load(); p != nil {
 				return p.OpsHosts()
@@ -198,6 +202,9 @@ const closeWait = 30 * time.Second
 
 // DB is the file of the store that has the app's Parts.
 func (a *App) DB() *sqlitestore.DB { return a.db }
+
+// Draining reports whether the app is stopping, so that its terminals end by its own doing.
+func (a *App) Draining() bool { return a.health.draining.Load() }
 
 // Env is what the environment said.
 func (a *App) Env() *Env { return a.env }

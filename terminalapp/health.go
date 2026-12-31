@@ -1,7 +1,10 @@
 package terminalapp
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"sync/atomic"
 
@@ -68,3 +71,38 @@ func (s *standing) checks(ready bool) []health.Check {
 }
 
 func (s *standing) handler(ready bool) http.Handler { return health.CheckHandler(s.checks(ready)...) }
+
+// healthz is /healthz with what the app adds to it.
+func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
+	checks, more := a.c.Health()
+	answer := &answered{header: http.Header{}, code: http.StatusOK}
+	health.CheckHandler(append(a.health.checks(false), checks...)...).ServeHTTP(answer, r)
+	maps.Copy(w.Header(), answer.header)
+	members := map[string]json.RawMessage{}
+	if err := json.Unmarshal(answer.body.Bytes(), &members); err == nil {
+		for name, value := range more {
+			if text, err := json.Marshal(value); err == nil {
+				members[name] = text
+			}
+		}
+		answer.body.Reset()
+		err = json.NewEncoder(&answer.body).Encode(members)
+		if err != nil {
+			a.log.WarnContext(r.Context(), "app.health.not_written", "error", err)
+		}
+	}
+	w.Header().Del("Content-Length")
+	w.WriteHeader(answer.code)
+	_, _ = w.Write(answer.body.Bytes())
+}
+
+// answered holds the answer of a handler, for one that adds to it.
+type answered struct {
+	header http.Header
+	body   bytes.Buffer
+	code   int
+}
+
+func (a *answered) Header() http.Header         { return a.header }
+func (a *answered) WriteHeader(code int)        { a.code = code }
+func (a *answered) Write(p []byte) (int, error) { return a.body.Write(p) }

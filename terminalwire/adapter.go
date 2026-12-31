@@ -70,11 +70,11 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 		},
 		{
 			Name: "terminals.create", Method: http.MethodPost, Path: "/terminals", Access: tabs, Status: http.StatusCreated,
-			Request: reflect.TypeFor[NewTerminal](), Response: reflect.TypeFor[CreatedTerminal](),
+			Request: reflect.TypeFor[NewTerminal](), Response: reflect.TypeFor[Terminal](),
 			Codes:       []errcode.Code{CodeUnknown, CodeLimit, CodeRateLimited, CodeNotReady, CodeRestoring, CodeStopping},
 			Reasons:     map[errcode.Code]httpwire.ReasonSet{CodeNotReady: {Listed: NotReadyReason("").Values()}},
 			Summary:     "Open a terminal",
-			Description: "The caller makes the `id`. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
+			Description: "The caller makes the `id`, and the answer is the terminal as the list has it. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
 		},
 		{
 			Name: "terminals.close", Method: http.MethodPost, Path: "/terminals/{id}/close", Access: tabs, Params: params,
@@ -191,12 +191,12 @@ func (s *service) messages(context.Context, httpwire.NoParts) (TerminalMessages,
 	return out, nil
 }
 
-func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, NewTerminal, httpwire.None]) (httpwire.Status[CreatedTerminal], error) {
-	id, err := s.m.OpenTerminal(ctx, terminal.TerminalID(c.Body.ID), c.Body.IfNone)
+func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, NewTerminal, httpwire.None]) (httpwire.Status[Terminal], error) {
+	t, err := s.m.OpenTerminal(ctx, terminal.TerminalID(c.Body.ID), c.Body.IfNone)
 	if err != nil {
-		return httpwire.Status[CreatedTerminal]{}, err
+		return httpwire.Status[Terminal]{}, err
 	}
-	return httpwire.Status[CreatedTerminal]{Location: s.prefix + "/terminals/" + string(id), Body: CreatedTerminal{ID: ID(id)}}, nil
+	return httpwire.Status[Terminal]{Location: s.prefix + "/terminals/" + string(t.ID), Body: terminalOf(&t)}, nil
 }
 
 func (s *service) close(ctx context.Context, c noBody) (httpwire.None, error) {

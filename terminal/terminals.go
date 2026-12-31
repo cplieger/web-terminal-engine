@@ -502,16 +502,16 @@ func (c *closedTerminals) get(id TerminalID, now time.Time) (gen uint64, ok bool
 	return t.gen, ok && now.Sub(t.when) <= closedFor
 }
 
-// OpenTerminal opens a terminal under id, which the caller made, and returns once it
-// stands in the list. The same id again gives the same terminal, also while the
+// OpenTerminal opens a terminal under id, which the caller made, and returns it as the
+// list has it, once it stands there. The same id again gives the same terminal, also while the
 // first call is still under way or its program has ended. With ifNone and an id that
 // names none, it opens one only when none lives, and returns the first living one
 // otherwise. An id closed a short while ago gives ErrTerminalUnknown. While the host is
 // not ready, or when terminals are opened too fast, it is refused with a RetryError; at
 // the limit with ErrSessionLimit.
-func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (TerminalID, error) {
+func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone bool) (Terminal, error) {
 	if !id.Valid() {
-		return "", ErrTerminalID
+		return Terminal{}, ErrTerminalID
 	}
 	for ctx.Err() == nil {
 		opened, wait, err := m.tryOpen(id, ifNone, m.askReady())
@@ -523,14 +523,15 @@ func (m *SessionManager) OpenTerminal(ctx context.Context, id TerminalID, ifNone
 		case <-ctx.Done():
 		}
 	}
-	return "", ctx.Err()
+	return Terminal{}, ctx.Err()
 }
 
 // tryOpen is one try: it opens the terminal or finds it, or gives the end of the open
 // it has to wait for.
-func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened TerminalID, wait <-chan struct{}, err error) {
-	opened = id
-	_, err = m.createWith(CreateSpec{}, createByRoute, nil, func() (TerminalID, error) {
+func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) (opened Terminal, wait <-chan struct{}, err error) {
+	_, err = m.createWith(CreateSpec{}, createByRoute, func(sid SessionID, _ *Handler) {
+		opened = m.terminalLocked(m.sessions[sid])
+	}, func() (TerminalID, error) {
 		m.readyLocked(unready) // the list and this answer say the same
 		m.publishLocked()
 		if refused := m.admitLocked(id); refused != nil {
@@ -538,7 +539,7 @@ func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) 
 		}
 		var there *session
 		if there, wait = m.openedLocked(id, ifNone); there != nil {
-			opened = there.terminal
+			opened = m.terminalLocked(there)
 		}
 		if there != nil || wait != nil {
 			return "", errOpened
@@ -546,7 +547,7 @@ func (m *SessionManager) tryOpen(id TerminalID, ifNone bool, unready *NotReady) 
 		return id, notReadyError(unready)
 	})
 	if err != nil && !errors.Is(err, errOpened) {
-		return "", nil, m.openRefusal(err)
+		return Terminal{}, nil, m.openRefusal(err)
 	}
 	return opened, wait, nil
 }

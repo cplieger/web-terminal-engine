@@ -230,11 +230,6 @@ type NewTerminal struct {
 	IfNone bool `json:"if_none,omitempty"`
 }
 
-// CreatedTerminal is the terminal that a NewTerminal got.
-type CreatedTerminal struct {
-	ID ID `json:"id"`
-}
-
 // TerminalName is what a person calls a terminal, "" for its automatic name.
 type TerminalName struct {
 	Name Title `json:"name"`

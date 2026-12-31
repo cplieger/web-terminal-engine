@@ -188,7 +188,7 @@ func (s *server) say(id terminalwire.ID, text string) {
 func (s *server) create() terminalwire.ID {
 	s.t.Helper()
 	id := terminalwire.ID(terminal.NewTerminalID())
-	var got terminalwire.CreatedTerminal
+	var got terminalwire.Terminal
 	if status, code := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: id}, &got); status != http.StatusCreated || got.ID != id {
 		s.t.Fatalf("a create answers %d %s and %q, want 201 and %s", status, code, got.ID, id)
 	}
@@ -200,7 +200,7 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	id, other := s.create(), s.create()
-	var again terminalwire.CreatedTerminal
+	var again terminalwire.Terminal
 	if status, _ := s.call(http.MethodPost, "/terminals", "tabs", terminalwire.NewTerminal{ID: id}, &again); status != http.StatusCreated || again.ID != id {
 		t.Errorf("the same create again answers %d and %s, want the same terminal", status, again.ID)
 	}
@@ -209,6 +209,9 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	}
 	at := "/terminals/" + string(id)
 	first := s.list().Terminals[0]
+	if again.Alias == "" || again.Alias != first.Alias || !again.CreatedAt.Equal(first.CreatedAt) {
+		t.Errorf("a create answers %+v, want the row of the list, %+v", again, first)
+	}
 	for _, step := range []struct {
 		path, key string
 		body      any

@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
 	"time"
 
 	"github.com/cplieger/access/accessadmin"
@@ -46,8 +48,13 @@ type awayKey struct {
 var (
 	keyMissing  = awayKey{urgent(health.KeyFileMissing()), "key_file_missing: the key file is gone, so put the one back that this store was used with"}
 	keyForeign  = awayKey{urgent(health.KeyFileForeign()), "key_file_foreign: the key file is that of another installation, so put the one back that this store was used with"}
+	keyOlder    = awayKey{urgent(health.KeyFileOlder()), "key_file_older: the key file is a copy from before the key was changed, so put the newer one in its place"}
 	keyUnusable = awayKey{urgent(health.KeyFileUnusable()), "key_file_unusable: the key file is there, and the app cannot read a key out of it: the log says why"}
 )
+
+// keyGone is for a key file that went away under the running app, which has its key still. A
+// restart would lose it, so /healthz does not ask for one.
+var keyGone = health.KeyFileGone()
 
 func urgent(c health.Code) health.Code {
 	c.Urgent = true
@@ -68,8 +75,8 @@ func (a *App) fitKey(ctx context.Context) error {
 		// Its key is taken from everything at once, or a secret saved meanwhile would open
 		// with this file alone. It is gone whatever Close answers.
 		away, why, err = &keyForeign, "foreign", errors.Join(err, a.key.Close())
-		if !k.Foreign { // one from before, which opens only what is as old
-			why = "older than the key of " + k.Newer.UTC().Format(time.DateOnly)
+		if !k.Foreign {
+			away, why, a.laterKey = &keyOlder, "older than the key of "+k.Newer.UTC().Format(time.DateOnly), k.Newer
 		}
 	case has:
 		if err != nil {
@@ -97,14 +104,18 @@ func (a *App) fitKey(ctx context.Context) error {
 // It answers how many stored values open no more. An app that has its key makes none, also when
 // the file goes away while it runs: what it seals then still opens with the old one.
 func (a *App) newKey(ctx context.Context) (lost int, err error) {
-	if a.health.away.Load() != &keyMissing {
-		return 0, accessadmin.ErrKeyThere
-	}
 	a.making.Lock()
 	defer a.making.Unlock()
 	// Whoever asked may go away meanwhile. A key file whose name the store does not have counts
 	// as that of another installation at the next start.
 	ctx = context.WithoutCancel(ctx)
+	switch a.health.away.Load() {
+	case &keyMissing:
+	case &keyOlder:
+		return 0, a.goOnWithOlderKey(ctx)
+	default:
+		return 0, accessadmin.ErrKeyThere
+	}
 	k, err := a.store.CheckKey(ctx, a.sealer())
 	if err != nil {
 		return 0, err
@@ -119,6 +130,49 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 	err = a.store.NewKey(ctx, a.sealer())
 	a.unnoted = err != nil
 	return k.Sealed, err
+}
+
+// goOnWithOlderKey makes the key file from before the one that counts again, for whoever has lost
+// the later one. What was sealed with that one opens no more, and nobody can say how much it is.
+func (a *App) goOnWithOlderKey(ctx context.Context) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, keyFileWait)
+	defer cancel()
+	file, err := sealed.OpenKeyFile(ctx, a.env.KeyPath, sealed.WithLogger(a.log))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	switch k, err := a.store.CheckKey(ctx, file.Sealer()); {
+	case err != nil:
+		return err
+	case k.Newer.IsZero(): // another file lies there now
+		return accessadmin.ErrKeyThere
+	}
+	return a.store.NewKey(ctx, file.Sealer())
+}
+
+// keyCondition is what is wrong with the key file now, if anything.
+func (a *App) keyCondition() (c health.Condition, is bool) {
+	away := a.health.away.Load()
+	switch {
+	case away != nil:
+		c = health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
+	case a.sealer().KeyIDs().Current == "":
+		return c, false
+	default:
+		if _, err := os.Lstat(a.env.KeyPath); !errors.Is(err, fs.ErrNotExist) {
+			return c, false
+		}
+		c = health.Condition{Code: keyGone.Name, Level: keyGone.Level}
+	}
+	c.Facts.SetText("path", health.Text(a.env.KeyPath))
+	switch away {
+	case &keyOlder:
+		c.Facts.SetInstant("later_key_at", a.laterKey)
+	case &keyUnusable:
+		c.Facts.SetText("reason", health.Text(sealed.UnusableReason(a.keyFault)))
+	}
+	return c, true
 }
 
 // cursorSealer seals where a list goes on. Without the key file it is one for this start, since

@@ -395,6 +395,12 @@ func TestTheKeyFileIsGone(t *testing.T) {
 		t.Errorf("a new key took the place of one that is there:\n%s", out)
 	}
 	put(nil) // under the running app, which has the key still
+	if got := h.wrong(key); !slices.Equal(got, []string{"key_file_gone"}) {
+		t.Errorf("with the key file taken away the status says %v", got)
+	}
+	if status, why := h.Get(h.Ops + "/healthz"); status != 200 {
+		t.Errorf("/healthz answers %d, and a restart would lose the key: %s", status, why)
+	}
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key took the place of the one that the app runs with:\n%s", out)
 	}
@@ -418,9 +424,16 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	put(kept)
 	h.StartUntil(`reason="older than the key of `)
 	h.WaitFor("msg=app.service.ready ")
-	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") {
+	if got := h.wrong(key); !slices.Contains(got, "key_file_older") {
 		t.Errorf("with the key file from before the status says %v", got)
 	}
+	h.Admin("new-key") // the newer one is lost
+	h.Stop()
+	h.Start()
+	if got := h.wrong(key); len(got) != 0 {
+		t.Errorf("going on with the key from before the status says %v", got)
+	}
+	h.SignIn(secret)
 }
 
 // While whoever has an authenticator app cannot sign in, no backup goes: nobody could say that

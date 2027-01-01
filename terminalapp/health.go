@@ -66,7 +66,7 @@ func (s *standing) checks(ready bool) []health.Check {
 		all = append(all, health.Check{Signal: holds(func() bool { return s.broken.Load() != &outages[i] }), Reason: outages[i].reason})
 	}
 	if !ready { // the page and the API answer all the same
-		for _, k := range []*awayKey{&keyMissing, &keyForeign, &keyUnusable} {
+		for _, k := range []*awayKey{&keyMissing, &keyForeign, &keyOlder, &keyUnusable} {
 			all = append(all, health.Check{Signal: holds(func() bool { return s.away.Load() != k }), Reason: k.reason})
 		}
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/go/core/errcode"
-	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
@@ -49,7 +48,7 @@ func Codes(own health.Codes) health.Codes {
 
 // storeCodes are those that nobody can judge while the store does not answer.
 func storeCodes() health.Codes {
-	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition, keyUnusable.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
+	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition, keyOlder.condition, keyUnusable.condition, keyGone}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
 }
 
 // factorCodes are those of the sign-in that a terminal can have: it knows no login service and
@@ -212,12 +211,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
 	}
 	all = append(all, a.backups.State(time.Now()).Conditions...)
-	if away := a.health.away.Load(); away != nil {
-		c := health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
-		c.Facts.SetText("path", health.Text(a.env.KeyPath))
-		if away == &keyUnusable {
-			c.Facts.SetText("reason", health.Text(sealed.UnusableReason(a.keyFault)))
-		}
+	if c, is := a.keyCondition(); is {
 		all = append(all, c)
 	}
 	signIn, err := a.signInConditions(ctx)

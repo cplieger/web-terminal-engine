@@ -14,8 +14,9 @@ import (
 	"github.com/cplieger/go/storewire/backupapi"
 )
 
-// backupPlace is where somebody mounts other folders for the backups, such as a share.
-const backupPlace = "/backups"
+// backupPlace is where somebody mounts other folders for the backups, such as a share. Only a
+// test changes it.
+var backupPlace = "/backups"
 
 // backupConfig is what the backups are made with and brought back by, by the server and by
 // `<program> store`.

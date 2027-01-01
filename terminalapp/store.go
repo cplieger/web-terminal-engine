@@ -27,7 +27,8 @@ const (
 // `<program> store` alike. accounts and own are what the module adds to each of the two files.
 func storeConfig(c *Config, env *Env, accounts, own []sqlitestore.Part) sqlitestore.Config {
 	return sqlitestore.Config{
-		Signs: []string{env.KeyPath},
+		// Another app can have its backups below the same place, so these go by their names.
+		Signs: []string{env.KeyPath, filepath.Join(backupPlace, c.ID+"-*.db"), filepath.Join(backupPlace, "*", c.ID+"-*.db")},
 		Dir:   filepath.Join(env.DataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
 		Files: []sqlitestore.File{
 			{Name: accountsFile, Parts: append([]sqlitestore.Part{accessdb.Part(), needsapi.Part()}, accounts...)},
@@ -46,7 +47,12 @@ func openStore(ctx context.Context, c *sqlitestore.Config, log *slog.Logger) (se
 	}
 	set, fault := sqlitestore.Create(ctx, *c)
 	if errors.Is(fault, sqlitestore.ErrLost) {
-		log.WarnContext(ctx, "store.files.lost", "detail", "There was a store here, and its files are gone. Open the app to bring a backup back, or to begin with nothing.", "folder", c.Dir)
+		said := []any{"detail", "There was a store here, and its files are gone. Open the app to bring a backup back, or to begin with nothing.", "folder", c.Dir}
+		left, unread := sqlitestore.Left(ctx, *c)
+		if said = append(said, "left", left); unread != nil {
+			said = append(said, "error", unread)
+		}
+		log.WarnContext(ctx, "store.files.lost", said...)
 		set, fault = sqlitestore.CreateAnew(ctx, *c)
 	}
 	switch {

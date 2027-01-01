@@ -329,6 +329,24 @@ func TestAKeyWithoutAStoreIsALoss(t *testing.T) {
 	}
 }
 
+// A backup on a share is a sign of a store that is gone too, and that of another app is none.
+func TestABackupOnAShareIsALoss(t *testing.T) {
+	was := backupPlace
+	t.Cleanup(func() { backupPlace = was })
+	for name, lost := range map[string]bool{"example-20270101T000000Z.db": true, "other-20270101T000000Z.db": false} {
+		t.Run(name, func(t *testing.T) {
+			backupPlace = t.TempDir()
+			share := filepath.Join(backupPlace, "share")
+			if err := errors.Join(os.Mkdir(share, 0o700), os.WriteFile(filepath.Join(share, name), []byte("SQLite format 3\x00"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			if a := opened(t); a.store.Lost() != lost {
+				t.Errorf("the store counts as lost: %t, want %t", !lost, lost)
+			}
+		})
+	}
+}
+
 // What an app adds to /healthz takes nothing of the server's own word away.
 func TestAnAppCannotSayThatItIsWell(t *testing.T) {
 	a := opened(t)

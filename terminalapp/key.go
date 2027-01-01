@@ -112,7 +112,7 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 	switch a.health.away.Load() {
 	case &keyMissing:
 	case &keyOlder:
-		return 0, a.goOnWithOlderKey(ctx)
+		return a.goOnWithOlderKey(ctx)
 	default:
 		return 0, accessadmin.ErrKeyThere
 	}
@@ -133,22 +133,24 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 }
 
 // goOnWithOlderKey makes the key file from before the one that counts again, for whoever has lost
-// the later one. What was sealed with that one opens no more, and nobody can say how much it is.
-func (a *App) goOnWithOlderKey(ctx context.Context) (err error) {
+// the later one. What was sealed with that one opens no more. Nobody can say how much of all that
+// is sealed it is, so the answer is all of it.
+func (a *App) goOnWithOlderKey(ctx context.Context) (most int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, keyFileWait)
 	defer cancel()
 	file, err := sealed.OpenKeyFile(ctx, a.env.KeyPath, sealed.WithLogger(a.log))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	switch k, err := a.store.CheckKey(ctx, file.Sealer()); {
+	k, err := a.store.CheckKey(ctx, file.Sealer())
+	switch {
 	case err != nil:
-		return err
+		return 0, err
 	case k.Newer.IsZero(): // another file lies there now
-		return accessadmin.ErrKeyThere
+		return 0, accessadmin.ErrKeyThere
 	}
-	return a.store.NewKey(ctx, file.Sealer())
+	return k.Sealed, a.store.NewKey(ctx, file.Sealer())
 }
 
 // keyCondition is what is wrong with the key file now, if anything.

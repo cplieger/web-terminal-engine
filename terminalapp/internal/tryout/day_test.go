@@ -427,7 +427,9 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if got := h.wrong(key); !slices.Contains(got, "key_file_older") {
 		t.Errorf("with the key file from before the status says %v", got)
 	}
-	h.Admin("new-key") // the newer one is lost
+	if said := h.Admin("new-key"); !strings.Contains(said, "no longer open: 1") { // the newer one is lost
+		t.Errorf("going on with the key from before the command says: %s", said)
+	}
 	h.Stop()
 	h.Start()
 	if got := h.wrong(key); len(got) != 0 {

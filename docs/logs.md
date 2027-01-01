@@ -83,7 +83,7 @@ The apps that are built on `terminalapp` write these lines too. The libraries be
 | `backup.restore.failed` | `ERROR` | What somebody asked to bring back was not brought back. |
 | `backup.settings.read_failed` | `ERROR` | The settings of the backups cannot be read, so the usual number is kept. |
 | `store.files.open_failed` | `ERROR` | Nothing but the sign-in and the backups works until a backup has been brought back, on the page or by the command. The files stay as they are. Or: Nobody can sign in until this is repaired and the app has started again. The files stay as they are. |
-| `store.key_file.away` | `ERROR` | The app runs without the secrets it has stored. Put the key file back that this store was used with, and start the app again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start. |
+| `store.key_file.away` | `ERROR` | The app runs without the secrets it has stored. Stop the app, put the key file back that this store was used with, and start it again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start. |
 | `store.outage.page_failed` | `ERROR` | No page says what is wrong, but /healthz does. |
 | `api.lines.not_ended` | `WARN` | A connection was still open when the server ended. |
 | `app.admin_socket.not_open` | `WARN` | The commands of `<program> admin` do not work, and everything else does. ADMIN_SOCKET can name a place on another disk. |

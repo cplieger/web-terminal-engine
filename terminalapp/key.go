@@ -78,7 +78,7 @@ func (a *App) fitKey(ctx context.Context) error {
 		return a.store.NewKey(ctx, a.key.Sealer()) // or the file of another installation passes for it at the next start
 	}
 	a.health.away.Store(away)
-	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Put the key file back that this store was used with, and start the app again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",
+	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Stop the app, put the key file back that this store was used with, and start it again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",
 		"code", away.condition.Name, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
 	return nil
 }

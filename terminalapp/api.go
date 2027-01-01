@@ -11,7 +11,6 @@ import (
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
-	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
@@ -26,7 +25,6 @@ const prefix = "/api"
 
 // Rows are calls of one app alone.
 type Rows struct {
-	Codes     map[errcode.Code]httpwire.Spec
 	Endpoints []httpwire.Endpoint
 	Bindings  []httpwire.Binding
 	Areas     []httpwire.Area
@@ -43,7 +41,7 @@ func (a *App) table(m *terminal.SessionManager, own *Rows) (*httpwire.Table, *ac
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	catalog, err := httpwire.NewCatalog(accesswire.Specs(), accesswire.RouteSpecs(), reachapi.Specs(), own.Codes)
+	catalog, err := httpwire.NewCatalog(accesswire.Specs(), accesswire.RouteSpecs(), reachapi.Specs(), a.c.Refusals)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -8,7 +8,9 @@ import (
 	"regexp"
 
 	"github.com/cplieger/access/account"
+	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/settingsapi"
@@ -45,6 +47,9 @@ type Config struct {
 	Codes      health.Codes
 	Conditions func(context.Context) []health.Condition
 	Status     StatusForm
+	// Refusals are the codes that the app's own settings and calls answer with. They are here
+	// and not in Rows, since the settings are served also while the app's own file is damaged.
+	Refusals map[errcode.Code]httpwire.Spec
 	// Parts are the app's own tables, in the file ID of the store.
 	Parts []sqlitestore.Part
 	// Sections and Rows are the app's own settings, a row for each section, and Landed puts

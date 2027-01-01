@@ -1,7 +1,11 @@
 package terminalapptest
 
 import (
+	"bytes"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -11,27 +15,21 @@ import (
 // factor has to count after a restore too, in a browser that has no session.
 func (h *Home) TakesABackupBack(key string, secret []byte) {
 	h.t.Helper()
-	const path = "/settings/terminals"
 	most := func() int {
 		var section struct {
 			Value struct {
 				MaxOpen int `json:"max_open"`
 			} `json:"value"`
 		}
-		h.Call(http.StatusOK, http.MethodGet, path, key, nil, &section)
+		h.Call(http.StatusOK, http.MethodGet, terminalSettings, key, nil, &section)
 		return section.Value.MaxOpen
 	}
-	h.Save(path, key, Object{"max_open": 3, "kept_lines": 1000})
+	h.mayOpen(key, 3)
 	h.Stop()
 	h.Says("store", "backup")
-	restore := []string{"store", "restore"}
-	for line := range strings.Lines(h.Says("store", "backups")) {
-		if name, _, _ := strings.Cut(line, " "); strings.HasSuffix(name, ".db") {
-			restore = append(restore, name)
-		}
-	}
+	restore := append([]string{"store", "restore"}, h.backups()...)
 	h.Start()
-	h.Save(path, key, Object{"max_open": 4, "kept_lines": 1000})
+	h.mayOpen(key, 4)
 	h.Stop()
 	h.Says(restore...)
 	h.Start()
@@ -46,4 +44,50 @@ func (h *Home) TakesABackupBack(key string, secret []byte) {
 		h.t.Errorf("after the way back %d terminals may be open, want 4 as before the restore", got)
 	}
 	h.SignIn(secret)
+}
+
+const terminalSettings = "/settings/terminals"
+
+// mayOpen saves how many terminals may be open.
+func (h *Home) mayOpen(key string, most int) {
+	h.t.Helper()
+	h.Save(terminalSettings, key, Object{"max_open": most, "kept_lines": 1000})
+}
+
+// backups are the names of the files that can come back.
+func (h *Home) backups() (names []string) {
+	h.t.Helper()
+	for line := range strings.Lines(h.Says("store", "backups")) {
+		if name, _, _ := strings.Cut(line, " "); strings.HasSuffix(name, ".db") {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// OutlivesADamagedFile damages the file with the app's settings. The server starts all the same,
+// its owner signs in, and a backup brings the file back on the command line. It is for each app:
+// what an app adds to the server has to be there on such a day as well.
+func (h *Home) OutlivesADamagedFile(key string, secret []byte) {
+	h.t.Helper()
+	h.Stop()
+	h.Says("store", "backup")
+	restore := append([]string{"store", "restore"}, h.backups()...)
+	files, err := filepath.Glob(filepath.Join(h.Dir, "sqlite-live", "*.db"))
+	if err != nil || len(files) != 2 {
+		h.t.Fatalf("the files of the store are %v: %v", files, err)
+	}
+	file := files[slices.IndexFunc(files, func(f string) bool { return filepath.Base(f) != "accounts.db" })]
+	if err := os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.StartUntil("msg=store.files.open_failed ")
+	h.WaitFor("msg=app.service.ready ")
+	h.Eventually(h.Listens)
+	h.Refused(http.StatusServiceUnavailable, "terminals_restoring", http.MethodPost, "/terminals", key, Object{"id": NewID()})
+	h.SignIn(secret)
+	h.Stop()
+	h.Says(append(restore, "--without-today="+strings.TrimSuffix(filepath.Base(file), ".db"))...)
+	h.Start()
+	h.mayOpen(key, 3)
 }

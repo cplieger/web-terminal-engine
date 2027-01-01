@@ -33,6 +33,8 @@ func rights(own []account.Right) []account.Right {
 		{Name: access.RightCommands, Allows: "Type into a terminal, which runs commands as the user the app runs as."},
 		{Name: access.RightSettings},
 		{Name: access.RightAPIKeys},
+		{Name: access.RightSignIn},
+		{Name: access.RightBackups},
 	}, own...)
 }
 
@@ -82,16 +84,15 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 		p.stop = func() {}
 		return p, err
 	}
-	failures, err1 := failureKey(a.sealer())
-	hasher, err2 := access.NewHasher(access.HasherConfig{})
+	hasher, err1 := access.NewHasher(access.HasherConfig{})
 	store := accessdb.New(a.accounts)
-	authn, err3 := access.New(account.AuthStore(store), access.Config{
+	authn, err2 := access.New(account.AuthStore(store), access.Config{
 		Cookie: access.CookieConfig{Name: a.c.ID + "_session"}, TimeoutSource: set.Timeouts, ActivityThrottle: time.Minute, Logger: a.log, ClientAddr: a.clientAddr,
 		// Each terminal that somebody looks at is one, and each page has one for its lists. How
 		// many terminals there are is a setting; this only bounds what a stolen key can hold.
 		MaxHolds: 10_000,
 	})
-	err = errors.Join(err1, err2, err3)
+	err = errors.Join(err1, err2)
 	if err != nil {
 		return p, err
 	}
@@ -107,7 +108,7 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 	p.Service, err = account.New(ctx, account.Config{
 		Store: store, Policy: account.SingleOwnerPolicy{}, Authenticator: authn, Hasher: hasher, Limiter: p.limiter,
 		Rules: set.Rules, FirstOwner: set.FirstOwner(), TOTP: codes,
-		Rights: rights(a.c.Rights), FailureKey: failures, Breach: set.Breach(), Logger: a.log,
+		Rights: rights(a.c.Rights), Logger: a.log,
 		OnEvent: func(account.Event) {
 			if a.store.Lost() {
 				a.lookSoon() // the first owner can be there now

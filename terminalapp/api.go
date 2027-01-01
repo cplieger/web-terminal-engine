@@ -147,7 +147,7 @@ func who(ctx context.Context) string {
 	case !ok || p.User == nil:
 		return ""
 	case p.IsAPIKey():
-		return p.User.Username + " (" + cmp.Or(p.KeyLabel, "API key") + ")"
+		return p.User.Username + " (" + strings.TrimSpace("API key "+p.KeyLabel) + ")"
 	}
 	return p.User.Username
 }
@@ -164,9 +164,4 @@ func scoped(right string) httpwire.Access {
 // byPerson is for a person who has signed in, and for no key.
 func byPerson(right string) httpwire.Access {
 	return httpwire.Access{Class: httpwire.Session, Scope: right, PersonOnly: true, Schemes: []string{accesswire.SchemeSession}}
-}
-
-// byOwner is for the owner once they have just signed in in full, and for no key.
-func byOwner() httpwire.Access {
-	return httpwire.Access{Class: httpwire.Session, Scope: access.RightOwner, PersonOnly: true, RecentAuth: httpwire.RecentFullSignIn, Schemes: []string{accesswire.SchemeSession}}
 }

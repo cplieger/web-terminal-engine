@@ -3,7 +3,6 @@ package terminalapp
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"io/fs"
 	"os"
@@ -177,15 +176,4 @@ func (a *App) cursorSealer() *sealed.Sealer {
 		return sealed.NewEphemeral()
 	}
 	return a.sealer()
-}
-
-// failureKey names the failed sign-ins in the store. Without a key file it is one for this
-// start, so they count from zero.
-func failureKey(s *sealed.Sealer) (key []byte, err error) {
-	_, key, err = s.MAC("terminalapp failed sign-ins", nil)
-	if errors.Is(err, sealed.ErrNoKey) {
-		key = make([]byte, 32)
-		_, err = rand.Read(key)
-	}
-	return key, err
 }

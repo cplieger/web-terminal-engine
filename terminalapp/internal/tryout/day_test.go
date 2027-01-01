@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -174,7 +175,7 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	if strings.Contains(log, "level=ERROR") {
 		t.Errorf("the log of a good day has an error:\n%s", log)
 	}
-	for _, want := range []string{`by="` + kit.Username + ` (everything)" may_type=true`, `by="` + kit.Username + ` (look)" may_type=false`} {
+	for _, want := range []string{`by="` + kit.Username + ` (API key everything)" may_type=true`, `by="` + kit.Username + ` (API key look)" may_type=false`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log does not say who had the terminal open: %s\n%s", want, log)
 		}
@@ -607,7 +608,7 @@ func TestABackupComesBack(t *testing.T) {
 	run := h.backup(key)
 	h.Save(terminals, key, kit.Object{"max_open": 2, "kept_lines": 1000})
 	h.Open(key)
-	h.Refused(403, "person_required", "POST", "/backups/restore", key, kit.Object{"run": run})
+	h.Refused(403, "auth_right_required", "POST", "/backups/restore", key, kit.Object{"run": run})
 	h.Call(202, "POST", "/backups/restore", "", kit.Object{"run": run}, nil)
 	h.Ended() // Docker starts it again
 	h.Start()
@@ -637,7 +638,7 @@ func TestABackupComesBack(t *testing.T) {
 		t.Errorf("after a restore the settings say %+v", sections)
 	}
 	tag := `"` + sections.Tag + `"`
-	h.Refused(403, "person_required", "POST", "/settings/confirm", key, nil, "If-Match", tag)
+	h.Refused(403, "right_missing", "POST", "/settings/confirm", key, nil, "If-Match", tag) // it can delete backups
 	h.Call(204, "POST", "/settings/confirm", "", nil, nil, "If-Match", tag)
 	if got := h.wrong(key); len(got) != 0 {
 		t.Errorf("after the yes the status says %v", got)
@@ -703,8 +704,8 @@ func TestAProxyIsNoVisitor(t *testing.T) {
 	}
 }
 
-// An agent with a key sets the backups up. To keep fewer of them takes a person, or a stolen key
-// could have spoilt data push out every good one.
+// A key for the settings sets the backups up. To keep fewer of them takes a tick of its own, or a
+// stolen one could have spoilt data push out every good one.
 func TestAKeySetsTheBackupsUp(t *testing.T) {
 	h := home(t)
 	h.Start()
@@ -717,9 +718,54 @@ func TestAKeySetsTheBackupsUp(t *testing.T) {
 		t.Errorf("a key that may save the settings chooses no folder: %d %s", status, answer)
 	}
 	fewer := kit.Object{"value": kit.Object{"hour": 4, "nightly": 2, "by_hand": 7, "by_key": 3}}
-	h.Refused(403, "person_required", "PUT", section, key, fewer, "If-Match", h.Tag(section, key))
+	h.Refused(403, "right_missing", "PUT", section, key, fewer, "If-Match", h.Tag(section, key))
 	look := h.Key("look", "view")
 	h.Refused(403, "auth_right_required", "PUT", section, look, fewer, "If-Match", h.Tag(section, key))
+}
+
+// Who gives an agent a key with every tick is asked for nothing any more: it sets up all there
+// is, and brings a backup back. A key that may only look changes nothing.
+func TestAKeyWithEveryTickNeedsNobody(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key, look := h.Key("everything", "view", "screen", "tabs", "commands", "settings", "api_keys", "sign_in", "backups"), h.Key("look", "view")
+	value := func(section string) kit.Object {
+		var view struct{ Value kit.Object }
+		h.Call(200, "GET", section, key, nil, &view)
+		return view.Value
+	}
+	save := func(section, field string, to any) {
+		now := value(section)
+		now[field] = to
+		h.Refused(403, "auth_right_required", "PUT", section, look, kit.Object{"value": now}, "If-Match", h.Tag(section, key))
+		h.Save(section, key, now)
+		if got := value(section)[field]; !reflect.DeepEqual(got, to) {
+			t.Errorf("%s has %v for %s, want %v", section, got, field, to)
+		}
+	}
+	save(terminals, "max_open", 7.0)
+	save("/settings/general", "time_zone", "Europe/Paris")
+	save("/settings/backups", "nightly", 2.0) // fewer than before
+	save("/signin/reach", "trusted_proxies", []any{"192.0.2.7/32"})
+	save("/signin/address", "address", "https://terminal.example.org")
+	run := h.backup(key)
+	save(terminals, "max_open", 8.0)
+	h.Refused(403, "auth_right_required", "POST", "/backups/restore", look, kit.Object{"run": run})
+	h.Call(202, "POST", "/backups/restore", key, kit.Object{"run": run}, nil)
+	h.Ended()
+	h.Start()
+	if got := value(terminals)["max_open"]; got != 7.0 {
+		t.Errorf("%v terminals may be open after the restore, want 7 as in the backup", got)
+	}
+	tag := h.Tag("/settings/sections", key)
+	h.Refused(403, "auth_right_required", "POST", "/settings/confirm", look, nil, "If-Match", tag)
+	h.Call(204, "POST", "/settings/confirm", key, nil, nil, "If-Match", tag)
+	if wrong := h.wrong(key); len(wrong) != 0 {
+		t.Errorf("after the yes of the key this is wrong: %v", wrong)
+	}
+	h.Refused(403, "auth_right_required", "DELETE", "/backups/runs/"+run, look, nil)
+	h.Call(204, "DELETE", "/backups/runs/"+run, key, nil, nil)
 }
 
 // A server that has lost its store shows its backups to whoever has the code of the server,

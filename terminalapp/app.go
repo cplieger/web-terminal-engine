@@ -225,7 +225,7 @@ func (a *App) openData(ctx context.Context) error {
 	}
 	var signIn *signin.Set
 	a.reach, err = reachapi.New(&reachapi.Config{
-		Logger: a.log, Save: byOwner(), File: func() (*sqlitestore.DB, error) { return a.accounts, nil },
+		Logger: a.log, Save: accesswire.SignInAccess(), File: func() (*sqlitestore.DB, error) { return a.accounts, nil },
 		Names: func(ctx context.Context) (public, aliases []string, err error) {
 			err = a.accounts.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
 				public, aliases, err = namesOf(signIn.Address(ctx, t))
@@ -244,7 +244,7 @@ func (a *App) openData(ctx context.Context) error {
 		return err
 	}
 	conf := storeConfig(&a.c, a.env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{a.settings.all.Part(), settingsapi.Part()})
-	err = a.openBackups(&conf)
+	err = a.openBackups(&conf, signIn)
 	if err != nil {
 		return err
 	}

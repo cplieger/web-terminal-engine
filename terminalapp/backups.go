@@ -8,6 +8,7 @@ import (
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
+	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -20,10 +21,11 @@ var backupPlace = "/backups"
 
 // backupConfig is what the backups are made with and brought back by, by the server and by
 // `<program> store`.
-func backupConfig(c *Config, dataDir string, store *sqlitestore.Config, all *settings.Settings) backup.Config {
+func backupConfig(c *Config, dataDir string, store *sqlitestore.Config, all *settings.Settings, signIn *signin.Set) backup.Config {
 	return backup.Config{
 		Store: *store, App: c.ID, Program: c.Program, Dir: filepath.Join(dataDir, backupFolder), Logger: c.Logger,
-		Settings: map[string]*settings.Settings{c.ID: all}, // which the command shows after a restore
+		// The command shows these after a restore.
+		Settings: map[string]*settings.Settings{c.ID: all, accountsFile: signIn.Settings()},
 	}
 }
 
@@ -45,8 +47,8 @@ func (a *App) keepAll() bool {
 	return shut != nil && time.Since(*shut) < keptAfter
 }
 
-func (a *App) openBackups(store *sqlitestore.Config) error {
-	conf := backupConfig(&a.c, a.env.DataDir, store, a.settings.all)
+func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
+	conf := backupConfig(&a.c, a.env.DataDir, store, a.settings.all, signIn)
 	conf.Open = func() *sqlitestore.Set { return a.store }
 	conf.KeyID = func() string { return a.sealer().KeyIDs().Current }
 	conf.Changed = func() { a.calls.Changed() }
@@ -63,7 +65,7 @@ func (a *App) openBackups(store *sqlitestore.Config) error {
 	a.calls, err = backupapi.New(backupapi.Config{
 		Backups: a.backups, Store: conf.Store, Open: conf.Open, Dir: conf.Dir, Place: backupPlace,
 		Section: a.settings.backups, SettingsFile: a.c.ID, Changes: "backups", Who: who, Logger: a.log, Zone: a.settings.zone.Load,
-		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: scoped(access.RightSettings), Restore: byOwner(), Setup: accesswire.SetupAccess(),
+		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: scoped(access.RightSettings), Restore: accesswire.BackupsAccess(), Setup: accesswire.SetupAccess(),
 		Restart: func() {
 			if stop := a.restart.Load(); stop != nil {
 				a.log.Info("app.service.restarting", "detail", "Somebody has asked to bring something back, which the next start tries.")

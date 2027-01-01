@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/cplieger/access/accessadmin"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2/probe"
@@ -77,7 +78,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		if err != nil {
 			return nil, err
 		}
-		reach, err := reachapi.New(&reachapi.Config{Logger: own.Logger, Save: byOwner(), File: func() (*sqlitestore.DB, error) { return nil, sqlitestore.ErrMissing }})
+		reach, err := reachapi.New(&reachapi.Config{Logger: own.Logger, Save: accesswire.SignInAccess(), File: func() (*sqlitestore.DB, error) { return nil, sqlitestore.ErrMissing }})
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +92,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 			return nil, err
 		}
 		store := storeConfig(&own, env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{sections.all.Part(), settingsapi.Part()})
-		b := backupConfig(&own, env.DataDir, &store, sections.all)
+		b := backupConfig(&own, env.DataDir, &store, sections.all, signIn)
 		return func() int { return storecmd.Run(ctx, b, args, stdout, stderr) }, nil
 	}()
 	if err != nil {

@@ -7,8 +7,9 @@ import (
 
 // TakesABackupBack makes a backup on the command line, changes a setting, and takes the backup
 // back. It is for each app: a command that names fewer parts of the store than the server calls
-// every backup one of a newer version.
-func (h *Home) TakesABackupBack(key string) {
+// every backup one of a newer version. secret is what SetUp has answered: the owner's second
+// factor has to count after a restore too, in a browser that has no session.
+func (h *Home) TakesABackupBack(key string, secret []byte) {
 	h.t.Helper()
 	const path = "/settings/terminals"
 	most := func() int {
@@ -37,6 +38,7 @@ func (h *Home) TakesABackupBack(key string) {
 	if got := most(); got != 3 {
 		h.t.Errorf("after the restore %d terminals may be open, want 3 as in the backup", got)
 	}
+	h.SignIn(secret)
 	h.Stop()
 	h.Says("store", "back")
 	h.Start()

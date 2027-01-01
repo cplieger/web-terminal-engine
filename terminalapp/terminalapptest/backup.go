@@ -31,7 +31,9 @@ func (h *Home) TakesABackupBack(key string, secret []byte) {
 	h.Start()
 	h.mayOpen(key, 4)
 	h.Stop()
-	h.Says(restore...)
+	if said := h.Says(restore...); !strings.Contains(said, `"max_open":3`) {
+		h.t.Errorf("the restore does not say which settings count now: %s", said)
+	}
 	h.Start()
 	if got := most(); got != 3 {
 		h.t.Errorf("after the restore %d terminals may be open, want 3 as in the backup", got)

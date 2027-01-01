@@ -91,7 +91,7 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 			return nil, err
 		}
 		store := storeConfig(&own, env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{sections.all.Part(), settingsapi.Part()})
-		b := backupConfig(&own, env.DataDir, &store)
+		b := backupConfig(&own, env.DataDir, &store, sections.all)
 		return func() int { return storecmd.Run(ctx, b, args, stdout, stderr) }, nil
 	}()
 	if err != nil {

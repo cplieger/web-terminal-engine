@@ -10,6 +10,7 @@ import (
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/backupapi"
 )
 
@@ -18,8 +19,11 @@ const backupPlace = "/backups"
 
 // backupConfig is what the backups are made with and brought back by, by the server and by
 // `<program> store`.
-func backupConfig(c *Config, dataDir string, store *sqlitestore.Config) backup.Config {
-	return backup.Config{Store: *store, App: c.ID, Program: c.Program, Dir: filepath.Join(dataDir, backupFolder), Logger: c.Logger}
+func backupConfig(c *Config, dataDir string, store *sqlitestore.Config, all *settings.Settings) backup.Config {
+	return backup.Config{
+		Store: *store, App: c.ID, Program: c.Program, Dir: filepath.Join(dataDir, backupFolder), Logger: c.Logger,
+		Settings: map[string]*settings.Settings{c.ID: all}, // which the command shows after a restore
+	}
 }
 
 // keptAfter is how long every backup stays once people can sign in again.
@@ -41,7 +45,7 @@ func (a *App) keepAll() bool {
 }
 
 func (a *App) openBackups(store *sqlitestore.Config) error {
-	conf := backupConfig(&a.c, a.env.DataDir, store)
+	conf := backupConfig(&a.c, a.env.DataDir, store, a.settings.all)
 	conf.Open = func() *sqlitestore.Set { return a.store }
 	conf.KeyID = func() string { return a.sealer().KeyIDs().Current }
 	conf.Changed = func() { a.calls.Changed() }

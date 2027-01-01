@@ -400,6 +400,8 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key took the place of one that is there:\n%s", out)
 	}
+	restorer := h.Key("restorer", "view", "settings", "backups")
+	run := h.backup(restorer)
 	put(nil) // under the running app, which has the key still
 	if got := h.wrong(key); !slices.Equal(got, []string{"key_file_gone"}) {
 		t.Errorf("with the key file taken away the status says %v", got)
@@ -407,6 +409,10 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if status, why := h.Get(h.Ops + "/healthz"); status != 200 {
 		t.Errorf("/healthz answers %d, and a restart would lose the key: %s", status, why)
 	}
+	if status, answer := h.Try("POST", "/backups/restore", restorer, kit.Object{"run": run}); status < 400 {
+		t.Errorf("a restore starts the app again, and the key is lost: %d %s", status, answer)
+	}
+	h.Call(200, "GET", "/backups/runs", restorer, nil, nil) // it goes on
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key took the place of the one that the app runs with:\n%s", out)
 	}

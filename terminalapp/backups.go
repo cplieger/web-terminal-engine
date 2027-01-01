@@ -3,6 +3,7 @@ package terminalapp
 import (
 	"cmp"
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -71,6 +72,10 @@ func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
 		},
 		Before: func(ctx context.Context, act backupapi.Act) error {
 			a.log.InfoContext(ctx, "backup.change.asked", "does", string(act.Does), "subject", string(cmp.Or(act.Run, act.State, backupapi.Name(act.Folder))), "by", who(ctx))
+			// Both start the app again, and it would come up without the key that it still holds.
+			if c, is := a.keyCondition(); is && c.Code == keyGone.Name && (act.Does == backupapi.DeedRestore || act.Does == backupapi.DeedBack) {
+				return errors.New("the key file is gone: put it back first, since a restart would lose the key that the app still has")
+			}
 			return nil
 		},
 	})

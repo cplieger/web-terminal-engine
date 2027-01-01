@@ -55,7 +55,7 @@ func TestAFolderThatCannotBeWrittenTurnsTheHealthRed(t *testing.T) {
 		if !gone {
 			return nil
 		}
-		return []health.Condition{{Code: sqlitestore.CondGone, ID: "example", Level: health.LevelProblem}}
+		return []health.Condition{{Code: sqlitestore.CondGone, ID: "example", Level: health.LevelProblem, Unhealthy: true}}
 	}
 	handler := health.CheckHandler(a.checks()...)
 	var last []string

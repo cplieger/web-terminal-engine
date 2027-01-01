@@ -11,7 +11,6 @@ import (
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/sqlitestore"
-	"github.com/cplieger/go/sqlitestore/backup"
 )
 
 // standing is how the server is, for /healthz and /readyz. It never says how a program in a
@@ -25,11 +24,6 @@ type standing struct {
 	// away is why the key file cannot open what is sealed, nil while it can.
 	away atomic.Pointer[health.Code]
 }
-
-// unwritable are the troubles in which the app cannot write to a folder that somebody has mounted
-// for it. That is for whoever runs the container, so /healthz says it. The app goes on.
-// sqlitestore marks its own from the version after dev.57 on, and then this goes.
-var unwritable = []string{sqlitestore.CondGone, sqlitestore.CondFailing, backup.CondFolderGone, backup.CondFailed}
 
 // outage is one reason for a store that does not open.
 type outage struct {

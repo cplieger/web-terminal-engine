@@ -184,9 +184,6 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 	if a.c.Conditions != nil {
 		all = append(all, a.c.Conditions(ctx)...)
 	}
-	for i := range all {
-		all[i].Unhealthy = all[i].Unhealthy || slices.Contains(unwritable, all[i].Code)
-	}
 	all = a.known.Fill(all, unasked...)
 	a.begun.date(all)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {

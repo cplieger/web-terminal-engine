@@ -45,4 +45,5 @@ func (h *Home) TakesABackupBack(key string, secret []byte) {
 	if got := most(); got != 4 {
 		h.t.Errorf("after the way back %d terminals may be open, want 4 as before the restore", got)
 	}
+	h.SignIn(secret)
 }

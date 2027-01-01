@@ -60,6 +60,7 @@ type Home struct {
 	// Env is added to the environment of each start, "NAME=value".
 	Env   []string
 	ports []string
+	step  int64 // of the last code
 }
 
 type running struct {
@@ -381,16 +382,30 @@ func (h *Home) SetUp() (secret []byte) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/finish", "", Object{ticket: first.Pending.Ticket, "code": totp.Code(secret, totp.Step(time.Now()))}, nil)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/pending/totp/finish", "", Object{ticket: first.Pending.Ticket, "code": h.code(secret)}, nil)
 	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 	return secret
 }
 
-// SignIn signs the owner in on a new page, with the secret that SetUp has answered. The server
-// takes each code once, so it is the next one, which it takes half a minute early.
+// code is the next one of the owner's authenticator app. The server takes each once, and one
+// of half a minute before or after as well, so three at once need no wait.
+func (h *Home) code(secret []byte) string {
+	now := time.Now()
+	step := totp.Step(now)
+	if totp.Step(now.Add(5*time.Second)) == step { // else the oldest could be too old on its way
+		step--
+	}
+	h.step = max(h.step+1, step)
+	for totp.Step(time.Now())+1 < h.step {
+		time.Sleep(time.Second)
+	}
+	return totp.Code(secret, h.step)
+}
+
+// SignIn signs the owner in on a new page, with the secret that SetUp has answered.
 func (h *Home) SignIn(secret []byte) {
 	h.t.Helper()
-	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{ticket: h.Ticket(), "code": totp.Code(secret, totp.Step(time.Now())+1)}, nil)
+	h.Call(http.StatusOK, http.MethodPost, "/auth/login/code", "", Object{ticket: h.Ticket(), "code": h.code(secret)}, nil)
 	h.Call(http.StatusOK, http.MethodGet, "/auth/me", "", nil, nil)
 }
 

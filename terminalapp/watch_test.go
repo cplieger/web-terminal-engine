@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/go/core/slogx/capture"
@@ -41,6 +44,36 @@ func TestTheLogSaysWhatBeginsAndEnds(t *testing.T) {
 	}
 	if got := records.CountExact("condition.state.ended"); got != 1 {
 		t.Errorf("the log has %q, want one end", records.Messages())
+	}
+}
+
+// A folder that cannot be written to is for whoever runs the container, once it is no blink, and
+// until it is over.
+func TestAFolderThatCannotBeWrittenTurnsTheHealthRed(t *testing.T) {
+	a := opened(t)
+	gone := false
+	a.c.Conditions = func(context.Context) []health.Condition {
+		if !gone {
+			return nil
+		}
+		return []health.Condition{{Code: sqlitestore.CondGone, ID: "example", Level: health.LevelProblem}}
+	}
+	answers := func(handler http.Handler) (int, string) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody))
+		return w.Code, w.Body.String()
+	}
+	var last []string
+	for _, look := range []struct {
+		gone bool
+		want int
+	}{{false, 200}, {true, 200}, {true, 503}, {true, 503}, {false, 200}} {
+		gone = look.gone
+		last = a.look(t.Context(), last)
+		code, body := answers(a.health.handler(false))
+		if code != look.want || look.want == 503 && !strings.Contains(body, "store_gone") {
+			t.Errorf("with the folder gone %v the health is %d %s, want %d", look.gone, code, body, look.want)
+		}
 	}
 }
 

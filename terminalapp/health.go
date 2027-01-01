@@ -6,15 +6,18 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
 )
 
 // standing is how the server is, for /healthz and /readyz. It never says how a program in a
-// terminal is, or a service elsewhere: no restart repairs those.
+// terminal is, or a service elsewhere: those are not for whoever runs the container.
 type standing struct {
 	// broken is why the store does not open, nil while it has not failed.
 	broken   atomic.Pointer[outage]
@@ -23,6 +26,32 @@ type standing struct {
 	draining atomic.Bool
 	// away is why the key file cannot open what is sealed, nil while it can.
 	away atomic.Pointer[awayKey]
+	// unwritten are the codes of unwritable that hold since two looks.
+	unwritten atomic.Pointer[[]string]
+}
+
+// unwritable are the troubles in which the app cannot write to a folder that somebody has mounted
+// for it. That is for whoever runs the container, so /healthz says it. The app goes on, and is
+// well again by itself.
+var unwritable = []struct{ code, reason string }{
+	{sqlitestore.CondGone, "the data folder is not in its place, so nothing can be saved"},
+	{sqlitestore.CondFailing, "nothing can be saved, so look at the disk"},
+	{backup.CondFolderGone, "the folder for the backups was not there for the last one"},
+	{backup.CondFailed, "the last backup could not be made: the log says why"},
+}
+
+// looked keeps which of unwritable a look has found that the one before had found too.
+func (s *standing) looked(last, now []string) {
+	holds := func(look []string, code string) bool {
+		return slices.ContainsFunc(look, func(one string) bool { return strings.HasPrefix(one, code+" ") })
+	}
+	var codes []string
+	for _, u := range unwritable {
+		if holds(last, u.code) && holds(now, u.code) {
+			codes = append(codes, u.code)
+		}
+	}
+	s.unwritten.Store(&codes)
 }
 
 // outage is one reason for a store that does not open.
@@ -68,6 +97,12 @@ func (s *standing) checks(ready bool) []health.Check {
 	if !ready { // the page and the API answer all the same
 		for _, k := range []*awayKey{&keyMissing, &keyForeign, &keyOlder, &keyUnusable} {
 			all = append(all, health.Check{Signal: holds(func() bool { return s.away.Load() != k }), Reason: k.reason})
+		}
+		for _, u := range unwritable {
+			all = append(all, health.Check{Signal: holds(func() bool {
+				codes := s.unwritten.Load()
+				return codes == nil || !slices.Contains(*codes, u.code)
+			}), Reason: u.code + ": " + u.reason})
 		}
 	}
 	if ready {

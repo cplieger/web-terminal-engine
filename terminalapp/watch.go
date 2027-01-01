@@ -38,6 +38,7 @@ func (a *App) look(ctx context.Context, last []string) []string {
 		now[i] = all[i].Code + " " + all[i].ID
 	}
 	slices.Sort(now)
+	a.health.looked(last, now)
 	if !slices.Equal(now, last) {
 		a.needs.Changed()
 	}

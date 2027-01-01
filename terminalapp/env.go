@@ -81,3 +81,14 @@ func LoadEnv(p Ports) (*Env, error) {
 	}
 	return e, nil
 }
+
+// BuildVersion is the version of the image, from its variable BUILD_VERSION, or "dev" where there
+// is none. It takes the variable away: a terminal must not inherit it, since a program that
+// somebody builds there can read the same one. Call it once, when the program starts.
+func BuildVersion() string {
+	v := cmp.Or(os.Getenv(buildVersion), "dev")
+	_ = os.Unsetenv(buildVersion)
+	return v
+}
+
+const buildVersion = "BUILD_VERSION"

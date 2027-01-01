@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -488,8 +490,20 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 	}
 	h.Start()
 	h.backup(key)
+	if got := len(h.files("backups")); got < before {
+		t.Errorf("right after the key file is back there are %d files of backups, want the %d from before for a day", got, before)
+	}
+	h.Stop()
+	onlyOlder()
+	note := filepath.Join(h.Dir, "sqlite-live", "keep-all.json")
+	if err := os.WriteFile(note, []byte(`{"over":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.Start()
+	h.Eventually(func() bool { _, err := os.Stat(note); return errors.Is(err, fs.ErrNotExist) })
+	h.backup(key)
 	if got := len(h.files("backups")); got >= before {
-		t.Errorf("with the key file back there are %d files of backups, and were %d: the old ones stay for ever", got, before)
+		t.Errorf("a day after the key file came back there are %d files of backups, and were %d: the old ones stay for ever", got, before)
 	}
 }
 

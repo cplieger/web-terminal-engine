@@ -245,11 +245,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 // signInConditions are what the sign-in says of itself. Where that cannot be read, nobody can
 // sign in.
 func (a *App) signInConditions(ctx context.Context) ([]health.Condition, error) {
-	all, err := accesswire.Conditions(ctx, a.people.Service)
-	if err != nil && ctx.Err() == nil {
-		a.shut.Store(new(time.Now()))
-	}
-	return all, err
+	return accesswire.Conditions(ctx, a.people.Service)
 }
 
 // unread says why something cannot be asked, once an hour, since it is asked for all the time.

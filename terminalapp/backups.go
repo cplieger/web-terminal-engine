@@ -29,22 +29,16 @@ func backupConfig(c *Config, dataDir string, store *sqlitestore.Config, all *set
 	}
 }
 
-// keptAfter is how long every backup stays once people can sign in again.
-const keptAfter = 24 * time.Hour
-
-// keepAll says that no backup may go now: nobody can sign in and say that more of them have to
-// stay, or nobody could until a day ago.
-func (a *App) keepAll() bool {
+// nobodySignsIn says that nobody can sign in now, or that nobody can tell. Then no backup goes:
+// nobody could say that more of them have to stay.
+func (a *App) nobodySignsIn() bool {
 	if a.health.away.Load() != nil || a.people == nil {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeWait)
 	defer cancel()
-	if _, err := a.signInConditions(ctx); err != nil {
-		return true
-	}
-	shut := a.shut.Load()
-	return shut != nil && time.Since(*shut) < keptAfter
+	_, err := a.signInConditions(ctx)
+	return err != nil
 }
 
 func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
@@ -52,7 +46,7 @@ func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
 	conf.Open = func() *sqlitestore.Set { return a.store }
 	conf.KeyID = func() string { return a.sealer().KeyIDs().Current }
 	conf.Changed = func() { a.calls.Changed() }
-	conf.KeepAll = a.keepAll
+	conf.KeepAll = a.nobodySignsIn
 	var err error
 	if a.backups, err = backup.New(conf); err != nil {
 		return err

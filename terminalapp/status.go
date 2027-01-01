@@ -14,6 +14,7 @@ import (
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
@@ -215,7 +216,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		c := health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
 		c.Facts.SetText("path", health.Text(a.env.KeyPath))
 		if away == &keyUnusable {
-			c.Facts.SetText("reason", health.Text(unusable(a.keyFault)))
+			c.Facts.SetText("reason", health.Text(sealed.UnusableReason(a.keyFault)))
 		}
 		all = append(all, c)
 	}

@@ -6,11 +6,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"io/fs"
 	"time"
 
 	"github.com/cplieger/access/accessadmin"
-	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
@@ -39,20 +37,6 @@ func (a *App) openKeyFile(ctx context.Context) error {
 // sealer is that of the key file. Where no key can be used it holds none, and seals nothing.
 func (a *App) sealer() *sealed.Sealer { return cmp.Or(a.key.Sealer(), &sealed.Sealer{}) }
 
-// unusable says in one word why a key file cannot be used, as sealed.UnusableReason of core's
-// next version does.
-func unusable(err error) string {
-	switch {
-	case errors.Is(err, sealed.ErrKeyFileFormat):
-		return "damaged"
-	case errors.Is(err, filesafe.ErrNotOwned):
-		return "wrong_owner"
-	case errors.Is(err, fs.ErrPermission):
-		return "no_access"
-	}
-	return "other"
-}
-
 // awayKey is why the app runs without what it has sealed.
 type awayKey struct {
 	condition health.Code
@@ -80,10 +64,13 @@ func (a *App) fitKey(ctx context.Context) error {
 	switch {
 	case a.keyFault != nil:
 		away, err = &keyUnusable, a.keyFault
-	case k.Foreign:
+	case k.Foreign || !k.Newer.IsZero():
 		// Its key is taken from everything at once, or a secret saved meanwhile would open
 		// with this file alone. It is gone whatever Close answers.
 		away, why, err = &keyForeign, "foreign", errors.Join(err, a.key.Close())
+		if !k.Foreign { // one from before, which opens only what is as old
+			why = "older than the key of " + k.Newer.UTC().Format(time.DateOnly)
+		}
 	case has:
 		if err != nil {
 			a.log.WarnContext(ctx, "store.key_file.unchecked", "detail", "Nobody can tell whether the key file is the one that this store was used with.", "error", err)
@@ -98,7 +85,7 @@ func (a *App) fitKey(ctx context.Context) error {
 		away, a.keyFault = &keyUnusable, err
 	}
 	if away == &keyUnusable {
-		why = unusable(a.keyFault)
+		why = sealed.UnusableReason(a.keyFault)
 	}
 	a.health.away.Store(away)
 	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Stop the app, put the key file back that this store was used with, and start it again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",

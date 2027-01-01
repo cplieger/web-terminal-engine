@@ -412,6 +412,15 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if got := h.wrong(key); len(got) != 0 {
 		t.Errorf("with the new key the status says %v", got)
 	}
+
+	// Somebody finds the lost file and puts it in the place of the new one.
+	h.Stop()
+	put(kept)
+	h.StartUntil(`reason="older than the key of `)
+	h.WaitFor("msg=app.service.ready ")
+	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") {
+		t.Errorf("with the key file from before the status says %v", got)
+	}
 }
 
 // While whoever has an authenticator app cannot sign in, no backup goes: nobody could say that

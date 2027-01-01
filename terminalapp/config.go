@@ -19,7 +19,8 @@ import (
 // Config is what an app says about itself.
 type Config struct {
 	// Program is what a person types on the server, "example-terminal". The admin socket's
-	// folder has its name too.
+	// folder has its name too, and so has the container in the app's compose file, which the
+	// log names in the command for the first account.
 	Program string
 	// ID is the app's name in what is stored and sent: the file of the store, the cookie and
 	// the beginning of an API key. It never changes again: a to z, digits and _, at most 15.

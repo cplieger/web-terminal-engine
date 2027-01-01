@@ -118,10 +118,12 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	case err == nil:
 	case ctx.Err() != nil: // a stop says nothing about the files
 		return a, ErrStopped
-	case errors.Is(err, sealed.ErrKeyFileInUse): // the key opens first, so a second copy ends here
+	case errors.Is(err, sealed.ErrKeyFileInUse), errors.Is(err, sqlitestore.ErrLocked): // the key opens first, so a second copy ends by that
 		return a, fmt.Errorf("another copy of %s runs on this folder (DATA_DIR, %s): stop it first: %w", c.Program, a.env.DataDir, err)
-	case errors.Is(err, sqlitestore.ErrLocked), errors.Is(err, sqlitestore.ErrNotMounted), errors.Is(err, sqlitestore.ErrConfig):
-		return a, fmt.Errorf("%w: %s", err, storecmd.Explain(c.Program, err))
+	case errors.Is(err, sqlitestore.ErrNotMounted):
+		return a, &notMountedError{err, c.Program, a.env.DataDir}
+	case errors.Is(err, sqlitestore.ErrConfig):
+		return a, err
 	default:
 		if err = a.outage(ctx, err); err == nil {
 			err = ErrStopped
@@ -264,6 +266,19 @@ func (a *App) openData(ctx context.Context) error {
 	}
 	return nil
 }
+
+// notMountedError names the line that the compose file lacks: nobody has an app yet that could
+// tell them more.
+type notMountedError struct {
+	error
+	program, dir string
+}
+
+func (e *notMountedError) Error() string {
+	return fmt.Sprintf("the data folder is not mounted: what %s saves would be gone with the container. Add this line below \"volumes\" in the compose file: - \"./data:%s\". To try it without keeping anything, mount a tmpfs there", e.program, e.dir)
+}
+
+func (e *notMountedError) Unwrap() error { return e.error }
 
 // namesOf are the app's names as its ports want them.
 func namesOf(at signin.Address, err error) (public, aliases []string, _ error) {

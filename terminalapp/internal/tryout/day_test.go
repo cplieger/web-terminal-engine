@@ -115,7 +115,7 @@ func (h app) asks(path, run string, header ...string) []string {
 func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
 	h.Start()
-	h.WaitFor(`command="docker exec <container> tryout admin setup-token"`)
+	h.WaitFor(`command="docker exec tryout tryout admin setup-token"`)
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 	if status, _ := h.Get(h.Plain + "/"); status != http.StatusPermanentRedirect && status != http.StatusTemporaryRedirect {
 		t.Errorf("the plain port answers %d, want the way to HTTPS", status)
@@ -641,6 +641,7 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	h.Save(terminals, key, kit.Object{"max_open": 7, "kept_lines": 1000})
 	run := h.backup(key)
 	h.Stop()
+	h.olderBackups(run, 12)
 	if err := os.RemoveAll(filepath.Join(h.Dir, "sqlite-live")); err != nil {
 		t.Fatal(err)
 	}
@@ -663,6 +664,44 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	if view.Value.MaxOpen != 7 {
 		t.Errorf("%d terminals may be open, want 7 as in the backup", view.Value.MaxOpen)
 	}
+	// Somebody kept far more backups than a new app does, and has not seen its settings yet.
+	before := h.files("backups")
+	h.backup(h.Key("everything", "view", "settings"))
+	now := h.files("backups")
+	if gone := slices.DeleteFunc(before, func(f string) bool { return slices.Contains(now, f) }); len(before) < 24 || len(gone) > 0 {
+		t.Errorf("of %d files of backups these are gone before anybody has confirmed the settings: %v", len(before), gone)
+	}
+}
+
+// olderBackups puts n backups like run beside it, a day apart.
+func (h app) olderBackups(run string, n int) {
+	const form = "20060102T150405Z"
+	stamp, _, _ := strings.Cut(run, "-")
+	at, err := time.Parse(form, stamp)
+	if err != nil {
+		panic(err)
+	}
+	for _, name := range h.files("backups") {
+		for day := range n {
+			if older := strings.Replace(name, stamp, at.AddDate(0, 0, -1-day).Format(form), 1); older != name {
+				if err := os.Link(filepath.Join(h.Dir, "backups", name), filepath.Join(h.Dir, "backups", older)); err != nil {
+					panic(err)
+				}
+			}
+		}
+	}
+}
+
+// files are the names in a folder of the data.
+func (h app) files(folder string) (names []string) {
+	all, err := os.ReadDir(filepath.Join(h.Dir, folder))
+	if err != nil {
+		panic(err)
+	}
+	for _, one := range all {
+		names = append(names, one.Name())
+	}
+	return names
 }
 
 // An app that keeps its terminals and has work to do before it opens them: the server is ready

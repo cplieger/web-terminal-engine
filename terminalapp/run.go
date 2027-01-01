@@ -83,7 +83,7 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	addrs := ports.Addrs()
 	a.health.serving.Store(true)
 	a.log.InfoContext(ctx, "app.service.ready", "version", a.c.Version, "https", addrs.HTTPS, "http", addrs.Plain, "ops", a.ops, "admin_socket", a.env.AdminSocket)
-	accessadmin.LogSetup(ctx, a.log, a.people.Service, "docker exec <container> "+a.c.Program, firstAddress(addrs.HTTPS))
+	accessadmin.LogSetup(ctx, a.log, a.people.Service, "docker exec "+a.c.Program+" "+a.c.Program, firstAddress(addrs.HTTPS))
 	closing := a.close
 	a.close = nil
 	return lifecycle.Run(ctx, lifecycle.Config{

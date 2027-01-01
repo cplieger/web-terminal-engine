@@ -6,8 +6,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"slices"
-	"strings"
 	"sync/atomic"
 
 	"github.com/cplieger/go/health/v2"
@@ -25,34 +23,13 @@ type standing struct {
 	serving  atomic.Bool // the product ports
 	draining atomic.Bool
 	// away is why the key file cannot open what is sealed, nil while it can.
-	away atomic.Pointer[awayKey]
-	// unwritten are the codes of unwritable that hold since two looks.
-	unwritten atomic.Pointer[[]string]
+	away atomic.Pointer[health.Code]
 }
 
 // unwritable are the troubles in which the app cannot write to a folder that somebody has mounted
-// for it. That is for whoever runs the container, so /healthz says it. The app goes on, and is
-// well again by itself.
-var unwritable = []struct{ code, reason string }{
-	{sqlitestore.CondGone, "the data folder is not in its place, so nothing can be saved"},
-	{sqlitestore.CondFailing, "nothing can be saved, so look at the disk"},
-	{backup.CondFolderGone, "the folder for the backups was not there for the last one"},
-	{backup.CondFailed, "the last backup could not be made: the log says why"},
-}
-
-// looked keeps which of unwritable a look has found that the one before had found too.
-func (s *standing) looked(last, now []string) {
-	holds := func(look []string, code string) bool {
-		return slices.ContainsFunc(look, func(one string) bool { return strings.HasPrefix(one, code+" ") })
-	}
-	var codes []string
-	for _, u := range unwritable {
-		if holds(last, u.code) && holds(now, u.code) {
-			codes = append(codes, u.code)
-		}
-	}
-	s.unwritten.Store(&codes)
-}
+// for it. That is for whoever runs the container, so /healthz says it. The app goes on.
+// sqlitestore marks its own from the version after dev.57 on, and then this goes.
+var unwritable = []string{sqlitestore.CondGone, sqlitestore.CondFailing, backup.CondFolderGone, backup.CondFailed}
 
 // outage is one reason for a store that does not open.
 type outage struct {
@@ -85,7 +62,7 @@ func outageOf(err error) *outage {
 
 func holds(ok func() bool) health.Signal { return health.SignalFunc(ok) }
 
-// checks are those of /healthz, and with ready those of /readyz as well.
+// checks say how the server is, for /healthz, and with ready for /readyz as well.
 func (s *standing) checks(ready bool) []health.Check {
 	all := []health.Check{
 		{Signal: holds(func() bool { return s.broken.Load() != nil || s.open.Load() }), Reason: "the app is starting: its store has not opened"},
@@ -94,30 +71,21 @@ func (s *standing) checks(ready bool) []health.Check {
 	for i := range outages {
 		all = append(all, health.Check{Signal: holds(func() bool { return s.broken.Load() != &outages[i] }), Reason: outages[i].reason})
 	}
-	if !ready { // the page and the API answer all the same
-		for _, k := range []*awayKey{&keyMissing, &keyForeign, &keyOlder, &keyUnusable} {
-			all = append(all, health.Check{Signal: holds(func() bool { return s.away.Load() != k }), Reason: k.reason})
-		}
-		for _, u := range unwritable {
-			all = append(all, health.Check{Signal: holds(func() bool {
-				codes := s.unwritten.Load()
-				return codes == nil || !slices.Contains(*codes, u.code)
-			}), Reason: u.code + ": " + u.reason})
-		}
-	}
 	if ready {
 		all = append(all, health.Check{Signal: holds(func() bool { return s.broken.Load() != nil || !s.open.Load() || s.serving.Load() }), Reason: "the app is starting: its ports are not open"})
 	}
 	return all
 }
 
-func (s *standing) handler(ready bool) http.Handler { return health.CheckHandler(s.checks(ready)...) }
+// checks are those of /healthz: how the server is, and each condition that is for whoever runs the
+// container.
+func (a *App) checks() []health.Check { return append(a.health.checks(false), a.said.Checks()...) }
 
 // healthz is /healthz with what the app adds to it.
 func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 	checks, more := a.c.Health()
 	answer := &answered{header: http.Header{}, code: http.StatusOK}
-	health.CheckHandler(append(a.health.checks(false), checks...)...).ServeHTTP(answer, r)
+	health.CheckHandler(append(a.checks(), checks...)...).ServeHTTP(answer, r)
 	maps.Copy(w.Header(), answer.header)
 	members := map[string]json.RawMessage{}
 	if err := json.Unmarshal(answer.body.Bytes(), &members); err == nil {

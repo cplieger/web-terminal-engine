@@ -39,17 +39,12 @@ func (a *App) openKeyFile(ctx context.Context) error {
 // sealer is that of the key file. Where no key can be used it holds none, and seals nothing.
 func (a *App) sealer() *sealed.Sealer { return cmp.Or(a.key.Sealer(), &sealed.Sealer{}) }
 
-// awayKey is why the app runs without what it has sealed.
-type awayKey struct {
-	condition health.Code
-	reason    string // for /healthz
-}
-
+// These are why the app runs without what it has sealed. /healthz says each.
 var (
-	keyMissing  = awayKey{urgent(health.KeyFileMissing()), "key_file_missing: the key file is gone, so put the one back that this store was used with"}
-	keyForeign  = awayKey{urgent(health.KeyFileForeign()), "key_file_foreign: the key file is that of another installation, so put the one back that this store was used with"}
-	keyOlder    = awayKey{urgent(health.KeyFileOlder()), "key_file_older: the key file is a copy from before the key was changed, so put the newer one in its place"}
-	keyUnusable = awayKey{urgent(health.KeyFileUnusable()), "key_file_unusable: the key file is there, and the app cannot read a key out of it: the log says why"}
+	keyMissing  = urgent(health.KeyFileMissing())
+	keyForeign  = urgent(health.KeyFileForeign())
+	keyOlder    = urgent(health.KeyFileOlder())
+	keyUnusable = urgent(health.KeyFileUnusable())
 )
 
 // keyGone is for a key file that went away under the running app, which has its key still. A
@@ -96,7 +91,7 @@ func (a *App) fitKey(ctx context.Context) error {
 	}
 	a.health.away.Store(away)
 	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Stop the app, put the key file back that this store was used with, and start it again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",
-		"code", away.condition.Name, "reason", why, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
+		"code", away.Name, "reason", why, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
 	return nil
 }
 
@@ -158,7 +153,7 @@ func (a *App) keyCondition() (c health.Condition, is bool) {
 	away := a.health.away.Load()
 	switch {
 	case away != nil:
-		c = health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
+		c = health.Condition{Code: away.Name, Level: away.Level, Since: a.started}
 	case a.sealer().KeyIDs().Current == "":
 		return c, false
 	default:

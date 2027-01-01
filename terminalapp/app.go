@@ -69,6 +69,8 @@ type App struct {
 
 	// renamed gets a value when the app's names have changed, and restart begins to end it.
 	renamed chan struct{}
+	// lookNow gets a value when something is wrong that no start repairs.
+	lookNow chan struct{}
 	restart atomic.Pointer[context.CancelFunc]
 	// close has what Open has opened, the last one last.
 	close []func(context.Context) error
@@ -139,7 +141,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 
 // newApp is an app that has opened nothing.
 func newApp(c *Config) (*App, error) {
-	a := &App{c: *c, asking: make(chan struct{}, 1), seldom: slogx.NewLimited(time.Hour, 16), started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), opsDone: make(chan error, 1)}
+	a := &App{c: *c, asking: make(chan struct{}, 1), seldom: slogx.NewLimited(time.Hour, 16), started: time.Now().UTC().Truncate(time.Second), codes: Codes(c.Codes), renamed: make(chan struct{}, 1), lookNow: make(chan struct{}, 1), opsDone: make(chan error, 1)}
 	if err := errors.Join(a.c.check(), a.codes.Validate()); err != nil {
 		return nil, err
 	}
@@ -163,12 +165,12 @@ func (a *App) openOps(ctx context.Context) error {
 		return err
 	}
 	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	healthz := a.health.handler(false)
+	healthz := health.CheckHandler(a.checks()...)
 	if a.c.Health != nil {
 		healthz = http.HandlerFunc(a.healthz)
 	}
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics: metrics, Healthz: healthz, Readyz: a.health.handler(true), Logger: a.log,
+		Metrics: metrics, Healthz: healthz, Readyz: health.CheckHandler(a.health.checks(true)...), Logger: a.log,
 		Setting: varOps, Addr: a.env.OpsAddr, HostPolicy: func() *httpserver.HostPolicy {
 			if p := a.ports.Load(); p != nil {
 				return p.OpsHosts()
@@ -199,6 +201,9 @@ func (a *App) openOps(ctx context.Context) error {
 // moment is waited for.
 func (a *App) opened() {
 	a.health.open.Store(true)
+	if a.health.away.Load() != nil {
+		a.lookNow <- struct{}{}
+	}
 	a.closes(func(ctx context.Context) error {
 		a.health.open.Store(false)
 		select {

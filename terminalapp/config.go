@@ -3,14 +3,17 @@ package terminalapp
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"regexp"
 
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpwire"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
 	"github.com/cplieger/go/storewire/settingsapi"
@@ -71,9 +74,17 @@ type Config struct {
 	// settings move.
 	Logger *slog.Logger
 	Level  *slog.LevelVar
+	errors *measure.LabeledCounter // what was logged at ERROR, nil without SetUpLog
 	// Schema and Reference are the built documents of the API.
 	Schema    []byte
 	Reference []byte
+}
+
+// SetUpLog sends what the whole program logs to out, and counts its lines at ERROR for /metrics,
+// so that one alert hears each that has none of its own. It is called once, before Open.
+func (c *Config) SetUpLog(out io.Writer) {
+	c.errors = measure.NewErrorsLogged()
+	c.Level = slogx.Setup(slogx.Options{Output: out, Errors: func(event string) { c.errors.Inc(event) }})
 }
 
 var goodID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)

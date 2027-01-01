@@ -48,7 +48,7 @@ func Codes(own health.Codes) health.Codes {
 
 // storeCodes are those that nobody can judge while the store does not answer.
 func storeCodes() health.Codes {
-	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition, keyOlder.condition, keyUnusable.condition, keyGone}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
+	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing, keyForeign, keyOlder, keyUnusable, keyGone}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
 }
 
 // factorCodes are those of the sign-in that a terminal can have: it knows no login service and
@@ -184,6 +184,9 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 	if a.c.Conditions != nil {
 		all = append(all, a.c.Conditions(ctx)...)
 	}
+	for i := range all {
+		all[i].Unhealthy = all[i].Unhealthy || slices.Contains(unwritable, all[i].Code)
+	}
 	all = a.known.Fill(all, unasked...)
 	a.begun.date(all)
 	slices.SortStableFunc(all, func(x, y health.Condition) int {
@@ -205,7 +208,7 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 			continue // a file that does not open is said apart
 		}
 		s, err := db.State(ctx)
-		if err != nil && ctx.Err() == nil {
+		if err = cmp.Or(err, s.Why); err != nil {
 			a.unread(ctx, "The list of what is wrong has only what is known without it.", err)
 		}
 		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
@@ -322,7 +325,11 @@ func (a *App) metrics() (http.Handler, error) {
 		}
 		return nil
 	}, condition, open)
-	for _, m := range []measure.Metric{build, now, sqlitestore.Metrics(a.openStore)} {
+	all := []measure.Metric{build, now, sqlitestore.Metrics(a.openStore)}
+	if a.c.errors != nil {
+		all = append(all, a.c.errors)
+	}
+	for _, m := range all {
 		if err := r.Register(m); err != nil {
 			return nil, err
 		}

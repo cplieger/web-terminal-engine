@@ -154,6 +154,10 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unavailable",id=""} 0`) || !strings.Contains(page, `tryout_build_info{version="test"} 1`) || !strings.Contains(page, `tryout_condition{code="store_damaged",id="accounts"} 0`) {
 		t.Errorf("/metrics has:\n%s", page)
 	}
+	// What the alerts on errors and restarts read.
+	if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_errors_logged_total{event="other"} 0`) || !strings.Contains(page, "\nprocess_start_time_seconds ") {
+		t.Errorf("/metrics has:\n%s", page)
+	}
 
 	h.Refused(403, "auth_right_required", "POST", "/terminals", look, kit.Object{"id": kit.NewID()})
 	reads := h.Dial(id, look)
@@ -367,9 +371,10 @@ func TestTheKeyFileIsGone(t *testing.T) {
 			t.Errorf("the status says %v, want %s", got, code)
 		}
 		h.alarms(code, "")
-		if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, code) {
-			t.Errorf("/healthz answers %d: %s", status, why)
-		}
+		h.Eventually(func() bool {
+			status, why := h.Get(h.Ops + "/healthz")
+			return status == 503 && strings.Contains(why, code)
+		})
 		if status, why := h.Get(h.Ops + "/readyz"); status != 200 {
 			t.Errorf("/readyz answers %d: %s", status, why)
 		}

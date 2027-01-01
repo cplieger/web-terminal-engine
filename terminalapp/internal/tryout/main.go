@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/cplieger/go/core/lifecycle"
-	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/web-terminal-engine/terminalapp"
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
@@ -30,7 +29,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if code, ok := terminalapp.Command(c, args, stdout, stderr); ok {
 		return code
 	}
-	c.Level = slogx.Setup(slogx.Options{Output: stderr})
+	c.SetUpLog(stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	err := serve(ctx, c, os.Getenv("TRYOUT_WAITS_FOR"))

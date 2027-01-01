@@ -21,8 +21,9 @@ func (a *App) watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(lookEvery):
-			last = a.look(ctx, last)
+		case <-a.lookNow:
 		}
+		last = a.look(ctx, last)
 	}
 }
 
@@ -38,7 +39,6 @@ func (a *App) look(ctx context.Context, last []string) []string {
 		now[i] = all[i].Code + " " + all[i].ID
 	}
 	slices.Sort(now)
-	a.health.looked(last, now)
 	if !slices.Equal(now, last) {
 		a.needs.Changed()
 	}

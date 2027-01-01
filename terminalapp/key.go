@@ -1,15 +1,16 @@
 package terminalapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"fmt"
-	"log/slog"
+	"io/fs"
 	"time"
 
 	"github.com/cplieger/access/accessadmin"
+	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
@@ -18,18 +19,38 @@ import (
 // keyFileWait bounds the wait for another process that holds the key file.
 const keyFileWait = 10 * time.Second
 
-// errKeyFile is every reason for which a key file that is there is not used.
-var errKeyFile = errors.New("the key file does not open")
-
-// openKeyFile opens the key file. While there is none, the answer holds no key yet.
-func openKeyFile(ctx context.Context, path string, log *slog.Logger) (*sealed.KeyFile, error) {
-	ctx, cancel := context.WithTimeout(ctx, keyFileWait)
+// openKeyFile opens the key file. While there is none, the answer holds no key yet. A file that
+// cannot be used stops nobody: it is a reason to run without what was sealed.
+func (a *App) openKeyFile(ctx context.Context) error {
+	wait, cancel := context.WithTimeout(ctx, keyFileWait)
 	defer cancel()
-	kf, err := sealed.OpenKeyFile(ctx, path, sealed.WithLogger(log))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errKeyFile, err)
+	var err error
+	a.key, err = sealed.OpenKeyFile(wait, a.env.KeyPath, sealed.WithLogger(a.log))
+	switch {
+	case err == nil:
+		a.closes(func(context.Context) error { return a.key.Close() })
+	case ctx.Err() != nil, errors.Is(err, sealed.ErrKeyFileInUse):
+		return err
 	}
-	return kf, nil
+	a.keyFault = err
+	return nil
+}
+
+// sealer is that of the key file. Where no key can be used it holds none, and seals nothing.
+func (a *App) sealer() *sealed.Sealer { return cmp.Or(a.key.Sealer(), &sealed.Sealer{}) }
+
+// unusable says in one word why a key file cannot be used, as sealed.UnusableReason of core's
+// next version does.
+func unusable(err error) string {
+	switch {
+	case errors.Is(err, sealed.ErrKeyFileFormat):
+		return "damaged"
+	case errors.Is(err, filesafe.ErrNotOwned):
+		return "wrong_owner"
+	case errors.Is(err, fs.ErrPermission):
+		return "no_access"
+	}
+	return "other"
 }
 
 // awayKey is why the app runs without what it has sealed.
@@ -39,8 +60,9 @@ type awayKey struct {
 }
 
 var (
-	keyMissing = awayKey{urgent(health.KeyFileMissing()), "key_file_missing: the key file is gone, so put the one back that this store was used with"}
-	keyForeign = awayKey{urgent(health.KeyFileForeign()), "key_file_foreign: the key file is that of another installation, so put the one back that this store was used with"}
+	keyMissing  = awayKey{urgent(health.KeyFileMissing()), "key_file_missing: the key file is gone, so put the one back that this store was used with"}
+	keyForeign  = awayKey{urgent(health.KeyFileForeign()), "key_file_foreign: the key file is that of another installation, so put the one back that this store was used with"}
+	keyUnusable = awayKey{urgent(health.KeyFileUnusable()), "key_file_unusable: the key file is there, and the app cannot read a key out of it: the log says why"}
 )
 
 func urgent(c health.Code) health.Code {
@@ -52,34 +74,35 @@ func urgent(c health.Code) health.Code {
 // nothing is sealed: a file that is gone comes from a copy or by the word of a person
 // (newKey), and never from here. Until then the app runs without what it has sealed.
 func (a *App) fitKey(ctx context.Context) error {
-	has := a.key.Sealer().KeyIDs().Current != ""
-	k, err := a.store.CheckKey(ctx, a.key.Sealer())
-	var away *awayKey
+	has := a.sealer().KeyIDs().Current != ""
+	k, err := a.store.CheckKey(ctx, a.sealer())
+	away, why := &keyMissing, "missing"
 	switch {
+	case a.keyFault != nil:
+		away, err = &keyUnusable, a.keyFault
 	case k.Foreign:
-		away = &keyForeign
 		// Its key is taken from everything at once, or a secret saved meanwhile would open
-		// with this file alone.
-		if fault := a.key.Close(); fault != nil {
-			return fmt.Errorf("%w: %w", errKeyFile, fault)
-		}
+		// with this file alone. It is gone whatever Close answers.
+		away, why, err = &keyForeign, "foreign", errors.Join(err, a.key.Close())
 	case has:
 		if err != nil {
 			a.log.WarnContext(ctx, "store.key_file.unchecked", "detail", "Nobody can tell whether the key file is the one that this store was used with.", "error", err)
 		}
 		return nil
 	case err != nil || k.Sealed > 0: // a file that does not open can hold something sealed
-		away = &keyMissing
 	default:
-		if err = a.key.Create(ctx); err != nil {
-			return fmt.Errorf("%w: %w", errKeyFile, err)
+		if err = a.key.Create(ctx); err == nil {
+			a.log.InfoContext(ctx, "store.key_file.created", "detail", "The key file was made at KEY_PATH. Whoever has it and the store can read the secrets in the store, so keep a copy of it apart from the backups.")
+			return a.store.NewKey(ctx, a.sealer()) // or the file of another installation passes for it at the next start
 		}
-		a.log.InfoContext(ctx, "store.key_file.created", "detail", "The key file was made at KEY_PATH. Whoever has it and the store can read the secrets in the store, so keep a copy of it apart from the backups.")
-		return a.store.NewKey(ctx, a.key.Sealer()) // or the file of another installation passes for it at the next start
+		away, a.keyFault = &keyUnusable, err
+	}
+	if away == &keyUnusable {
+		why = unusable(a.keyFault)
 	}
 	a.health.away.Store(away)
 	a.log.ErrorContext(ctx, "store.key_file.away", "detail", "The app runs without the secrets it has stored. Stop the app, put the key file back that this store was used with, and start it again. Where it is lost for good, the command new-key makes a new one. A file that lies there has to be moved away for that, before another start.",
-		"code", away.condition.Name, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
+		"code", away.condition.Name, "reason", why, "path", a.env.KeyPath, "sealed", k.Sealed, "error", err)
 	return nil
 }
 
@@ -95,7 +118,7 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 	// Whoever asked may go away meanwhile. A key file whose name the store does not have counts
 	// as that of another installation at the next start.
 	ctx = context.WithoutCancel(ctx)
-	k, err := a.store.CheckKey(ctx, a.key.Sealer())
+	k, err := a.store.CheckKey(ctx, a.sealer())
 	if err != nil {
 		return 0, err
 	}
@@ -106,7 +129,7 @@ func (a *App) newKey(ctx context.Context) (lost int, err error) {
 	case err != nil:
 		return 0, err
 	}
-	err = a.store.NewKey(ctx, a.key.Sealer())
+	err = a.store.NewKey(ctx, a.sealer())
 	a.unnoted = err != nil
 	return k.Sealed, err
 }
@@ -117,7 +140,7 @@ func (a *App) cursorSealer() *sealed.Sealer {
 	if a.health.away.Load() != nil {
 		return sealed.NewEphemeral()
 	}
-	return a.key.Sealer()
+	return a.sealer()
 }
 
 // failureKey names the failed sign-ins in the store. Without a key file it is one for this

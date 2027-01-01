@@ -48,7 +48,7 @@ func Codes(own health.Codes) health.Codes {
 
 // storeCodes are those that nobody can judge while the store does not answer.
 func storeCodes() health.Codes {
-	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
+	return slices.Concat(settingsapi.ConditionCodes(), settings.ConditionCodes(), factorCodes(), health.Codes{keyMissing.condition, keyForeign.condition, keyUnusable.condition}, sqlitestore.ConditionCodes(), backup.ConditionCodes())
 }
 
 // factorCodes are those of the sign-in that a terminal can have: it knows no login service and
@@ -214,9 +214,12 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 	if away := a.health.away.Load(); away != nil {
 		c := health.Condition{Code: away.condition.Name, Level: away.condition.Level, Since: a.started}
 		c.Facts.SetText("path", health.Text(a.env.KeyPath))
+		if away == &keyUnusable {
+			c.Facts.SetText("reason", health.Text(unusable(a.keyFault)))
+		}
 		all = append(all, c)
 	}
-	signIn, err := accesswire.Conditions(ctx, a.people.Service)
+	signIn, err := a.signInConditions(ctx)
 	all = append(all, signIn...)
 	if err != nil {
 		unasked = append(unasked, factorCodes().Names()...)
@@ -242,6 +245,16 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		a.unread(ctx, "Nobody can say whether somebody has to look at the settings.", err)
 	}
 	return all, unasked
+}
+
+// signInConditions are what the sign-in says of itself. Where that cannot be read, nobody can
+// sign in.
+func (a *App) signInConditions(ctx context.Context) ([]health.Condition, error) {
+	all, err := accesswire.Conditions(ctx, a.people.Service)
+	if err != nil && ctx.Err() == nil {
+		a.shut.Store(new(time.Now()))
+	}
+	return all, err
 }
 
 // unread says why something cannot be asked, once an hour, since it is asked for all the time.

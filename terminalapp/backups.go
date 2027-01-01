@@ -23,11 +23,30 @@ func backupConfig(c *Config, dataDir string, store *sqlitestore.Config) backup.C
 	return backup.Config{Store: *store, App: c.ID, Program: c.Program, Dir: filepath.Join(dataDir, backupFolder), Logger: c.Logger}
 }
 
+// keptAfter is how long every backup stays once people can sign in again.
+const keptAfter = 24 * time.Hour
+
+// keepAll says that no backup may go now: nobody can sign in and say that more of them have to
+// stay, or nobody could until a day ago.
+func (a *App) keepAll() bool {
+	if a.health.away.Load() != nil || a.people == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeWait)
+	defer cancel()
+	if _, err := a.signInConditions(ctx); err != nil {
+		return true
+	}
+	shut := a.shut.Load()
+	return shut != nil && time.Since(*shut) < keptAfter
+}
+
 func (a *App) openBackups(store *sqlitestore.Config) error {
 	conf := backupConfig(&a.c, a.env.DataDir, store)
 	conf.Open = func() *sqlitestore.Set { return a.store }
-	conf.KeyID = func() string { return a.key.Sealer().KeyIDs().Current }
+	conf.KeyID = func() string { return a.sealer().KeyIDs().Current }
 	conf.Changed = func() { a.calls.Changed() }
+	conf.KeepAll = a.keepAll
 	var err error
 	if a.backups, err = backup.New(conf); err != nil {
 		return err

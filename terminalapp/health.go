@@ -25,7 +25,7 @@ type standing struct {
 	away atomic.Pointer[awayKey]
 }
 
-// outage is one reason for a store or a key that does not open.
+// outage is one reason for a store that does not open.
 type outage struct {
 	err     error
 	setting string // that names the file
@@ -42,7 +42,6 @@ var outages = []outage{
 	{sqlitestore.ErrCopied, varData, "the store cannot open: its file was copied while the app ran, so a backup has to take its place", httpserver.OutageDamaged},
 	{sqlitestore.ErrLogMissing, varData, "the store cannot open: the file beside it that holds its newest saves is missing or empty", httpserver.OutageDamaged},
 	{sqlitestore.ErrNoRoom, varData, "the store cannot open: the disk has too little room for its update", httpserver.OutageUnwritable},
-	{errKeyFile, varKey, "the key file does not open: the log says why", httpserver.OutageKey},
 	{nil, varData, "the store cannot open: the log says why", httpserver.OutageUnreadable},
 }
 
@@ -67,7 +66,7 @@ func (s *standing) checks(ready bool) []health.Check {
 		all = append(all, health.Check{Signal: holds(func() bool { return s.broken.Load() != &outages[i] }), Reason: outages[i].reason})
 	}
 	if !ready { // the page and the API answer all the same
-		for _, k := range []*awayKey{&keyMissing, &keyForeign} {
+		for _, k := range []*awayKey{&keyMissing, &keyForeign, &keyUnusable} {
 			all = append(all, health.Check{Signal: holds(func() bool { return s.away.Load() != k }), Reason: k.reason})
 		}
 	}

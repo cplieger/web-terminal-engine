@@ -359,7 +359,7 @@ func TestTheKeyFileIsGone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for code, content := range map[string][]byte{"key_file_missing": nil, "key_file_foreign": foreign} {
+	for code, content := range map[string][]byte{"key_file_missing": nil, "key_file_foreign": foreign, "key_file_unusable": {}} {
 		put(content)
 		h.StartUntil("msg=store.key_file.away ")
 		h.WaitFor("msg=app.service.ready ")
@@ -411,6 +411,49 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	h.Start()
 	if got := h.wrong(key); len(got) != 0 {
 		t.Errorf("with the new key the status says %v", got)
+	}
+}
+
+// While whoever has an authenticator app cannot sign in, no backup goes: nobody could say that
+// more of them have to stay.
+func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "settings")
+	// A key makes one in five minutes, so each start finds only older ones.
+	onlyOlder := func() {
+		names, _ := h.newestBackup()
+		for _, name := range names {
+			if err := os.Remove(filepath.Join(h.Dir, "backups", name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.backup(key)
+	h.Stop()
+	h.olderBackups(12)
+	onlyOlder()
+	before := len(h.files("backups"))
+	file := filepath.Join(h.Dir, "keys", "key")
+	if err := os.Rename(file, file+".away"); err != nil {
+		t.Fatal(err)
+	}
+	h.StartUntil("msg=store.key_file.away ")
+	h.WaitFor("msg=app.service.ready ")
+	h.backup(key)
+	if got := len(h.files("backups")); got <= before {
+		t.Errorf("there are %d files of backups, want the %d from before and the new ones", got, before)
+	}
+	h.Stop()
+	onlyOlder()
+	if err := os.Rename(file+".away", file); err != nil {
+		t.Fatal(err)
+	}
+	h.Start()
+	h.backup(key)
+	if got := len(h.files("backups")); got >= before {
+		t.Errorf("with the key file back there are %d files of backups, and were %d: the old ones stay for ever", got, before)
 	}
 }
 
@@ -641,7 +684,7 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	h.Save(terminals, key, kit.Object{"max_open": 7, "kept_lines": 1000})
 	run := h.backup(key)
 	h.Stop()
-	h.olderBackups(run, 12)
+	h.olderBackups(12)
 	if err := os.RemoveAll(filepath.Join(h.Dir, "sqlite-live")); err != nil {
 		t.Fatal(err)
 	}
@@ -673,20 +716,33 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	}
 }
 
-// olderBackups puts n backups like run beside it, a day apart.
-func (h app) olderBackups(run string, n int) {
-	const form = "20060102T150405Z"
-	stamp, _, _ := strings.Cut(run, "-")
-	at, err := time.Parse(form, stamp)
-	if err != nil {
-		panic(err)
-	}
+// newestBackup are the files of the backup that was made last, and when.
+func (h app) newestBackup() (names []string, at time.Time) {
 	for _, name := range h.files("backups") {
+		made, err := time.Parse(stampForm, name[strings.LastIndex(name, "-")+1:])
+		switch {
+		case err != nil:
+			panic(err)
+		case made.After(at):
+			names, at = nil, made
+		}
+		if made.Equal(at) {
+			names = append(names, name)
+		}
+	}
+	return names, at
+}
+
+const stampForm = "20060102T150405Z.db"
+
+// olderBackups puts n backups like the newest beside it, a day apart.
+func (h app) olderBackups(n int) {
+	names, at := h.newestBackup()
+	for _, name := range names {
 		for day := range n {
-			if older := strings.Replace(name, stamp, at.AddDate(0, 0, -1-day).Format(form), 1); older != name {
-				if err := os.Link(filepath.Join(h.Dir, "backups", name), filepath.Join(h.Dir, "backups", older)); err != nil {
-					panic(err)
-				}
+			older := strings.Replace(name, at.Format(stampForm), at.AddDate(0, 0, -1-day).Format(stampForm), 1)
+			if err := os.Link(filepath.Join(h.Dir, "backups", name), filepath.Join(h.Dir, "backups", older)); err != nil {
+				panic(err)
 			}
 		}
 	}

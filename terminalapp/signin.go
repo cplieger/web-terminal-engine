@@ -47,7 +47,7 @@ type people struct {
 // signInSet are the settings of the sign-in and of the way in, for the accounts' file.
 func signInSet(a *App) (*signin.Set, error) {
 	return signin.New(signin.Config{
-		App: a.c.ID, Title: a.c.Title, ReadRight: access.RightSettings, Sealer: a.key.Sealer(), Logger: a.log,
+		App: a.c.ID, Title: a.c.Title, ReadRight: access.RightSettings, Sealer: a.sealer(), Logger: a.log,
 		Rules:    account.Rules{SetupTokenRequired: codeNeeded(func(ctx context.Context) bool { return a.lost.Load() || a.calls.Found(ctx) }), KeyPrefix: a.c.ID + "_", MaxSessionsPerUser: 50},
 		Sections: []settings.Definition{a.reach.Definition()}, Rows: []settingsapi.Row{a.reach.Row()}, Landed: a.reach.Apply,
 		// The first owner's save has no Landed, so the names of it follow in the background.
@@ -82,7 +82,7 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 		p.stop = func() {}
 		return p, err
 	}
-	failures, err1 := failureKey(a.key.Sealer())
+	failures, err1 := failureKey(a.sealer())
 	hasher, err2 := access.NewHasher(access.HasherConfig{})
 	store := accessdb.New(a.accounts)
 	authn, err3 := access.New(account.AuthStore(store), access.Config{
@@ -100,7 +100,7 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 	if p.limiter, err = ratelimit.New(ctx, limits); err != nil {
 		return p, err
 	}
-	codes := account.TOTPConfig{Sealer: a.key.Sealer(), Issuer: a.c.Title}
+	codes := account.TOTPConfig{Sealer: a.sealer(), Issuer: a.c.Title}
 	if a.health.away.Load() != nil {
 		codes = account.TOTPConfig{Away: true, Issuer: a.c.Title}
 	}

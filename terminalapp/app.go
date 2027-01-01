@@ -51,7 +51,9 @@ type App struct {
 	ops     string // where the operations port listens
 	opsDone chan error
 
-	key      *sealed.KeyFile
+	key      *sealed.KeyFile // nil where keyFault says why
+	keyFault error
+	shut     atomic.Pointer[time.Time] // when nobody could sign in, as far as the app has seen
 	store    *sqlitestore.Set
 	db       *sqlitestore.DB // the app's own file, nil where noFile says why
 	noFile   error
@@ -213,11 +215,10 @@ func (a *App) closes(f func(context.Context) error) { a.close = append(a.close, 
 // openData opens the key, the store and the accounts, and brings a backup back before that
 // where somebody has asked for one.
 func (a *App) openData(ctx context.Context) error {
-	var err error
-	if a.key, err = openKeyFile(ctx, a.env.KeyPath, a.log); err != nil {
+	err := a.openKeyFile(ctx)
+	if err != nil {
 		return err
 	}
-	a.closes(func(context.Context) error { return a.key.Close() })
 	var signIn *signin.Set
 	a.reach, err = reachapi.New(&reachapi.Config{
 		Logger: a.log, Save: byOwner(), File: func() (*sqlitestore.DB, error) { return a.accounts, nil },
@@ -235,7 +236,7 @@ func (a *App) openData(ctx context.Context) error {
 	if signIn, err = signInSet(a); err != nil {
 		return err
 	}
-	if a.settings, err = newSettings(&a.c, a.key.Sealer()); err != nil {
+	if a.settings, err = newSettings(&a.c, a.sealer()); err != nil {
 		return err
 	}
 	conf := storeConfig(&a.c, a.env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{a.settings.all.Part(), settingsapi.Part()})
@@ -303,7 +304,7 @@ func (a *App) beginSettings(ctx context.Context, created bool) error {
 }
 
 func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
-	lost, err := beganAfterLoss(ctx, a.accounts, a.key.Sealer().KeyIDs().Current != "")
+	lost, err := beganAfterLoss(ctx, a.accounts, a.keyFault != nil || a.sealer().KeyIDs().Current != "")
 	if err != nil {
 		return err
 	}

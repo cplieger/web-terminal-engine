@@ -886,7 +886,6 @@ func (h *Handler) latchExit(werr error, reapedAt time.Time) {
 	defer h.mu.Unlock()
 	closed := h.shutdownRequested.Load()
 	h.exit.Store(&exitLatch{err: werr, beforeClose: !closed || h.headAtClose == headGone})
-	close(h.exitLatched)
 	h.head.close()
 	h.head = nil
 	// A reap stamped before the first Close was no kill of Close's, whatever
@@ -895,6 +894,8 @@ func (h *Handler) latchExit(werr error, reapedAt time.Time) {
 		h.resume.endUnseen()
 	}
 	h.resume.headExited(reapedAt)
+	// Last: whoever waits for it then reads the record, as the last save does.
+	close(h.exitLatched)
 }
 
 // killedByClose reports whether werr is the death Close deals, SIGKILL or
@@ -1129,8 +1130,8 @@ func (h *Handler) latchEndBeforeStartLocked(cause error, reason string) bool {
 	h.exitErr = cause
 	now := time.Now()
 	h.exit.Store(&exitLatch{err: cause, beforeClose: true})
-	close(h.exitLatched)
 	h.resume.headExited(now)
+	close(h.exitLatched)
 	h.registry.input.close()
 	if h.startTimer != nil {
 		h.startTimer.Stop()

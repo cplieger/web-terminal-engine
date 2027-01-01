@@ -170,6 +170,9 @@ export default [
         "error",
         { prefer: "type-imports", fixStyle: "inline-type-imports" },
       ],
+      // JSR wants the type written on every exported name, also where the value
+      // says it already ("missing-explicit-type"); this rule refuses it there.
+      "@typescript-eslint/no-unnecessary-type-annotations": "off",
       // Discourage `any`, prefer `unknown`.
       "@typescript-eslint/no-explicit-any": "error",
       // Avoid silent fall-through bugs in async event handlers.

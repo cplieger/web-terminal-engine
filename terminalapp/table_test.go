@@ -81,7 +81,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 			"settings.terminals.get", "settings.terminals.save",
 			"settings.general.get", "settings.general.save",
 			"settings.log.get", "settings.log.save",
-			"settings.backups.get",
+			"settings.backups.get", "settings.backups.save", "backups.move", "backups.folders",
+			"settings.confirm", // for a person alone, since fewer backups can follow from it
 			"signin.sections", "signin.changes", "signin.export",
 			"signin.address.get", "signin.factors.get",
 			"signin.stay.get", "signin.reach.get",
@@ -89,8 +90,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		},
 		access.RightOwner: {
 			"signin.address.save", "signin.factors.save", "signin.stay.save", "signin.reach.save", "signin.import",
-			"backups.runs.delete", "backups.restore", "backups.settings", "backups.back", "backups.withdraw", "backups.move", "backups.folders",
-			"settings.backups.save", "settings.confirm", // which stands for a save of each
+			"backups.runs.delete", "backups.restore", "backups.settings", "backups.back", "backups.withdraw",
 		},
 		"the code of the first setup": {"backups.setup.runs", "backups.setup.state", "backups.setup.folders", "backups.setup.move", "backups.setup.restore"},
 	}

@@ -698,6 +698,25 @@ func TestAProxyIsNoVisitor(t *testing.T) {
 	}
 }
 
+// An agent with a key sets the backups up. To keep fewer of them takes a person, or a stolen key
+// could have spoilt data push out every good one.
+func TestAKeySetsTheBackupsUp(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "settings")
+	const section = "/settings/backups"
+	h.Save(section, key, kit.Object{"hour": 4, "nightly": 14, "by_hand": 7, "by_key": 3})
+	h.Call(200, "GET", "/backups/folders", key, nil, nil)
+	if status, answer := h.Try("POST", "/backups/move", key, kit.Object{"folder": "not-mounted"}); status == 401 || status == 403 {
+		t.Errorf("a key that may save the settings chooses no folder: %d %s", status, answer)
+	}
+	fewer := kit.Object{"value": kit.Object{"hour": 4, "nightly": 2, "by_hand": 7, "by_key": 3}}
+	h.Refused(403, "person_required", "PUT", section, key, fewer, "If-Match", h.Tag(section, key))
+	look := h.Key("look", "view")
+	h.Refused(403, "auth_right_required", "PUT", section, look, fewer, "If-Match", h.Tag(section, key))
+}
+
 // A server that has lost its store shows its backups to whoever has the code of the server,
 // and to nobody else, and one of them brings everything back.
 func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {

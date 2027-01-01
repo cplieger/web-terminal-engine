@@ -98,7 +98,7 @@ func (a *App) settingsSet() settingsapi.Set {
 	return settingsapi.Set{
 		Name: "settings", Settings: a.settings.all, File: func() (*sqlitestore.DB, error) { return a.db, a.noFile },
 		Read: scoped(access.RightSettings), Save: scoped(access.RightSettings), May: may, Who: who,
-		Rows: slices.Concat(a.settings.rows(), []settingsapi.Row{a.backupRow()}, a.c.Rows),
+		Rows: slices.Concat(a.settings.rows(), []settingsapi.Row{a.calls.Row()}, a.c.Rows),
 		Landed: func(ctx context.Context) error {
 			if err := a.settings.follow(ctx, a.db); err != nil {
 				return err

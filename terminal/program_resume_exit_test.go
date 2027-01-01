@@ -103,6 +103,31 @@ kill -KILL $$`)
 		}
 	})
 
+	// The last save waits for the exit to latch and then reads the record.
+	t.Run("latched only once the record has ended", func(t *testing.T) {
+		l := newSaveLog()
+		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))
+		h, dir := scriptedSession(t, m, "alias-r", exitScript)
+		l.awaitSaved(t, "holding prog", func(s SessionSet) bool { return holdsArgv(s, "alias-r", "prog") })
+		dropHeadProbe(h)
+		held, release := holdOnce(t, &testWaitHold)
+		touch(t, dir, "go")
+		awaitHeld(t, held, "the first process was never reaped")
+		h.Close()
+		h.resume.mu.Lock() // the monitor stops where it ends the record
+		release()
+		select {
+		case <-h.exitLatched:
+			t.Error("the exit latched while the record still stood")
+		case <-time.After(200 * time.Millisecond):
+		}
+		h.resume.mu.Unlock()
+		awaitHeld(t, h.exitLatched, "the exit never latched")
+		if err := m.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	})
+
 	t.Run("running at the close", func(t *testing.T) {
 		l := newSaveLog()
 		m := NewSessionManager(catFactory, WithManagerLogger(nil), WithSessionSetSave(l.save, nil))

@@ -48,7 +48,7 @@ type people struct {
 func signInSet(a *App) (*signin.Set, error) {
 	return signin.New(signin.Config{
 		App: a.c.ID, Title: a.c.Title, ReadRight: access.RightSettings, Sealer: a.sealer(), Logger: a.log,
-		Rules:    account.Rules{SetupTokenRequired: codeNeeded(func(ctx context.Context) bool { return a.lost.Load() || a.calls.Found(ctx) }), KeyPrefix: a.c.ID + "_", MaxSessionsPerUser: 50},
+		Rules:    account.Rules{SetupTokenRequired: codeNeeded(func(ctx context.Context) bool { return a.store.Lost() || a.calls.Found(ctx) }), KeyPrefix: a.c.ID + "_", MaxSessionsPerUser: 50},
 		Sections: []settings.Definition{a.reach.Definition()}, Rows: []settingsapi.Row{a.reach.Row()}, Landed: a.reach.Apply,
 		// The first owner's save has no Landed, so the names of it follow in the background.
 		Named: func(signin.Address) {
@@ -108,6 +108,11 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 		Store: store, Policy: account.SingleOwnerPolicy{}, Authenticator: authn, Hasher: hasher, Limiter: p.limiter,
 		Rules: set.Rules, FirstOwner: set.FirstOwner(), TOTP: codes,
 		Rights: rights(a.c.Rights), FailureKey: failures, Breach: set.Breach(), Logger: a.log,
+		OnEvent: func(account.Event) {
+			if a.store.Lost() {
+				a.lookSoon() // the first owner can be there now
+			}
+		},
 	})
 	return p, err
 }

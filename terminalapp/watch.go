@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cplieger/access/account"
 	"github.com/cplieger/go/health/v2"
 )
 
@@ -27,8 +28,32 @@ func (a *App) watch(ctx context.Context) {
 	}
 }
 
+// lookSoon asks for a look before its time.
+func (a *App) lookSoon() {
+	select {
+	case a.lookNow <- struct{}{}:
+	default: // one is coming
+	}
+}
+
+// goOn ends the wait for a choice after the store was lost, once somebody has set the app up
+// and has not brought a backup back: backups are made again from then on.
+func (a *App) goOn(ctx context.Context) error {
+	if a.people == nil || !a.store.Lost() {
+		return nil
+	}
+	s, err := a.people.State(ctx, account.Client{})
+	if err != nil || s.SetupRequired {
+		return err
+	}
+	return a.store.StartFresh(ctx)
+}
+
 // look is one look. It answers what is wrong in a form that only a new trouble changes.
 func (a *App) look(ctx context.Context, last []string) []string {
+	if err := a.goOn(ctx); err != nil {
+		a.unread(ctx, "No backup is made until the app knows that somebody has set it up.", err)
+	}
 	all, _ := a.wrong(ctx)
 	if ctx.Err() != nil {
 		return last

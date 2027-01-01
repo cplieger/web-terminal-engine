@@ -764,6 +764,46 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	}
 }
 
+// Until somebody has chosen after a loss, each start says so and no empty backup lies on top of
+// the good ones. Whoever sets the app up anew has chosen.
+func TestALostStoreBeginsAgain(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	h.backup(h.Key("everything", "view", "settings"))
+	h.Stop()
+	good := h.files("backups")
+	if err := os.RemoveAll(filepath.Join(h.Dir, "sqlite-live")); err != nil {
+		t.Fatal(err)
+	}
+	isLost := func() bool {
+		status, said := h.Get(h.Ops + "/healthz")
+		return status == http.StatusServiceUnavailable && strings.Contains(said, "store_lost")
+	}
+	for range 2 {
+		h.Start()
+		h.Eventually(isLost)
+		h.alarms("store_lost", "tryout")
+		h.Stop()
+		if now := h.files("backups"); !slices.Equal(now, good) {
+			t.Errorf("the backups are %v before anybody has chosen, want %v", now, good)
+		}
+	}
+	h.Start()
+	h.SetUp()
+	h.Eventually(func() bool { return !isLost() })
+	key := h.Key("everything", "view", "settings")
+	h.backup(key)
+	if wrong := h.wrong(key); slices.Contains(wrong, "store_lost") {
+		t.Errorf("after the first setup this is wrong: %v", wrong)
+	}
+	h.Stop()
+	h.Start()
+	if isLost() {
+		t.Error("the choice is forgotten at the next start")
+	}
+}
+
 // newestBackup are the files of the backup that was made last, and when.
 func (h app) newestBackup() (names []string, at time.Time) {
 	for _, name := range h.files("backups") {

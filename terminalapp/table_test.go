@@ -238,21 +238,7 @@ func TestALineThatWouldRepeat(t *testing.T) {
 // Somebody at home sets the app up without a code, unless something older lies there. A program
 // in the container never does, also by the container's own address.
 func TestWhoNeedsTheCode(t *testing.T) {
-	a := opened(t)
-	needed := func(peer, host string, header ...string) bool {
-		t.Helper()
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", http.NoBody)
-		r.RemoteAddr = netip.AddrPortFrom(netip.MustParseAddr(peer), 50000).String()
-		for i := 0; i+1 < len(header); i += 2 {
-			r.Header.Set(header[i], header[i+1])
-		}
-		state, err := a.people.State(t.Context(), account.Client{Host: r.Host, ClientAddr: a.clientAddr(r)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return state.SetupTokenRequired
-	}
-	const home, app = "192.168.77.20", "192.168.77.5:9848"
+	needed := codeAsked(t, opened(t))
 	if needed(home, app) {
 		t.Error("somebody at home is asked for the code of an empty app")
 	}
@@ -268,9 +254,24 @@ func TestWhoNeedsTheCode(t *testing.T) {
 			t.Errorf("%s: nobody asks for the code", name)
 		}
 	}
-	a.lost.Store(true)
-	if !needed(home, app) {
-		t.Error("nobody asks for the code after a loss")
+}
+
+const home, app = "192.168.77.20", "192.168.77.5:9848"
+
+// codeAsked answers whether a has whoever comes from peer to host give the code of the server.
+func codeAsked(t *testing.T, a *App) func(peer, host string, header ...string) bool {
+	return func(peer, host string, header ...string) bool {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", http.NoBody)
+		r.RemoteAddr = netip.AddrPortFrom(netip.MustParseAddr(peer), 50000).String()
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		state, err := a.people.State(t.Context(), account.Client{Host: r.Host, ClientAddr: a.clientAddr(r)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.SetupTokenRequired
 	}
 }
 
@@ -292,7 +293,7 @@ func ownAddr(t *testing.T) string {
 // A store that begins beside a key is one after a loss, also at the next start.
 func TestAKeyWithoutAStoreIsALoss(t *testing.T) {
 	a := opened(t)
-	if a.lost.Load() {
+	if a.store.Lost() {
 		t.Error("a first start counts as a loss")
 	}
 	dir := a.env.DataDir
@@ -312,7 +313,7 @@ func TestAKeyWithoutAStoreIsALoss(t *testing.T) {
 	}
 	shut(a)
 	b := again()
-	if b.lost.Load() {
+	if b.store.Lost() {
 		t.Error("a second start counts as a loss")
 	}
 	shut(b)
@@ -321,8 +322,8 @@ func TestAKeyWithoutAStoreIsALoss(t *testing.T) {
 	}
 	for range 2 {
 		b = again()
-		if !b.lost.Load() {
-			t.Error("the store is gone, and nobody says so")
+		if !b.store.Lost() || !codeAsked(t, b)(home, app) {
+			t.Error("the store is gone, and nobody says so, or asks for the code")
 		}
 		shut(b)
 	}

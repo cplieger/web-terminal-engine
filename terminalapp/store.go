@@ -30,7 +30,7 @@ func storeConfig(c *Config, env *Env, accounts, own []sqlitestore.Part) sqlitest
 		Signs: []string{env.KeyPath},
 		Dir:   filepath.Join(env.DataDir, liveFolder), Version: cmp.Or(c.Version, "unstamped"), Logger: c.Logger,
 		Files: []sqlitestore.File{
-			{Name: accountsFile, Parts: append([]sqlitestore.Part{accessdb.Part(), startPart, needsapi.Part()}, accounts...)},
+			{Name: accountsFile, Parts: append([]sqlitestore.Part{accessdb.Part(), needsapi.Part()}, accounts...)},
 			{Name: c.ID, Parts: slices.Concat(own, c.Parts)},
 		},
 	}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"github.com/cplieger/access/accessadmin"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/sqlitestore"
 )
 
 // keyFileWait bounds the wait for another process that holds the key file.
@@ -190,28 +188,4 @@ func failureKey(s *sealed.Sealer) (key []byte, err error) {
 		_, err = rand.Read(key)
 	}
 	return key, err
-}
-
-// startPart keeps whether the store began beside the key file of one that was gone.
-var startPart = sqlitestore.Part{
-	Name:     "terminalapp_start",
-	Steps:    []sqlitestore.Step{{SQL: `create table terminalapp_start(name text not null primary key check(name = 'start'), after_loss integer not null) strict`}},
-	NoBackup: []string{"terminalapp_start"},
-}
-
-// beganAfterLoss reports that, and keeps it at the first start. hadKey says that the key file
-// was there at this one.
-func beganAfterLoss(ctx context.Context, db *sqlitestore.DB, hadKey bool) (lost bool, err error) {
-	err = db.Save(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
-		if _, e := t.ExecContext(ctx, `insert into terminalapp_start(name, after_loss) values('start', ?) on conflict do nothing`, hadKey); e != nil {
-			return e
-		}
-		var e error
-		lost, _, e = sqlitestore.One(ctx, t, func(r *sql.Rows) (is bool, err error) {
-			err = r.Scan(&is)
-			return is, err
-		}, `select after_loss from terminalapp_start`)
-		return e
-	})
-	return lost, err
 }

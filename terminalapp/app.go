@@ -80,8 +80,6 @@ type App struct {
 	making sync.Mutex // one new key at a time
 	// unnoted says that a new key was made whose name the store does not have yet.
 	unnoted bool
-	// lost says that the store began beside the key of one that was gone.
-	lost atomic.Bool
 }
 
 // ownShare is the part of the container's memory that is for the server, with the lines that it
@@ -201,8 +199,8 @@ func (a *App) openOps(ctx context.Context) error {
 // moment is waited for.
 func (a *App) opened() {
 	a.health.open.Store(true)
-	if a.health.away.Load() != nil {
-		a.lookNow <- struct{}{}
+	if a.health.away.Load() != nil || a.store.Lost() {
+		a.lookSoon()
 	}
 	a.closes(func(ctx context.Context) error {
 		a.health.open.Store(false)
@@ -310,12 +308,7 @@ func (a *App) beginSettings(ctx context.Context, created bool) error {
 }
 
 func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
-	lost, err := beganAfterLoss(ctx, a.accounts, a.keyFault != nil || a.sealer().KeyIDs().Current != "")
-	if err != nil {
-		return err
-	}
-	a.lost.Store(lost)
-	err = a.fitKey(ctx)
+	err := a.fitKey(ctx)
 	if err != nil {
 		return err
 	}

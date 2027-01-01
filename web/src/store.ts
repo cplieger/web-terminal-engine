@@ -1434,7 +1434,7 @@ export class LineStore {
       this.altDirty = true;
     }
     if (this.altRows.length !== height) {
-      const next: WireRun[][] = new Array<WireRun[]>(height);
+      const next = new Array<WireRun[]>(height);
       for (let i = 0; i < height; i++) {
         next[i] = this.altRows[i] ?? [];
       }

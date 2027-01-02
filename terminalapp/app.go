@@ -96,9 +96,7 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 		return nil, err
 	}
 	memlimit.Set(memlimit.Config{Share: ownShare, Beside: 2 * sqlitestore.MemoryPerFile, Logger: a.log})
-	if set := setOf(c.Gone); len(set) > 0 {
-		a.log.InfoContext(ctx, "app.env.not_read", "detail", "A setting in the app has taken the place of each of these variables. Take them out of the compose file.", "names", set)
-	}
+	a.sayVariables(ctx)
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, a.Close(ctx))
@@ -134,6 +132,16 @@ func Open(ctx context.Context, c *Config) (a *App, err error) {
 	}
 	a.opened()
 	return a, nil
+}
+
+// sayVariables names those in the compose file that do not count, never what they say.
+func (a *App) sayVariables(ctx context.Context) {
+	if a.env.adminWrong {
+		a.log.WarnContext(ctx, "settings.value.refused", "detail", "It has to be an absolute path, so the default counts.", "name", varAdmin, "counts", a.env.AdminSocket)
+	}
+	if set := setOf(a.c.Gone); len(set) > 0 {
+		a.log.InfoContext(ctx, "app.env.not_read", "detail", "A setting in the app has taken the place of each of these variables. Take them out of the compose file.", "names", set)
+	}
 }
 
 // newApp is an app that has opened nothing.

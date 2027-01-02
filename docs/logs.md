@@ -95,6 +95,7 @@ The apps that are built on `terminalapp` write these lines too. The libraries be
 | `store.key_file.unchecked` | `WARN` | Nobody can tell whether the key file is the one that this store was used with. |
 | `store.state.unread` | `WARN` | The list of what is wrong has only what is known without it. Or: Nobody can say whether somebody has come in without a second factor. Or: Nobody can say whether the settings of the sign-in count. Or: Nobody can say whether somebody has to look at the settings. Or: Nobody can tell. Or: No backup is made until the app knows that somebody has set it up. |
 | `app.env.not_read` | `INFO` | A setting in the app has taken the place of each of these variables. Take them out of the compose file. |
+| `settings.value.refused` | `WARN` | What the variable says does not count. `name` is the variable, and `counts` what is used in its place. |
 | `app.service.ready` | `INFO` | The server serves. The line has its version and its addresses. |
 | `app.service.restarting` | `INFO` | Somebody has asked to bring something back, which the next start tries. |
 | `backup.change.asked` | `INFO` | Somebody asked to make, bring back, move or delete a backup. The line says what and who. |

@@ -55,7 +55,8 @@ func Command(c *Config, args []string, stdout, stderr io.Writer) (code int, ok b
 
 func admin(ctx context.Context, c *Config, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && accessadmin.Has(args[0]) {
-		return accessadmin.Run(ctx, accessadmin.Command{Program: c.Program, Socket: adminSocket(), Args: args, Stdout: stdout, Stderr: stderr})
+		socket, _ := adminSocket()
+		return accessadmin.Run(ctx, accessadmin.Command{Program: c.Program, Socket: socket, Args: args, Stdout: stdout, Stderr: stderr})
 	}
 	var b strings.Builder
 	b.WriteString("usage:\n")

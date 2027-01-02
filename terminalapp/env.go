@@ -26,6 +26,7 @@ type Env struct {
 	OpsAddr string
 	// AdminSocket takes the commands of `<program> admin`.
 	AdminSocket string
+	adminWrong  bool // what ADMIN_SOCKET says does not count
 }
 
 const (
@@ -34,14 +35,21 @@ const (
 	varProduct = "LISTEN_ADDR"
 	varPlain   = "PLAIN_LISTEN_ADDR"
 	varOps     = "OPS_LISTEN_ADDR"
+	varAdmin   = "ADMIN_SOCKET"
 )
 
 func opsAddr(p Ports) string { return httpserver.ListenAddr(envx.String(envx.K(varOps)), p.Ops) }
 
 func dataDir() string { return cmp.Or(envx.String(envx.K(varData)), "/data") }
 
-func adminSocket() string {
-	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), filepath.Join(dataDir(), "admin", "admin.sock"))
+// adminSocket is where the app and its commands on the server meet, and whether ADMIN_SOCKET
+// names a place that does not count: a relative one depends on the folder each was started in.
+// The app needs the socket for nothing else, so the default takes its place.
+func adminSocket() (path string, wrong bool) {
+	if path = envx.String(envx.K(varAdmin)); filepath.IsAbs(path) {
+		return path, false
+	}
+	return filepath.Join(dataDir(), "admin", "admin.sock"), path != ""
 }
 
 // setOf answers those of names that the environment has, by their names alone.
@@ -57,16 +65,16 @@ func setOf(names []string) (set []string) {
 // LoadEnv reads the environment.
 func LoadEnv(p Ports) (*Env, error) {
 	e := &Env{
-		DataDir:     dataDir(),
-		Addr:        httpserver.ListenAddr(envx.String(envx.K(varProduct)), p.Product),
-		PlainAddr:   httpserver.ListenAddr(envx.String(envx.K(varPlain)), p.Plain),
-		OpsAddr:     opsAddr(p),
-		AdminSocket: adminSocket(),
+		DataDir:   dataDir(),
+		Addr:      httpserver.ListenAddr(envx.String(envx.K(varProduct)), p.Product),
+		PlainAddr: httpserver.ListenAddr(envx.String(envx.K(varPlain)), p.Plain),
+		OpsAddr:   opsAddr(p),
 	}
+	e.AdminSocket, e.adminWrong = adminSocket()
 	// sealed makes this directory for the owner alone, whatever the mode of the volume.
 	e.KeyPath = cmp.Or(envx.String(envx.K(varKey)), filepath.Join(e.DataDir, "keys", "key"))
 	var errs []error
-	for _, path := range []struct{ name, value string }{{varData, e.DataDir}, {varKey, e.KeyPath}, {"ADMIN_SOCKET", e.AdminSocket}} {
+	for _, path := range []struct{ name, value string }{{varData, e.DataDir}, {varKey, e.KeyPath}} {
 		if !filepath.IsAbs(path.value) {
 			errs = append(errs, fmt.Errorf("%s: want an absolute path", path.name))
 		}

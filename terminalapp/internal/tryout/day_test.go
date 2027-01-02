@@ -611,6 +611,19 @@ func TestASecondCopyEnds(t *testing.T) {
 	h.Call(200, "GET", "/terminals/all", "", nil, nil)
 }
 
+// A place for the commands that is none stops no app: they meet it at the usual one.
+func TestASocketThatIsNoPath(t *testing.T) {
+	h := home(t, "ADMIN_SOCKET=run/made-up")
+	h.StartUntil("msg=settings.value.refused ")
+	h.WaitFor("msg=app.service.ready ")
+	if out, err := h.Command("admin", "setup-token").CombinedOutput(); err != nil {
+		t.Errorf("the command does not reach the app: %v\n%s", err, out)
+	}
+	if strings.Contains(h.Stop(), "run/made-up") {
+		t.Error("the log repeats what was written there")
+	}
+}
+
 // A start that fails half way leaves nothing behind that the next one stumbles over.
 func TestAPortThatIsTaken(t *testing.T) {
 	h := home(t)

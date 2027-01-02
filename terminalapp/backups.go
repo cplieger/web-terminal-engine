@@ -75,8 +75,12 @@ func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
 			return "Every open terminal ends, with the program in it.", nil
 		},
 		Before: func(ctx context.Context, act backupapi.Act) error {
-			a.log.InfoContext(ctx, "backup.change.asked", "does", string(act.Does), "subject", string(cmp.Or(act.Run, act.State, backupapi.Name(act.Folder))), "by", who(ctx))
-			return nil
+			subject, right := string(cmp.Or(act.Run, act.State, backupapi.Name(act.Folder))), access.RightBackups
+			if act.Does == backupapi.DeedMove {
+				right = "" // whoever may set the backups up may choose their folder
+			}
+			a.log.InfoContext(ctx, "backup.change.asked", "does", string(act.Does), "subject", subject, "by", who(ctx))
+			return a.note(ctx, right, "backup_"+string(act.Does), subject)
 		},
 	})
 	return err

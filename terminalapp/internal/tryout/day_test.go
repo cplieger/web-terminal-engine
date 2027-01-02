@@ -886,7 +886,7 @@ func TestAKeySetsTheBackupsUp(t *testing.T) {
 func TestAKeyWithEveryTickNeedsNobody(t *testing.T) {
 	h := home(t)
 	h.Start()
-	h.SetUp()
+	secret := h.SetUp()
 	key, look := h.Key("everything", "view", "screen", "tabs", "commands", "settings", "api_keys", "sign_in", "backups"), h.Key("look", "view")
 	value := func(section string) kit.Object {
 		var view struct{ Value kit.Object }
@@ -913,6 +913,8 @@ func TestAKeyWithEveryTickNeedsNobody(t *testing.T) {
 	h.Call(202, "POST", "/backups/restore", key, kit.Object{"run": run}, nil)
 	h.Ended()
 	h.Start()
+	h.SignIn(secret)
+	h.noted(t, run, "tryout.backup_restore", "everything")
 	if got := value(terminals)["max_open"]; got != 7.0 {
 		t.Errorf("%v terminals may be open after the restore, want 7 as in the backup", got)
 	}
@@ -924,6 +926,23 @@ func TestAKeyWithEveryTickNeedsNobody(t *testing.T) {
 	}
 	h.Refused(403, "auth_right_required", "DELETE", "/backups/runs/"+run, look, nil)
 	h.Call(204, "DELETE", "/backups/runs/"+run, key, nil, nil)
+	h.noted(t, run, "tryout.backup_delete", "everything")
+}
+
+// noted fails the test when the security log has no line of this kind about subject by the key
+// with this label.
+func (h app) noted(t *testing.T, subject, kind, label string) {
+	t.Helper()
+	var page struct {
+		Entries []struct {
+			Detail string
+			Actor  struct{ Label, Username string }
+		}
+	}
+	h.Call(200, "GET", "/auth/security-log?limit=100&kind="+kind, "", nil, &page)
+	if e := page.Entries; len(e) != 1 || e[0].Detail != subject || e[0].Actor.Label != label || e[0].Actor.Username != kit.Username {
+		t.Errorf("the security log has %+v for %s, want one line about %s by %s", e, kind, subject, label)
+	}
 }
 
 // A server that has lost its store shows its backups to whoever has the code of the server,

@@ -5,10 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accessdb"
+	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/access/ratelimit"
@@ -114,6 +119,43 @@ func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err e
 		},
 	})
 	return p, err
+}
+
+// note writes into the security log who is about to do what, and with an error nothing is done.
+// With a right it asks for it once more first, since the call can have waited. In the first setup
+// it writes nothing: nobody has signed in, and a first line has everybody asked for the code.
+func (a *App) note(ctx context.Context, right, what, detail string) error {
+	p, ok := accesswire.Principal(ctx)
+	if !ok {
+		if st, err := a.people.State(ctx, account.Client{}); err != nil || st.SetupRequired {
+			return err
+		}
+	}
+	return accessdb.New(a.accounts).Update(ctx, func(tx account.Tx) error {
+		if right != "" {
+			if err := a.people.RequireRightIn(ctx, tx, p, right); err != nil {
+				return err
+			}
+		}
+		_, err := a.people.AppendLog(ctx, tx, account.AppEntry{Kind: a.c.ID + "." + what, Detail: oneLine(detail), Actor: account.As(p)})
+		return err
+	})
+}
+
+// oneLine is text as a line of the security log takes it: 256 bytes that can be seen.
+func oneLine(text string) string {
+	if strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) || !utf8.ValidString(text) {
+		text = strconv.QuoteToASCII(text)
+	}
+	const most = 256
+	if len(text) <= most {
+		return text
+	}
+	text = text[:most-len("…")]
+	for !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return text + "…"
 }
 
 func (p *people) close(ctx context.Context) error {

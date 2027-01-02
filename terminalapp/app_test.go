@@ -28,3 +28,17 @@ func TestBuildVersionStaysInTheServer(t *testing.T) {
 		}
 	}
 }
+
+// The security log takes one line of 256 bytes that can be seen, and the name of a folder can be
+// anything: a restore or a move must not fail for that.
+func TestALineOfTheSecurityLog(t *testing.T) {
+	long := strings.Repeat("é", 200)
+	for given, want := range map[string]string{
+		"/backups/nas": "/backups/nas", "sauvegardes été": "sauvegardes été", "a\nb": `"a\nb"`, "a\xffb": `"a\xffb"`,
+		long: strings.Repeat("é", 126) + "…",
+	} {
+		if got := oneLine(given); got != want || len(got) > 256 {
+			t.Errorf("%q is %q with %d bytes, want %q", given, got, len(got), want)
+		}
+	}
+}

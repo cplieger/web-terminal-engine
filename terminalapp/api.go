@@ -14,6 +14,7 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/storewire/backupapi"
 	"github.com/cplieger/go/storewire/reachapi"
 	"github.com/cplieger/go/storewire/settingsapi"
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
@@ -94,11 +95,21 @@ func (a *App) newAPI(m *terminal.SessionManager, own *Rows) (*httpwire.API, http
 	return api, t.CredentialNames(), nil
 }
 
+// backupRow is the section of the backups. Whoever may look at the app sees when they are made
+// and how many stay.
+func (a *App) backupRow() settingsapi.Row {
+	row := a.calls.Row()
+	if section, is := row.(*settingsapi.Section[backupapi.Settings, settingsapi.NoSecrets]); is {
+		section.ReadRight = access.RightView
+	}
+	return row
+}
+
 func (a *App) settingsSet() settingsapi.Set {
 	return settingsapi.Set{
 		Name: "settings", Settings: a.settings.all, File: func() (*sqlitestore.DB, error) { return a.db, a.noFile },
 		Read: scoped(access.RightSettings), Save: scoped(access.RightSettings), May: may, Who: who,
-		Rows: slices.Concat(a.settings.rows(), []settingsapi.Row{a.calls.Row()}, a.c.Rows),
+		Rows: slices.Concat(a.settings.rows(), []settingsapi.Row{a.backupRow()}, a.c.Rows),
 		Landed: func(ctx context.Context) error {
 			if err := a.settings.follow(ctx, a.db); err != nil {
 				return err

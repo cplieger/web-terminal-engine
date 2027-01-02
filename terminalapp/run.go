@@ -37,18 +37,18 @@ var errStoreStopped = errors.New("nobody knows whether the last save is on the d
 // Run opens the product ports and serves until ctx ends, or until somebody asks for a restart
 // to bring a backup back, which is a stop as well. It closes the app.
 func (a *App) Run(ctx context.Context, s *Serving) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
 	a.manager.Store(s.Manager)
 	ports, serve, err := a.site(ctx, s)
 	if err != nil {
-		return errors.Join(err, a.endTerminals(ctx, s), a.Close(ctx))
+		return at("ports", errors.Join(err, a.endTerminals(ctx, s), a.Close(ctx)))
 	}
 	admin, err := ownersock.Listen(ownersock.Config{Path: a.env.AdminSocket, Logger: a.log})
 	if err != nil {
 		a.log.WarnContext(ctx, "app.admin_socket.not_open", "detail", "The commands of `"+a.c.Program+" admin` do not work, and everything else does. ADMIN_SOCKET can name a place on another disk.", "path", a.env.AdminSocket, "error", err)
 	}
-	a.restart.Store(&stop)
+	a.restart.Store(new(func() { end(errAgain) }))
 	if a.noFile == nil {
 		limits := func(t Terminals) { s.Manager.SetMaxSessions(int(t.MaxOpen)) }
 		a.settings.changed.Store(&limits)
@@ -82,14 +82,20 @@ func (a *App) Run(ctx context.Context, s *Serving) error {
 	}, s.Parts...)
 	addrs := ports.Addrs()
 	a.health.serving.Store(true)
-	a.log.InfoContext(ctx, "app.service.ready", "version", a.c.Version, "https", addrs.HTTPS, "http", addrs.Plain, "ops", a.ops, "admin_socket", a.env.AdminSocket)
 	accessadmin.LogSetup(ctx, a.log, a.people.Service, "docker exec "+a.c.Program+" "+a.c.Program, firstAddress(addrs.HTTPS))
 	closing := a.close
 	a.close = nil
-	return lifecycle.Run(ctx, lifecycle.Config{
+	ended := lifecycle.Run(ctx, lifecycle.Config{
 		Logger: a.log, Parts: parts, Close: closing,
 		Drain: func() { a.health.draining.Store(true) },
 	})
+	switch {
+	case ended != nil:
+		return &runError{ended}
+	case errors.Is(context.Cause(ctx), errAgain):
+		return errAgain
+	}
+	return nil
 }
 
 // firstAddress is where somebody opens an app that nobody has set up: it does not know yet by

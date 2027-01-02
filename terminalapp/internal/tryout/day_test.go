@@ -117,8 +117,8 @@ func (h app) asks(path, run string, header ...string) []string {
 // A program alone does the whole first day.
 func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
-	h.Start()
-	h.WaitFor(`"command":"docker exec tryout tryout admin setup-token"`)
+	h.StartUntil(`"command":"docker exec tryout tryout admin setup-token"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 	if status, _ := h.Get(h.Plain + "/"); status != http.StatusPermanentRedirect && status != http.StatusTemporaryRedirect {
 		t.Errorf("the plain port answers %d, want the way to HTTPS", status)
@@ -270,7 +270,7 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.StartUntil(`"msg":"store.files.open_failed"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.Eventually(h.Listens)
 	if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, "is damaged") {
 		t.Errorf("/healthz answers %d: %s", status, why)
@@ -371,7 +371,7 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	for code, content := range map[string][]byte{"key_file_missing": nil, "key_file_foreign": foreign, "key_file_unusable": {}} {
 		put(content)
 		h.StartUntil(`"msg":"store.key_file.away"`)
-		h.WaitFor(`"msg":"app.service.ready"`)
+		h.WaitFor(`"msg":"httpserver.ports.opened"`)
 		if got := h.wrong(key); !slices.Contains(got, code) {
 			t.Errorf("the status says %v, want %s", got, code)
 		}
@@ -415,7 +415,7 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	}
 	h.Refused(409, "backup_key_file_gone", "POST", "/backups/restore", restorer, kit.Object{"run": run})
 	names, _ := h.newestBackup()
-	if out, err := h.Command("store", "restore", names[0]).CombinedOutput(); err == nil || !strings.Contains(string(out), "Do not stop it") {
+	if out, err := h.Command("store", "restore", names[0]).CombinedOutput(); err == nil || !strings.Contains(string(out), "a stop would lose it") {
 		t.Errorf("the command sends somebody to the stop that loses the key: %v\n%s", err, out)
 	}
 	// Whatever lies there now, only the key itself ends it.
@@ -440,7 +440,7 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	}
 	h.Stop()
 	h.StartUntil(`"msg":"store.key_file.away"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err != nil || !strings.Contains(string(out), "no longer open: 1") {
 		t.Fatalf("the new key: %v\n%s", err, out)
 	}
@@ -457,7 +457,7 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	h.Stop()
 	put(kept)
 	h.StartUntil(`"reason":"older than the key of `)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	if got := h.wrong(key); !slices.Contains(got, "key_file_older") {
 		t.Errorf("with the key file from before the status says %v", got)
 	}
@@ -503,7 +503,7 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.StartUntil(`"msg":"store.key_file.away"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.backup(key)
 	if got := len(h.files("backups")); got <= before {
 		t.Errorf("there are %d files of backups, want the %d from before and the new ones", got, before)
@@ -582,7 +582,7 @@ func TestNoNewKeyBesideADamagedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.StartUntil(`"msg":"store.key_file.away"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key was made:\n%s", out)
 	}
@@ -611,7 +611,7 @@ func TestAForeignKeyBesideADamagedFile(t *testing.T) {
 		}
 	}
 	h.StartUntil(`"msg":"store.key_file.away"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") || !slices.Contains(got, "store_unreadable") {
 		t.Errorf("the status says %v", got)
 	}
@@ -635,7 +635,7 @@ func TestASecondCopyEnds(t *testing.T) {
 func TestASocketThatIsNoPath(t *testing.T) {
 	h := home(t, "ADMIN_SOCKET=run/made-up")
 	h.StartUntil(`"msg":"settings.value.refused"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	if out, err := h.Command("admin", "setup-token").CombinedOutput(); err != nil {
 		t.Errorf("the command does not reach the app: %v\n%s", err, out)
 	}
@@ -653,7 +653,7 @@ func TestTheLogAsText(t *testing.T) {
 	h.Save("/settings/log", key, kit.Object{"level": "info", "format": "text"})
 	h.Key("another", "view")
 	log := h.Stop()
-	if !strings.Contains(log, `"msg":"app.service.ready"`) || !strings.Contains(log, "level=INFO msg=") {
+	if !strings.Contains(log, `"msg":"httpserver.ports.opened"`) || !strings.Contains(log, "level=INFO msg=") {
 		t.Errorf("the log does not change its form:\n%s", log)
 	}
 }
@@ -666,7 +666,7 @@ func TestAPortThatIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	if said, err := h.Command().CombinedOutput(); err == nil || !strings.Contains(string(said), "LISTEN_ADDR") {
+	if said, err := h.Command().CombinedOutput(); err == nil || !strings.Contains(string(said), "LISTEN_ADDR") || strings.Count(string(said), `"msg":"app.start.failed","stage":"ports"`) != 1 {
 		t.Errorf("a start on a taken port ends with %v and says:\n%s", err, said)
 	}
 	if took := time.Since(began); took > 8*time.Second {
@@ -905,7 +905,7 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.StartUntil(`"msg":"store.files.lost"`)
-	h.WaitFor(`"msg":"app.service.ready"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.Refused(401, "auth_key_invalid", "GET", "/backups/runs", key, nil)
 	h.Refused(403, "auth_setup_refused", "GET", "/backups/setup/runs", "", nil)
 	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}

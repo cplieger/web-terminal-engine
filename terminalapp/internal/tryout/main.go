@@ -8,8 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/cplieger/go/core/lifecycle"
 	"github.com/cplieger/go/sqlitestore"
@@ -29,15 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if code, ok := terminalapp.Command(c, args, stdout, stderr); ok {
 		return code
 	}
-	c.SetUpLog(stderr)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	err := serve(ctx, c, os.Getenv("TRYOUT_WAITS_FOR"))
-	if err == nil || errors.Is(err, terminalapp.ErrStopped) {
-		return 0
-	}
-	_, _ = io.WriteString(stderr, "tryout: "+err.Error()+"\n")
-	return 1
+	return c.Main(stderr, func(ctx context.Context) error { return serve(ctx, c, os.Getenv("TRYOUT_WAITS_FOR")) })
 }
 
 // serve runs the app. With a file to wait for, it is one that keeps its terminals.

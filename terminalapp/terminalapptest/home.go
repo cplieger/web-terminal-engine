@@ -136,7 +136,7 @@ func (h *Home) Command(args ...string) *exec.Cmd {
 // Start starts the app and waits until it serves.
 func (h *Home) Start() {
 	h.t.Helper()
-	h.StartUntil(`"msg":"app.service.ready"`)
+	h.StartUntil(`"msg":"httpserver.ports.opened"`)
 }
 
 // StartUntil starts the app and waits for a line of its log that has text.
@@ -236,15 +236,25 @@ func (h *Home) Stop() (log string) {
 	return r.log.String()
 }
 
-// Ended waits until the app ends by itself, as for a restart, and answers its log.
+// Ended waits until the app ends by itself to be started anew, and answers its log. Its exit code
+// is not 0, or a container with `restart: on-failure` would stay down.
 func (h *Home) Ended() (log string) {
 	h.t.Helper()
+	r := h.running
 	select {
-	case <-h.running.done:
+	case <-r.done:
 	case <-time.After(Patience):
 		h.t.Fatal("the app does not end")
 	}
-	return h.Stop()
+	h.running = nil
+	_ = r.cmd.Wait() // the code says it
+	if code := r.cmd.ProcessState.ExitCode(); code != 1 {
+		h.t.Errorf("the app ends with %d, want 1:\n%s", code, r.log.String())
+	}
+	if log = r.log.String(); strings.Contains(log, `"msg":"app.run.failed"`) || strings.Contains(log, `"msg":"lifecycle.part.ended"`) {
+		h.t.Errorf("an end on purpose reads like a failure:\n%s", log)
+	}
+	return log
 }
 
 // Call makes a call below /api as the app's page does, or with key as a program, and fails the

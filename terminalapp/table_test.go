@@ -356,7 +356,7 @@ func TestABackupOnAShareIsALoss(t *testing.T) {
 
 // Where every row is still there, nobody is sent to a backup: it would take the newest ones away.
 func TestABackupIsNoAnswerToADiskThatRefuses(t *testing.T) {
-	for _, err := range []error{sqlitestore.ErrFull, filesafe.ErrNotOwned, fs.ErrPermission, syscall.EROFS} {
+	for _, err := range []error{sqlitestore.ErrFull, filesafe.ErrNotOwned, fs.ErrPermission, sqlitestore.ErrDisk, syscall.EROFS} {
 		o := outageOf(fmt.Errorf("accounts: %w", err))
 		if o == &outages[len(outages)-1] || strings.Contains(o.reason, "backup") {
 			t.Errorf("for %v the app says %q", err, o.reason)

@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/cplieger/access/accessadmin"
+	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
 )
@@ -145,10 +148,53 @@ func (a *App) goOnWithOlderKey(ctx context.Context) (most int, err error) {
 	return k.Sealed, a.store.NewKey(ctx, file.Sealer())
 }
 
-// keyIsGone says that the app alone still has the key, which a restart would lose.
+// keyLook is what the last look at the key file under the running app has found.
+type keyLook struct {
+	sync.Mutex
+	right fs.FileInfo // the file as it was when it held our key
+	lost  bool
+}
+
+// keyIsGone says that the app alone still has the key, which a restart would lose. That ends
+// only when a file with this very key lies in its place again: another file there, or a folder
+// that the app may not look into, brings nothing back.
 func (a *App) keyIsGone() bool {
-	c, is := a.keyCondition()
-	return is && c.Code == keyGone.Name
+	ours := a.sealer().KeyIDs().Current
+	if a.health.away.Load() != nil || ours == "" {
+		return false
+	}
+	look := &a.keyFile
+	look.Lock()
+	defer look.Unlock()
+	now, err := os.Lstat(a.env.KeyPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		look.lost = true
+		return true
+	case err != nil: // nobody can tell
+		return look.lost
+	case !look.lost && look.right != nil && os.SameFile(now, look.right) && now.ModTime().Equal(look.right.ModTime()):
+		return false
+	}
+	file, err := readKeyFile(a.env.KeyPath)
+	switch {
+	case err == nil:
+		look.lost = file.KeyIDs().Current != ours
+	case !errors.Is(err, fs.ErrPermission) && !errors.Is(err, filesafe.ErrRaced):
+		look.lost = true
+	}
+	if err == nil && !look.lost {
+		look.right = now
+	}
+	return look.lost
+}
+
+// readKeyFile reads the key file beside whoever holds it. What is wrong with it is for the caller
+// to say, who looks again and again.
+func readKeyFile(path string) (*sealed.Opener, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), keyFileWait)
+	defer cancel()
+	return sealed.OpenKeyFileReadOnly(ctx, path, sealed.WithLogger(slog.New(slog.DiscardHandler)))
 }
 
 // keyCondition is what is wrong with the key file now, if anything.
@@ -157,13 +203,10 @@ func (a *App) keyCondition() (c health.Condition, is bool) {
 	switch {
 	case away != nil:
 		c = health.Condition{Code: away.Name, Level: away.Level, Since: a.started}
-	case a.sealer().KeyIDs().Current == "":
-		return c, false
-	default:
-		if _, err := os.Lstat(a.env.KeyPath); !errors.Is(err, fs.ErrNotExist) {
-			return c, false
-		}
+	case a.keyIsGone():
 		c = health.Condition{Code: keyGone.Name, Level: keyGone.Level}
+	default:
+		return c, false
 	}
 	c.Facts.SetText("path", health.Text(a.env.KeyPath))
 	switch away {

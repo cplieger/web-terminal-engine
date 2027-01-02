@@ -54,6 +54,7 @@ var outages = []outage{
 	{sqlitestore.ErrFull, varData, "the store cannot open: the disk is full, so it needs room", httpserver.OutageUnwritable},
 	{filesafe.ErrNotOwned, varData, noAccess, httpserver.OutageUnreadable},
 	{fs.ErrPermission, varData, noAccess, httpserver.OutageUnreadable},
+	{sqlitestore.ErrDisk, varData, "the store cannot open: the disk takes nothing, so it may be failing or can only be read", httpserver.OutageUnwritable},
 	{syscall.EROFS, varData, "the store cannot open: its folder can only be read, so it has to be mounted for writing", httpserver.OutageUnwritable},
 	{nil, varData, "the store cannot open: the log says why", httpserver.OutageUnreadable},
 }

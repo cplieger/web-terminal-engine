@@ -94,6 +94,10 @@ func storeCommand(ctx context.Context, c *Config, args []string, stdout, stderr 
 		}
 		store := storeConfig(&own, env, []sqlitestore.Part{signIn.Part()}, []sqlitestore.Part{sections.all.Part(), settingsapi.Part()})
 		b := backupConfig(&own, env.DataDir, &store, sections.all, signIn)
+		b.KeyGone = func() bool { // while the app runs, which alone has the key then
+			_, err := readKeyFile(env.KeyPath)
+			return err != nil
+		}
 		return func() int { return storecmd.Run(ctx, b, args, stdout, stderr) }, nil
 	}()
 	if err != nil {

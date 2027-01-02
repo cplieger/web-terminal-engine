@@ -64,11 +64,10 @@ func signInSet(a *App) (*signin.Set, error) {
 
 // clientAddr is who makes r, by the proxies the owner trusts.
 func (a *App) clientAddr(r *http.Request) access.ClientAddr {
-	var trusted []netip.Prefix
 	if p := a.ports.Load(); p != nil {
-		trusted = p.TrustedProxies().Live()
+		return access.ClientAddr(p.Visitor(r))
 	}
-	return accesswire.ClientAddr(r, trusted...)
+	return accesswire.ClientAddr(r) // nobody trusts a proxy before the ports are open
 }
 
 func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err error) {

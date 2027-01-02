@@ -413,9 +413,27 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	if status, why := h.Get(h.Ops + "/healthz"); status != 200 {
 		t.Errorf("/healthz answers %d, and a restart would lose the key: %s", status, why)
 	}
-	if status, answer := h.Try("POST", "/backups/restore", restorer, kit.Object{"run": run}); status < 400 {
-		t.Errorf("a restore starts the app again, and the key is lost: %d %s", status, answer)
+	h.Refused(409, "backup_key_file_gone", "POST", "/backups/restore", restorer, kit.Object{"run": run})
+	names, _ := h.newestBackup()
+	if out, err := h.Command("store", "restore", names[0]).CombinedOutput(); err == nil || !strings.Contains(string(out), "Do not stop it") {
+		t.Errorf("the command sends somebody to the stop that loses the key: %v\n%s", err, out)
 	}
+	// Whatever lies there now, only the key itself ends it.
+	for what, content := range map[string][]byte{"the file of another installation": foreign, "an empty file": {}} {
+		put(content)
+		if got := h.wrong(key); !slices.Equal(got, []string{"key_file_gone"}) {
+			t.Errorf("with %s in its place the status says %v", what, got)
+		}
+	}
+	put(kept)
+	if got := h.wrong(key); len(got) != 0 {
+		t.Errorf("with the key back the status says %v", got)
+	}
+	put(foreign) // without a moment in which there is none
+	if got := h.wrong(key); !slices.Equal(got, []string{"key_file_gone"}) {
+		t.Errorf("with another key in its place the status says %v", got)
+	}
+	put(nil)
 	h.Call(200, "GET", "/backups/runs", restorer, nil, nil) // it goes on
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key took the place of the one that the app runs with:\n%s", out)

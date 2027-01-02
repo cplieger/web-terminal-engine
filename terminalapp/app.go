@@ -53,6 +53,7 @@ type App struct {
 
 	key      *sealed.KeyFile // nil where keyFault says why
 	keyFault error
+	keyFile  keyLook
 	laterKey time.Time // the one that the store needs, where the key file is from before
 	store    *sqlitestore.Set
 	db       *sqlitestore.DB // the app's own file, nil where noFile says why

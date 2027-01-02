@@ -913,11 +913,7 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	h.Ended()
 
 	// Whoever does not go on with the setup has backups each night all the same, and keeps the old.
-	yesterday := time.Now().Add(-23 * time.Hour)
-	isNew := func() bool { _, at := h.newestBackup(); return at.After(yesterday) }
-	for isNew() {
-		h.onlyOlderBackups()
-	}
+	isNew := h.onlyBackupsBeforeToday()
 	old := h.files("backups")
 	h.Start()
 	h.Refused(401, "auth_key_invalid", "GET", "/status", key, nil) // a backup lets nobody in
@@ -943,6 +939,41 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	now := h.files("backups")
 	if gone := slices.DeleteFunc(before, func(f string) bool { return slices.Contains(now, f) }); len(before) < 24 || len(gone) > 0 {
 		t.Errorf("of %d files of backups these are gone before anybody has confirmed the settings: %v", len(before), gone)
+	}
+}
+
+// Only the accounts are lost and both files come back. The store is the same one then, so a night
+// that counts its backups could remove the good ones, while nobody can sign in to stop it.
+func TestNoBackupGoesAfterTheAccountsCameBack(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	h.backup(h.Key("everything", "view", "settings"))
+	h.Stop()
+	h.olderBackups(12)
+	isNew := h.onlyBackupsBeforeToday()
+	live, err := filepath.Glob(filepath.Join(h.Dir, "sqlite-live", "accounts.db*"))
+	if err != nil || len(live) == 0 {
+		t.Fatalf("the accounts lie in %v, %v", live, err)
+	}
+	for _, file := range live {
+		if err := os.RemoveAll(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, _ := h.newestBackup()
+	h.Says(append([]string{"store", "restore"}, names...)...)
+	old := h.files("backups")
+	h.Start()
+	h.Eventually(isNew)
+	h.Stop() // it waits for the night
+	// So they also stay for a day after somebody has set the app up.
+	if _, err := os.Stat(filepath.Join(h.Dir, "sqlite-live", "keep-all.json")); err != nil {
+		t.Error("nothing says that all backups have to stay: ", err)
+	}
+	now := h.files("backups")
+	if gone := slices.DeleteFunc(old, func(f string) bool { return slices.Contains(now, f) }); len(gone) > 0 {
+		t.Errorf("these are gone before anybody has set the app up: %v", gone)
 	}
 }
 
@@ -1017,6 +1048,17 @@ func (h app) onlyOlderBackups() {
 			panic(err)
 		}
 	}
+}
+
+// onlyBackupsBeforeToday removes those of today, the app's own first one too, and returns
+// whether there is a new one since.
+func (h app) onlyBackupsBeforeToday() (isNew func() bool) {
+	yesterday := time.Now().Add(-23 * time.Hour)
+	isNew = func() bool { _, at := h.newestBackup(); return at.After(yesterday) }
+	for isNew() {
+		h.onlyOlderBackups()
+	}
+	return isNew
 }
 
 // olderBackups puts n backups like the newest beside it, a day apart.

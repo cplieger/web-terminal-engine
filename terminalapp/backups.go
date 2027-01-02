@@ -38,6 +38,9 @@ func (a *App) nobodySignsIn() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeWait)
 	defer cancel()
+	if st, err := a.people.State(ctx, account.Client{}); err != nil || st.SetupRequired {
+		return true
+	}
 	_, err := a.signInConditions(ctx)
 	return err != nil
 }

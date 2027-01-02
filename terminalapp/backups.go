@@ -3,7 +3,6 @@ package terminalapp
 import (
 	"cmp"
 	"context"
-	"errors"
 	"path/filepath"
 	"time"
 
@@ -80,11 +79,12 @@ func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
 	return err
 }
 
-// ownerSoon is how often an app that nobody has set up looks for its owner.
-const ownerSoon = 2 * time.Second
+// setupSoon is how often an app that nobody has set up looks whether somebody has.
+const setupSoon = 2 * time.Second
 
-// nights makes the nightly backups once the app has an owner. Before that nothing in it is
-// worth one, and one under way would keep the first setup from bringing an older one back.
+// nights makes the nightly backups once somebody has set the app up, or has brought a backup
+// back. Before that nothing in it is worth one, and one under way would keep the first setup
+// from bringing an older one back.
 func (a *App) nights(ctx context.Context) error {
 	if a.noFile != nil { // a good backup is what brings it back, and none is to be pushed out
 		<-ctx.Done()
@@ -92,12 +92,12 @@ func (a *App) nights(ctx context.Context) error {
 	}
 	for {
 		// Where nobody can tell, there can be one: Nights also writes down that all have to stay.
-		if _, err := a.people.Owner(ctx); !errors.Is(err, account.ErrNotFound) {
+		if st, err := a.people.State(ctx, account.Client{}); err != nil || !st.SetupRequired || st.Restored {
 			a.backups.Nights(ctx, a.calls.Night)
 			return ctx.Err()
 		}
 		select {
-		case <-time.After(ownerSoon):
+		case <-time.After(setupSoon):
 		case <-ctx.Done():
 			return ctx.Err()
 		}

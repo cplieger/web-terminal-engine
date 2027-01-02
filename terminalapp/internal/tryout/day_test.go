@@ -911,8 +911,22 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}
 	h.Call(202, "POST", "/backups/setup/restore", "", kit.Object{"run": run, "agreed": h.asks("/backups/setup/runs", run, code...)}, nil, code...)
 	h.Ended()
+
+	// Whoever does not go on with the setup has backups each night all the same, and keeps the old.
+	yesterday := time.Now().Add(-23 * time.Hour)
+	isNew := func() bool { _, at := h.newestBackup(); return at.After(yesterday) }
+	for isNew() {
+		h.onlyOlderBackups()
+	}
+	old := h.files("backups")
 	h.Start()
 	h.Refused(401, "auth_key_invalid", "GET", "/status", key, nil) // a backup lets nobody in
+	h.Eventually(isNew)
+	for _, name := range old {
+		if !slices.Contains(h.files("backups"), name) {
+			t.Errorf("%s is gone before anybody has set the app up", name)
+		}
+	}
 	h.SetUp()
 	var view struct {
 		Value struct {

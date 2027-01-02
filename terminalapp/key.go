@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cplieger/access/accessadmin"
+	"github.com/cplieger/access/accessdb"
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/sealed"
 	"github.com/cplieger/go/health/v2"
@@ -95,36 +96,16 @@ func (a *App) fitKey(ctx context.Context) error {
 	return nil
 }
 
-// newKey makes a new key file in place of one that is gone for good, by the word of a person.
-// It answers how many stored values open no more. An app that has its key makes none, also when
-// the file goes away while it runs: what it seals then still opens with the old one.
-func (a *App) newKey(ctx context.Context) (lost int, err error) {
-	a.making.Lock()
-	defer a.making.Unlock()
-	// Whoever asked may go away meanwhile. A key file whose name the store does not have counts
-	// as that of another installation at the next start.
-	ctx = context.WithoutCancel(ctx)
-	switch a.health.away.Load() {
-	case &keyMissing:
-	case &keyOlder:
-		return a.goOnWithOlderKey(ctx)
-	default:
-		return 0, accessadmin.ErrKeyThere
+// newKey is for the command that makes a new key file in place of one that is gone for good, by
+// the word of a person. It answers how many stored values open no more.
+func (a *App) newKey() func(context.Context) (lost int, err error) {
+	settle := accessdb.NewKey(a.store, a.key, a.env.KeyPath)
+	return func(ctx context.Context) (int, error) {
+		if a.health.away.Load() == &keyOlder { // fitKey has closed it, so that nothing is sealed with it
+			return a.goOnWithOlderKey(ctx)
+		}
+		return settle(ctx)
 	}
-	k, err := a.store.CheckKey(ctx, a.sealer())
-	if err != nil {
-		return 0, err
-	}
-	switch err = a.key.Create(ctx); {
-	case errors.Is(err, sealed.ErrKeyExists) && a.unnoted: // the last try ended half way
-	case errors.Is(err, sealed.ErrKeyExists):
-		return 0, accessadmin.ErrKeyThere
-	case err != nil:
-		return 0, err
-	}
-	err = a.store.NewKey(ctx, a.sealer())
-	a.unnoted = err != nil
-	return k.Sealed, err
 }
 
 // goOnWithOlderKey makes the key file from before the one that counts again, for whoever has lost

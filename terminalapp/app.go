@@ -77,9 +77,6 @@ type App struct {
 
 	// asking has room for one, who looks at what is wrong: begun follows the order of the looks.
 	asking chan struct{}
-	making sync.Mutex // one new key at a time
-	// unnoted says that a new key was made whose name the store does not have yet.
-	unnoted bool
 }
 
 // ownShare is the part of the container's memory that is for the server, with the lines that it

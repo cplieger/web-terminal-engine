@@ -157,7 +157,7 @@ func TestProcessCwdBaseInvalidUTF8(t *testing.T) {
 func TestProbeForegroundShellAtRest(t *testing.T) {
 	ptmx, pid := startPTY(t, "/bin/cat")
 
-	p := probeForeground(ptmx, pid)
+	p := probeForeground(ptmx, pid, false)
 	if !p.ok {
 		t.Fatal("probe ok = false, want true on a live pty")
 	}
@@ -181,7 +181,7 @@ func TestProbeForegroundShellAtRest(t *testing.T) {
 // command basename rather than treating a failed probe as "nothing is running".
 func TestProbeForegroundNotStarted(t *testing.T) {
 	h := NewHandler([]string{"/bin/cat"}, WithLogger(nil))
-	if p := h.probeAutoTitle(); p.ok {
+	if p := h.probeAutoTitle(false); p.ok {
 		t.Fatalf("probeAutoTitle on an unstarted handler = %+v, want ok=false", p)
 	}
 }
@@ -204,7 +204,7 @@ func jobControlWorks(t *testing.T) bool {
 	// full bound once per calling test before skipping.
 	deadline := time.Now().Add(waitPatience)
 	for time.Now().Before(deadline) {
-		if p := probeForeground(ptmx, pid); p.pgid > 0 && p.pgid != pid {
+		if p := probeForeground(ptmx, pid, false); p.pgid > 0 && p.pgid != pid {
 			return true
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -227,7 +227,7 @@ func TestProbeForegroundRunningChild(t *testing.T) {
 
 	deadline := time.Now().Add(waitPatience)
 	for {
-		p := probeForeground(ptmx, pid)
+		p := probeForeground(ptmx, pid, false)
 		if p.procName == "sleep" {
 			if p.pgid == pid {
 				t.Fatalf("probe reported the shell's own pgid %d while naming a child", p.pgid)
@@ -262,7 +262,7 @@ func TestProbeForeground_ioctlUnavailableStillRestsAtTheCwd(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = f.Close() })
 
-	p := probeForeground(f, os.Getpid())
+	p := probeForeground(f, os.Getpid(), false)
 
 	wd, err := os.Getwd()
 	if err != nil {
@@ -300,7 +300,7 @@ func TestProbeForeground_exitedSessionReportsNothingRunning(t *testing.T) {
 		t.Fatalf("wait session process: %v", err)
 	}
 
-	p := probeForeground(ptmx, pid)
+	p := probeForeground(ptmx, pid, false)
 
 	if !p.ok {
 		t.Errorf("probe ok = false for an exited session; want true (probed successfully, nothing running)")
@@ -507,7 +507,7 @@ func TestProbeAutoTitle_silentWhenTheProbeSucceeds(t *testing.T) {
 		t.Fatalf("StartEager: %v", err)
 	}
 
-	p := h.probeAutoTitle()
+	p := h.probeAutoTitle(false)
 	if !p.ok || p.err != nil {
 		t.Fatalf("probe on a live session = {ok:%v err:%v}, want a successful probe", p.ok, p.err)
 	}

@@ -65,6 +65,7 @@ Two options of the engine belong to it:
 - `limit` says how many terminals the server keeps at once, `0` for no limit. While the list has that many, the page offers no new one.
 - `kept_in_browser` says whether a page may keep the last lines of a terminal in the browser for a quick start. `SetKeptInBrowser(false)` turns it off while the server runs. [The whole page](https://github.com/cplieger/web-terminal-ui/blob/dev/docs/whole-page.md) of web-terminal-ui then deletes what it has kept. A page of your own that keeps lines has to do the same.
 - `terminals.messages` has the messages and sounds of the last minute. Remember `last` at your first read, and show what has a higher `number`. When `run` is another one, the server has started again and the numbers begin anew.
+- `busy` and `running` say whether closing a terminal now would cut something off, and what runs in it. Ask before you close such a one. Close one that you have not asked about with `if_idle=true`: when something has begun meanwhile, the call answers `terminal_busy`, and you ask after all.
 - After a socket that did not open or that ended, ask `terminals.open.check`, a `GET` at the socket's path with `/check` behind it. It answers `204` when the page may connect again, or says why not.
 
 ## Refusals
@@ -73,6 +74,7 @@ Two options of the engine belong to it:
 | --- | --- | --- |
 | `terminal_unknown` | 404 | The terminal is closed or never existed. For a close it means done. |
 | `terminal_limit` | 409 | As many terminals are open as the server allows. |
+| `terminal_busy` | 409 | Something runs in the terminal, and the close had `if_idle=true`. It goes on. |
 | `terminal_order_stale` | 409 | The terminal to move in front of is gone. Nothing moved. |
 | `terminal_rate_limited` | 429 | Terminals are opened too fast. |
 | `terminal_not_ready` | 503 | The server cannot open one yet. Its `reason` is `starting`, `installing`, `retrying`, `settings` or `failed`. The last two do not end by waiting: with `settings` a person has to look at the settings of the server first, and with `failed` somebody has to repair it. The message says more. The list has both as `not_ready_reason` and `not_ready`. |

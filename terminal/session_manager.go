@@ -97,8 +97,17 @@ type SessionInfo struct {
 	// PUT /api/sessions/{id}/seen. It never falls for one id and never exceeds
 	// StatusSeq; a status that calls for attention is unread while
 	// StatusSeq > SeenSeq.
-	SeenSeq         uint64 `json:"seenSeq,omitempty"`
-	ReportsActivity bool   `json:"reportsActivity"`
+	SeenSeq uint64 `json:"seenSeq,omitempty"`
+	// Running names the program in front of the session's own, such as "make" in
+	// a shell, while Busy is true because of it. It is untrusted text, and ""
+	// where its name cannot be read.
+	Running string `json:"running,omitempty"`
+	// Busy is whether closing the session now would cut something off: its
+	// program says that it works, something goes on beside it, or another program
+	// runs in front that does not say by itself that it waits. A page asks before
+	// it closes such a session. A job in the background is not seen.
+	Busy            bool `json:"busy"`
+	ReportsActivity bool `json:"reportsActivity"`
 }
 
 // Session status values. The manager derives them from process liveness and
@@ -964,6 +973,7 @@ func (m *SessionManager) listItemsLocked(layout *PaneLayout) []listItem {
 					client: s.clientTitle, auto: s.autoTitle,
 				}),
 				ReportsActivity: rec.reports, Activity: rec.activity, ActivityCount: rec.activityCount,
+				Busy: rec.cut.busy, Running: rec.cut.running,
 				StatusSeq: rec.statusSeq, SeenSeq: rec.seenSeq,
 			},
 			// Held beside the info rather than in info.Order: the published field is

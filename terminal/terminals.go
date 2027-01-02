@@ -92,6 +92,9 @@ type Terminal struct {
 	Progress      int    // a percentage, -1 while the program reports none
 	StatusSeq     uint64 // rises with each occurrence of a status
 	SeenSeq       uint64 // the highest StatusSeq somebody has seen
+	// Running and Busy are SessionInfo's.
+	Running string
+	Busy    bool
 	// ReportsActivity is whether the program has ever reported its state.
 	ReportsActivity bool
 }
@@ -144,6 +147,8 @@ var (
 	ErrTerminalsRestoring = errors.New("terminal: the saved terminals are coming back")
 	// ErrTerminalOrder is a move in front of a terminal that is gone. Nothing moved.
 	ErrTerminalOrder = errors.New("terminal: the terminal to move in front of is gone")
+	// ErrTerminalBusy is CloseIdleTerminal's: something runs in the terminal, so it goes on.
+	ErrTerminalBusy = errors.New("terminal: something runs in this terminal")
 )
 
 // What a RetryError wraps.
@@ -343,6 +348,7 @@ func (m *SessionManager) terminalLocked(s *session) Terminal {
 		Name:  s.pinnedTitle, Status: rec.status, EndReason: rec.endReason,
 		Activity: rec.activity, ActivityCount: rec.activityCount, Progress: rec.progressValue,
 		StatusSeq: rec.statusSeq, SeenSeq: rec.seenSeq, ReportsActivity: rec.reports,
+		Busy: rec.cut.busy, Running: rowText(rec.cut.running),
 	}
 }
 
@@ -637,6 +643,40 @@ func (m *SessionManager) byTerminalLocked(id TerminalID) *session {
 		}
 	}
 	return nil
+}
+
+// CloseIdleTerminal is CloseTerminal for somebody who was not asked first: with
+// ErrTerminalBusy the terminal goes on, because closing it now would cut something off
+// (SessionInfo.Busy). It looks again itself, so it also sees what began since the last sweep.
+func (m *SessionManager) CloseIdleTerminal(ctx context.Context, id TerminalID) (saved bool, err error) {
+	if m.busyNow(id) {
+		return false, ErrTerminalBusy
+	}
+	return m.CloseTerminal(ctx, id)
+}
+
+func (m *SessionManager) busyNow(id TerminalID) bool {
+	m.mu.Lock()
+	var h *Handler
+	reporter, busy := 0, false
+	for _, s := range m.sessions {
+		if s.terminal == id {
+			h = s.handler
+			if tr := m.trackers[s.id]; tr != nil {
+				reporter, busy = tr.reporter, tr.lastCut.busy
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	if h == nil || busy {
+		return busy
+	}
+	if exited, _ := h.exitOutcome(); exited {
+		return false
+	}
+	front := h.probeAutoTitle(true).front
+	return front != 0 && front != reporter
 }
 
 // CloseTerminal ends a terminal. saved reports whether the saved set is without it,

@@ -18,14 +18,14 @@ import (
 // the allocation for an untrusted argv[0].
 const procNameMaxBytes = 1024
 
-func probeForeground(ptmx *os.File, rootPID int) autoTitleProbe {
+func probeForeground(ptmx *os.File, rootPID int, titled bool) autoTitleProbe {
 	p := autoTitleProbe{ok: true}
 	pgid, pgidErr := foregroundPGID(ptmx)
 	if pgidErr == nil && pgid > 0 && pgid != rootPID {
 		// Something other than the session's own shell holds the terminal, so its
 		// name is the label and the cwd is never consulted — do not pay for the
 		// readlink 4x/s per session just to discard it.
-		p.pgid = pgid
+		p.pgid, p.front = pgid, pgid
 		if p.procName = processName(pgid); p.procName != "" {
 			return p
 		}
@@ -34,7 +34,9 @@ func probeForeground(ptmx *os.File, rootPID int) autoTitleProbe {
 	}
 	// Resting, or the foreground leader was unreadable (the documented pipeline
 	// case): the label is the session's own directory.
-	p.cwdBase = processCwdBase(rootPID)
+	if !titled {
+		p.cwdBase = processCwdBase(rootPID)
+	}
 	if p.cwdBase == "" && pgidErr != nil {
 		// Neither interface answered, so this sweep learned NOTHING — which is not
 		// the same as "nothing is running". Report it as such (ok=false) so the

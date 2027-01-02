@@ -226,8 +226,21 @@ Each status event also carries:
 - `endReason` on an `ended` session, the code its sockets' 4001 close carries as the reason: `start_failed` when the process failed to start, or `input_overflow` when the input queued before it started passed 64 KiB. It is a code for a client to word, never text to show, and `web/error-codes.json` lists the codes (`terminal.EndReasonStartFailed` and `terminal.EndReasonInputOverflow` in Go). The list and the status stream carry it too, on every entry and event for that session, so a client learns the end from the list alone, whichever of the list and the 4001 close it reads first. No other status carries it. Both are new in 6.6. An older server starts the process at create, so a failed start fails the `POST` and no such session is listed.
 - `statusSeq` numbers the occurrence of the session's status. A sweep raises it by one when it emits a changed status, a status a classified notification latched since the last sweep, or an input, done or failed status after an OSC 7501 report since then created a record, changed one's state or kind, or cleared one, and so changed which record the status came from, or its state or kind, at that report. A report keeping a record's state and kind raises it only by changing the status. It never falls for one id; 0, absent on the wire, means nothing numbered yet. This text is the Go doc of `SessionInfo.StatusSeq`, and `TestStatusSeqDocIsQuotedWordForWord` fails when a copy drifts from it.
 - `seenSeq`, the highest `statusSeq` any reader acknowledged. A status that calls for attention, such as `done` or `input`, is unread while `statusSeq` is above `seenSeq`.
+- `busy` and `running`, for the question before a close, as [What a close would cut off](#what-a-close-would-cut-off) describes. The session list carries them too.
 
 Both numbers never fall for one session, and both are absent until the first sweep numbers something. The session list carries them too.
+
+### What a close would cut off
+
+`busy` says whether closing the session now would cut something off, so a page can ask first. It is `true` while one of these holds:
+
+- The status is `working`, `warning` or `input`.
+- Something goes on beside the program, as in [Background activity](#background-activity).
+- Another program than the session's own runs in front, such as a build in a shell. It counts from half a second on. A program in front that reports its state with `OSC 7501` counts by its report alone, so an agent that waits for its next prompt does not make a shell busy.
+
+`running` is the name of the program in front, when it has one that can be read. It is program output, so escape it like a title. A job in the background, as `make &` starts one, is in front of nothing: the engine does not see it, and `busy` stays `false`.
+
+The sweep finds all of this, so the list can be up to three quarters of a second late. `CloseIdleTerminal` looks again itself. It returns `ErrTerminalBusy` and closes nothing when something runs by then.
 
 ### Seen state
 

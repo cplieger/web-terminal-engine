@@ -77,10 +77,10 @@ func Adapter(cfg Config) (*httpwire.Adapter, error) {
 			Description: "The caller makes the `id`, and the answer has the terminal's short name beside it. The same call again answers the same terminal, so it can be sent again after a lost answer. An `id` that was closed in the last 10 minutes answers `terminal_unknown`. With `if_none` it opens one only when none lives, and answers the first living one otherwise.",
 		},
 		{
-			Name: "terminals.close", Method: http.MethodPost, Path: "/terminals/{id}/close", Access: tabs, Params: params,
-			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeCloseUnsaved, CodeStopping},
+			Name: "terminals.close", Method: http.MethodPost, Path: "/terminals/{id}/close", Access: tabs, Params: params, Query: reflect.TypeFor[TerminalClosing](),
+			Codes:       []errcode.Code{CodeUnknown, CodeRestoring, CodeBusy, CodeCloseUnsaved, CodeStopping},
 			Summary:     "Close a terminal",
-			Description: "Ends the program and everything it started. `terminal_unknown` means that the terminal is gone, so after a repeat it means done.",
+			Description: "Ends the program and everything it started. `terminal_unknown` means that the terminal is gone, so after a repeat it means done. With `if_idle` it closes only a terminal that is not `busy` and answers `terminal_busy` otherwise. A page sends that for a close it has not asked a person about.",
 		},
 		{
 			Name: "terminals.rename", Method: http.MethodPost, Path: "/terminals/{id}/rename", Access: tabs, Params: params, Request: reflect.TypeFor[TerminalName](),
@@ -155,6 +155,7 @@ type service struct {
 // The calls of rows with an id in the path, by their body.
 type (
 	noBody          = httpwire.Call[TerminalParams, httpwire.None, httpwire.None, httpwire.None]
+	closing         = httpwire.Call[TerminalParams, TerminalClosing, httpwire.None, httpwire.None]
 	withBody[B any] = httpwire.Call[TerminalParams, httpwire.None, B, httpwire.None]
 )
 
@@ -200,8 +201,12 @@ func (s *service) create(ctx context.Context, c httpwire.Call[httpwire.None, htt
 	return httpwire.Status[CreatedTerminal]{Location: s.prefix + "/terminals/" + string(t.ID), Body: CreatedTerminal{ID: ID(t.ID), Alias: t.Alias}}, nil
 }
 
-func (s *service) close(ctx context.Context, c noBody) (httpwire.None, error) {
-	saved, err := s.m.CloseTerminal(ctx, c.Params.id())
+func (s *service) close(ctx context.Context, c closing) (httpwire.None, error) {
+	end := s.m.CloseTerminal
+	if c.Query.IfIdle {
+		end = s.m.CloseIdleTerminal
+	}
+	saved, err := end(ctx, c.Params.id())
 	if err == nil && !saved {
 		err = &httpwire.Error{Code: CodeCloseUnsaved, Message: "the terminal is closed, but it may come back at the next start: the saved list could not be written"}
 	}

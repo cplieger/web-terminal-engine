@@ -19,6 +19,7 @@ const (
 	CodeNotReady     errcode.Code = "terminal_not_ready"
 	CodeRestoring    errcode.Code = "terminals_restoring"
 	CodeOrderStale   errcode.Code = "terminal_order_stale"
+	CodeBusy         errcode.Code = "terminal_busy"
 	CodeCloseUnsaved errcode.Code = "terminal_close_unsaved"
 	CodeStopping     errcode.Code = "terminals_stopping"
 )
@@ -31,6 +32,7 @@ func codeSpecs() map[errcode.Code]httpwire.Spec {
 		CodeNotReady:     {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: 5 * time.Second, Remediation: "Read the reason. With failed somebody has to repair the server, with any other try again after Retry-After."},
 		CodeRestoring:    {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: time.Second, Remediation: "Try again after Retry-After: the server is bringing its saved terminals back."},
 		CodeOrderStale:   {Status: http.StatusConflict, NoEffect: true, Remediation: "Read the list of terminals again: the one to move in front of is gone."},
+		CodeBusy:         {Status: http.StatusConflict, NoEffect: true, Remediation: "Something runs in the terminal: ask whoever closes it, then close it without if_idle."},
 		CodeCloseUnsaved: {Status: http.StatusServiceUnavailable, Remediation: "The terminal is closed. Check the server's storage, or it may come back at the next start."},
 		CodeStopping:     {Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: 5 * time.Second, Remediation: "Try again once the server has started again."},
 	}
@@ -55,7 +57,7 @@ func Owner() *httpwire.Owner {
 	return &httpwire.Owner{
 		Name: "terminals",
 		Sentinels: map[string]error{
-			"ErrTerminalUnknown": terminal.ErrTerminalUnknown, "ErrTerminalOrder": terminal.ErrTerminalOrder,
+			"ErrTerminalUnknown": terminal.ErrTerminalUnknown, "ErrTerminalOrder": terminal.ErrTerminalOrder, "ErrTerminalBusy": terminal.ErrTerminalBusy,
 			"ErrTerminalsRestoring": terminal.ErrTerminalsRestoring, "ErrTerminalNotReady": terminal.ErrTerminalNotReady,
 			"ErrTerminalRate": terminal.ErrTerminalRate, "ErrSessionLimit": terminal.ErrSessionLimit, "ErrManagerClosed": terminal.ErrManagerClosed,
 			"ErrTerminalID": terminal.ErrTerminalID, "ErrTeardownUnfinished": terminal.ErrTeardownUnfinished, "ErrSaveUnfinished": terminal.ErrSaveUnfinished,
@@ -76,6 +78,7 @@ func Owner() *httpwire.Owner {
 		Codes: []httpwire.OwnerCode{
 			{Err: terminal.ErrTerminalUnknown, Code: CodeUnknown},
 			{Err: terminal.ErrTerminalOrder, Code: CodeOrderStale},
+			{Err: terminal.ErrTerminalBusy, Code: CodeBusy},
 			{Err: terminal.ErrSessionLimit, Code: CodeLimit},
 			{Err: terminal.ErrManagerClosed, Code: CodeStopping},
 			{Err: terminal.ErrTerminalsRestoring, Code: CodeRestoring, Answer: retry(CodeRestoring)},

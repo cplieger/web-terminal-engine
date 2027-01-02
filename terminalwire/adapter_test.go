@@ -259,6 +259,42 @@ func TestRows_theLifeOfATerminal(t *testing.T) {
 	}
 }
 
+// A close that nobody was asked about ends no work, and one that somebody agreed to does.
+func TestClose_asksFirst(t *testing.T) {
+	t.Parallel()
+	var works atomic.Bool
+	s := newServer(t, terminal.WithSessionActivity(func(terminal.SessionID) terminal.SessionActivity {
+		if works.Load() {
+			return terminal.SessionActivity{State: terminal.ActivityWorking, Count: 1}
+		}
+		return terminal.SessionActivity{}
+	}))
+	first, second := "/terminals/"+string(s.create())+"/close", "/terminals/"+string(s.create())+"/close"
+	shows := func(busy bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if all := s.list().Terminals; !slices.ContainsFunc(all, func(row terminalwire.Terminal) bool { return row.Busy != busy }) {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("the list is %+v, want busy %t", all, busy)
+			}
+		}
+	}
+	works.Store(true)
+	shows(true)
+	if status, code := s.call(http.MethodPost, first+"?if_idle=true", "tabs", nil, nil); status != http.StatusConflict || code != terminalwire.CodeBusy {
+		t.Errorf("a close that nobody was asked about answers %d %s, want 409 %s", status, code, terminalwire.CodeBusy)
+	}
+	if status, code := s.call(http.MethodPost, first, "tabs", nil, nil); status != http.StatusNoContent {
+		t.Errorf("a close that somebody agreed to answers %d %s, want 204", status, code)
+	}
+	works.Store(false)
+	shows(false)
+	if status, code := s.call(http.MethodPost, second+"?if_idle=true", "tabs", nil, nil); status != http.StatusNoContent {
+		t.Errorf("the close of an idle one answers %d %s, want 204", status, code)
+	}
+}
+
 // Who sees the terminals learns no word of what stands on their screens, and who reads
 // one screen changes nothing.
 func TestRows_eachAsksForItsRight(t *testing.T) {
@@ -538,7 +574,7 @@ func TestRows_eachNamesItsOwnRefusals(t *testing.T) {
 		"terminals.all": {stopping}, "terminals.messages": {stopping},
 		"terminals.seen": {unknown, restoring, stopping}, "terminals.open": {unknown, restoring, stopping},
 		"terminals.move":  {terminalwire.CodeOrderStale, unknown, restoring, stopping},
-		"terminals.close": {terminalwire.CodeCloseUnsaved, unknown, restoring, stopping},
+		"terminals.close": {terminalwire.CodeBusy, terminalwire.CodeCloseUnsaved, unknown, restoring, stopping},
 	} {
 		if got := of(name); !slices.Equal(got, want) {
 			t.Errorf("%s names %v, want %v", name, got, want)

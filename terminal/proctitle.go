@@ -23,9 +23,11 @@ type autoTitleProbe struct {
 	// cwdBase is the root process's cwd basename, so it tracks the shell's cd;
 	// "" when unreadable or skipped because a foreground process outranks it.
 	cwdBase string
-	// pgid identifies the candidate for the confirmation window: the window
-	// restarts whenever this changes. Zero when unknown.
+	// pgid is the foreground process group, the session's own program included.
+	// The confirmation window restarts whenever it changes. Zero when unknown.
 	pgid int
+	// front is pgid when it is not that of the session's own program, else 0.
+	front int
 	// ok false means no information this sweep, which holds the last confirmed
 	// title; nothing running is ok true with an empty procName.
 	ok bool
@@ -49,12 +51,12 @@ const procNameMaxRunes = 64
 
 // probeAutoTitle gathers this sweep's automatic-title inputs, holding h.mu only
 // to snapshot the pty and root pid, so a slow procfs stalls only the sweep.
-// Only the status sweep may call it: confirmAutoTitle's single writer is what
-// keeps List and the SSE snapshot in agreement.
-func (h *Handler) probeAutoTitle() autoTitleProbe {
+// Only the status sweep may take a title from it: confirmAutoTitle's single
+// writer is what keeps List and the SSE snapshot in agreement.
+// A titled session, whose program named itself, is asked only what is in front.
+func (h *Handler) probeAutoTitle(titled bool) autoTitleProbe {
 	h.mu.Lock()
 	ptmx := h.ptmx
-	warned := h.autoTitleWarned
 	var rootPID int
 	if h.cmd != nil && h.cmd.Process != nil {
 		rootPID = h.cmd.Process.Pid
@@ -63,13 +65,16 @@ func (h *Handler) probeAutoTitle() autoTitleProbe {
 	if ptmx == nil || rootPID <= 0 {
 		return autoTitleProbe{} // not started: no information, hold what we have
 	}
-	p := probeForeground(ptmx, rootPID)
+	p := probeForeground(ptmx, rootPID, titled)
+	if p.err == nil {
+		return p
+	}
+	h.mu.Lock()
+	warned := h.autoTitleWarned
+	h.autoTitleWarned = true
+	h.mu.Unlock()
 	// One debug line per session tells "this host cannot" from a broken build.
-	// The sweep is the only caller, so the check-then-set cannot interleave.
-	if p.err != nil && !warned {
-		h.mu.Lock()
-		h.autoTitleWarned = true
-		h.mu.Unlock()
+	if !warned {
 		h.cfg.logger.Debug("terminal: automatic session title unavailable, using the command name",
 			"error", p.err)
 	}

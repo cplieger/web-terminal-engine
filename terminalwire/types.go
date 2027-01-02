@@ -28,6 +28,12 @@ type TerminalParams struct {
 	ID ID `json:"id"`
 }
 
+// TerminalClosing says how a terminal is closed.
+type TerminalClosing struct {
+	// IfIdle closes it only when nothing would be cut off by that.
+	IfIdle bool `json:"if_idle,omitempty"`
+}
+
 func (p TerminalParams) id() terminal.TerminalID { return terminal.TerminalID(p.ID) }
 
 // Count is a number that only rises.
@@ -113,6 +119,11 @@ type Terminal struct {
 	// somebody has seen.
 	StatusSeq Count `json:"status_seq"`
 	SeenSeq   Count `json:"seen_seq"`
+	// Busy is whether closing the terminal now would cut something off, and Running the
+	// name of the program that runs in it then, where there is one that can be named. A
+	// page asks before it closes a busy one. A job in the background is not seen.
+	Busy    bool  `json:"busy"`
+	Running Title `json:"running,omitempty"`
 	// ReportsActivity is whether the program has ever reported its state.
 	ReportsActivity bool `json:"reports_activity"`
 }
@@ -129,6 +140,7 @@ func terminalOf(t *terminal.Terminal) Terminal {
 		Status: oneOf(t.Status, TerminalStatus(terminal.StatusIdle)), EndReason: oneOf(t.EndReason, TerminalEndReason("")),
 		Activity: oneOf(t.Activity, TerminalActivity("")), ActivityCount: countOf(uint64(max(t.ActivityCount, 0))),
 		StatusSeq: countOf(t.StatusSeq), SeenSeq: countOf(t.SeenSeq), ReportsActivity: t.ReportsActivity,
+		Busy: t.Busy, Running: Title(t.Running),
 	}
 	if t.Progress >= 0 {
 		out.Progress = new(Percent(min(t.Progress, 100)))

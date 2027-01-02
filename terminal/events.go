@@ -105,9 +105,12 @@ type statusEvent struct {
 	ProgressValue int `json:"progressValue"`
 	// ActivityCount is how many sources produced Activity: >= 1 whenever Activity
 	// is non-empty, 0 when it is empty or the host does not count.
-	ActivityCount   int  `json:"activityCount"`
-	Removed         bool `json:"removed,omitempty"`
-	ReportsActivity bool `json:"reportsActivity"`
+	ActivityCount int `json:"activityCount"`
+	// Running and Busy are SessionInfo's.
+	Running         string `json:"running,omitempty"`
+	Busy            bool   `json:"busy"`
+	Removed         bool   `json:"removed,omitempty"`
+	ReportsActivity bool   `json:"reportsActivity"`
 	// soundOnly marks an event emitted only to carry Sound: every other field
 	// equals the session's previous event, so a full subscriber may shed it.
 	soundOnly bool
@@ -139,6 +142,7 @@ func soundJSON(notes []vt.SoundNote) []soundNoteJSON {
 // automatic-title confirmation window.
 type statusTracker struct {
 	candidateSince  time.Time // when candidatePGID was first observed
+	seenFrontAt     time.Time // when seenFront was first observed
 	lastStatus      string
 	lastEndReason   string // of a lastStatus StatusEnded
 	lastTitle       string
@@ -169,6 +173,7 @@ type statusTracker struct {
 	// a consumer with no classifier — the very consumer the delivery exists for.
 	notifDelivered uint64
 	candidatePGID  int // foreground pgid awaiting the confirmation window
+	seenFront      int // the same for front
 	// lastProgressValue is the last emitted ProgressValue. Zero-valued at 0
 	// rather than -1 for a brand-new tracker, which only means the session's
 	// first sweep also counts the percentage as changed — that sweep emits
@@ -182,7 +187,28 @@ type statusTracker struct {
 	// lastActivityCount is lastActivity's count half; without it a 2 -> 3 change
 	// under one state emits nothing.
 	lastActivityCount int
-	lastReports       bool // last emitted reportsActivity (to detect a false->true flip)
+	// front is what runs in front of the session's own program, held like the
+	// automatic title, and reporter the group that was in front at the last OSC
+	// 7501 report: 0 for the session's own program, -1 once a RIS forgot it.
+	front       frontProgram
+	reporter    int
+	reportSeen  uint64
+	lastCut     cutOff
+	lastReports bool // last emitted reportsActivity (to detect a false->true flip)
+}
+
+// cutOff is what closing a session now would cut off: SessionInfo's Busy and
+// Running.
+type cutOff struct {
+	running string
+	busy    bool
+}
+
+// frontProgram is a program in front of the session's own. Its name is "" when
+// nobody can read it, as of a pipeline whose first program has ended.
+type frontProgram struct {
+	name string
+	pgid int // 0 for none
 }
 
 // numberOccurrence advances statusSeq when status is a new occurrence: a change
@@ -209,6 +235,7 @@ type committedRecord struct {
 	seenSeq       uint64
 	activityCount int
 	progressValue int
+	cut           cutOff
 	reports       bool
 }
 
@@ -223,6 +250,7 @@ func committedOf(tr *statusTracker) committedRecord {
 		status: tr.lastStatus, endReason: tr.lastEndReason, activity: tr.lastActivity, oscTitle: tr.lastOSCTitle,
 		statusSeq: tr.statusSeq, seenSeq: tr.seenSeq, activityCount: tr.lastActivityCount,
 		progressValue: tr.lastProgressValue, reports: tr.lastReports,
+		cut: tr.lastCut,
 	}
 }
 
@@ -239,8 +267,8 @@ const autoTitleConfirm = 500 * time.Millisecond
 // previous title, so `vim` giving way to `less` skips the cwd.
 func (*SessionManager) confirmAutoTitle(s *session, in *statusRaw, tr *statusTracker) {
 	p := in.autoProbe
-	if !p.ok {
-		return // no information this sweep (OSC-titled, exited, or no probe result)
+	if !p.ok || in.oscTitle != "" {
+		return // no information this sweep, or the program named itself
 	}
 	if p.procName != "" {
 		if tr.candidatePGID != p.pgid {
@@ -260,6 +288,48 @@ func (*SessionManager) confirmAutoTitle(s *session, in *statusRaw, tr *statusTra
 	if p.cwdBase != "" {
 		s.autoTitle = p.cwdBase
 	}
+}
+
+// confirmFront folds one sweep's probe into what runs in front. A program counts
+// from the second sweep on that finds it, so an `ls` never does, and goes at once.
+func (tr *statusTracker) confirmFront(in *statusRaw) {
+	p := in.autoProbe
+	if !p.ok {
+		return // no information this sweep
+	}
+	switch {
+	case !in.programSeen:
+		tr.reporter = -1
+	case in.programSeq > tr.reportSeen:
+		tr.reporter = p.front
+	}
+	tr.reportSeen = in.programSeq
+	switch {
+	case p.front == 0:
+		tr.front = frontProgram{}
+		tr.seenFront, tr.seenFrontAt = 0, time.Time{}
+	case tr.seenFront != p.front:
+		tr.seenFront, tr.seenFrontAt = p.front, time.Now()
+	case time.Since(tr.seenFrontAt) >= autoTitleConfirm:
+		tr.front = frontProgram{pgid: p.front, name: p.procName}
+	}
+}
+
+// cuts is what closing the session now would cut off: something while its
+// program says that it works or waits for a person in the middle of its work,
+// something goes on beside it, or another program than the session's own is in
+// front. One that reports its state itself counts by that alone, so an agent
+// that waits for its next prompt is not busy. A job in the background is in
+// front of nothing, and is not seen.
+func (tr *statusTracker) cuts(in *statusRaw, status string) cutOff {
+	switch {
+	case in.exited || in.endReason != "":
+		return cutOff{}
+	case status == StatusWorking, status == StatusInput, status == StatusWarning, in.activity.State != "":
+	case tr.front.pgid == 0, tr.reporter == tr.front.pgid:
+		return cutOff{}
+	}
+	return cutOff{running: tr.front.name, busy: true}
 }
 
 func (m *SessionManager) sweepLoop(ctx context.Context) {
@@ -361,10 +431,8 @@ func (it *statusRaw) read() {
 	it.sound = sc.sound
 	it.soundSeq = sc.soundSeq
 	it.oscTitle = sc.title
-	// Skip the probe entirely when the program named itself: the automatic title
-	// is the LAST rung, so an OSC-titled session must never pay for procfs reads.
-	if it.oscTitle == "" && !it.exited {
-		it.autoProbe = it.handler.probeAutoTitle()
+	if !it.exited {
+		it.autoProbe = it.handler.probeAutoTitle(it.oscTitle != "")
 	}
 }
 
@@ -486,6 +554,8 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 		client: clientTitle, auto: s.autoTitle,
 	})
 	reports := it.reportsActivity(tr)
+	tr.confirmFront(it)
+	cut := tr.cuts(it, status)
 	// Each clause below is a change some consumer must see even when nothing
 	// else moves: a raw client title or pin under a masking rung, a percentage,
 	// a reorder (its only signal; a close shifts every later position), the
@@ -495,7 +565,7 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 	unchanged := status == tr.lastStatus && title == tr.lastTitle && clientTitle == tr.lastClientTitle &&
 		pinnedTitle == tr.lastPinnedTitle && alias == tr.lastAlias && reports == tr.lastReports &&
 		it.progressValue == tr.lastProgressValue && it.order == tr.lastOrder &&
-		it.activity.State == tr.lastActivity && it.activity.Count == tr.lastActivityCount &&
+		it.activity == (SessionActivity{State: tr.lastActivity, Count: tr.lastActivityCount}) && cut == tr.lastCut &&
 		tr.seenSeq == tr.lastSeenSeq && !notifNew && !fresh
 	// Also when a name hides it: whoever takes the name away reads this title at once.
 	tr.lastOSCTitle = it.oscTitle
@@ -511,6 +581,7 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 	tr.lastPinnedTitle = pinnedTitle
 	tr.lastAlias = alias
 	tr.lastReports = reports
+	tr.lastCut = cut
 	tr.lastProgressValue = it.progressValue
 	tr.lastOrder = it.order
 	tr.lastActivity = it.activity.State
@@ -523,6 +594,7 @@ func (m *SessionManager) sweepSession(s *session, it *statusRaw) (statusEvent, b
 		PinnedTitle: pinnedTitle, Alias: alias, CreatedAt: it.createdAt, ReportsActivity: reports,
 		ProgressValue: it.progressValue, Order: &pos,
 		Activity: it.activity.State, ActivityCount: it.activity.Count,
+		Busy: cut.busy, Running: cut.running,
 		StatusSeq: tr.statusSeq, SeenSeq: tr.seenSeq,
 	}
 	attachEvents(&ev, it, tr, notifNew, unchanged)
@@ -815,6 +887,7 @@ func (m *SessionManager) snapshot() []statusEvent {
 				}),
 				ProgressValue: rec.progressValue, ReportsActivity: rec.reports,
 				Activity: rec.activity, ActivityCount: rec.activityCount,
+				Busy: rec.cut.busy, Running: rec.cut.running,
 				StatusSeq: rec.statusSeq, SeenSeq: rec.seenSeq,
 			},
 		})

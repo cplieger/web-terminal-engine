@@ -101,6 +101,16 @@ export interface SessionInfo {
    *  `statusSeq`; a status that calls for attention is unread while
    *  `statusSeq > seenSeq`. */
   readonly seenSeq?: number;
+  /** whether closing the session now would cut something off: its program says
+   *  that it works or waits for an answer, something goes on beside it, or
+   *  another program runs in front of it that does not say by itself that it
+   *  waits. Ask before you close it. A job in the background is not seen.
+   *  Absent from a server that does not say it. */
+  readonly busy?: boolean;
+  /** the name of the program that runs in front, such as `make` in a shell,
+   *  while `busy` is true because of it; absent when it has none that can be
+   *  read. It is untrusted text. */
+  readonly running?: string;
 }
 
 /** SessionStatus is one session's current status as carried on the status
@@ -233,6 +243,8 @@ const OPTIONAL_FIELDS: ReadonlyMap<string, FieldCheck> = new Map([
   ["activityCount", isCount],
   ["statusSeq", isCount],
   ["seenSeq", isCount],
+  ["busy", isBoolean],
+  ["running", isString],
   ["removed", isBoolean],
   ["progressValue", (v: unknown) => v === -1 || (isCount(v) && (v as number) <= 100)],
   ["notification", isString],

@@ -267,6 +267,12 @@ const home, app = "192.168.77.20", "192.168.77.5:9848"
 
 // codeAsked answers whether a has whoever comes from peer to host give the code of the server.
 func codeAsked(t *testing.T, a *App) func(peer, host string, header ...string) bool {
+	t.Helper()
+	ports, err := a.openPorts(t.Context()) // they judge who a request comes from
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ports.Close() })
 	return func(peer, host string, header ...string) bool {
 		t.Helper()
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/", http.NoBody)

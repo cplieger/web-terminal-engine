@@ -9,7 +9,6 @@ import (
 
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accessdb"
-	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
 	"github.com/cplieger/access/account"
 	"github.com/cplieger/access/ratelimit"
@@ -67,7 +66,7 @@ func (a *App) clientAddr(r *http.Request) access.ClientAddr {
 	if p := a.ports.Load(); p != nil {
 		return access.ClientAddr(p.Visitor(r))
 	}
-	return accesswire.ClientAddr(r) // nobody trusts a proxy before the ports are open
+	return access.ClientAddr{} // no port is open, so nobody asks
 }
 
 func (a *App) openPeople(ctx context.Context, set *signin.Set) (p *people, err error) {

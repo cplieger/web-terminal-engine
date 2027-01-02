@@ -452,6 +452,20 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	h.SignIn(secret)
 }
 
+// Before an app has an owner nothing in it is worth a backup, and one under way would be in the
+// way of whoever brings an older one back in the setup. The first comes right after it.
+func TestNoBackupBeforeTheSetup(t *testing.T) {
+	h := home(t)
+	h.Start()
+	time.Sleep(2 * time.Second) // the names of backups tell the time in seconds
+	setup := time.Now().Truncate(time.Second)
+	h.SetUp()
+	h.Eventually(func() bool { all, _ := filepath.Glob(filepath.Join(h.Dir, "backups", "*.db")); return len(all) > 0 })
+	if _, at := h.newestBackup(); at.Before(setup) {
+		t.Errorf("there is a backup of %v, before the setup at %v", at, setup)
+	}
+}
+
 // While whoever has an authenticator app cannot sign in, no backup goes: nobody could say that
 // more of them have to stay.
 func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
@@ -459,19 +473,10 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 	h.Start()
 	h.SetUp()
 	key := h.Key("everything", "view", "settings")
-	// A key makes one in five minutes, so each start finds only older ones.
-	onlyOlder := func() {
-		names, _ := h.newestBackup()
-		for _, name := range names {
-			if err := os.Remove(filepath.Join(h.Dir, "backups", name)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	h.backup(key)
 	h.Stop()
 	h.olderBackups(12)
-	onlyOlder()
+	h.onlyOlderBackups()
 	before := len(h.files("backups"))
 	file := filepath.Join(h.Dir, "keys", "key")
 	if err := os.Rename(file, file+".away"); err != nil {
@@ -484,7 +489,7 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 		t.Errorf("there are %d files of backups, want the %d from before and the new ones", got, before)
 	}
 	h.Stop()
-	onlyOlder()
+	h.onlyOlderBackups()
 	if err := os.Rename(file+".away", file); err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +499,7 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 		t.Errorf("right after the key file is back there are %d files of backups, want the %d from before for a day", got, before)
 	}
 	h.Stop()
-	onlyOlder()
+	h.onlyOlderBackups()
 	note := filepath.Join(h.Dir, "sqlite-live", "keep-all.json")
 	if err := os.WriteFile(note, []byte(`{"over":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -504,6 +509,42 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 	h.backup(key)
 	if got := len(h.files("backups")); got >= before {
 		t.Errorf("a day after the key file came back there are %d files of backups, and were %d: the old ones stay for ever", got, before)
+	}
+}
+
+// The accounts can also fail to open at the start. Then the app makes no backup, and the old
+// ones stay for a day after the repair all the same.
+func TestNoBackupGoesAfterAStartWithoutAccounts(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("everything", "view", "settings")
+	h.backup(key)
+	h.Stop()
+	h.olderBackups(12)
+	h.onlyOlderBackups()
+	before := len(h.files("backups"))
+	file := filepath.Join(h.Dir, "sqlite-live", "accounts.db")
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.StartUntil("msg=store.files.open_failed ")
+	h.Eventually(func() bool {
+		_, err := os.Stat(filepath.Join(h.Dir, "sqlite-live", "keep-all.json"))
+		return err == nil
+	})
+	h.Stop()
+	if err := os.WriteFile(file, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.Start()
+	h.backup(key)
+	if got := len(h.files("backups")); got < before {
+		t.Errorf("right after the accounts are back there are %d files of backups, want the %d from before for a day", got, before)
 	}
 }
 
@@ -888,6 +929,17 @@ func (h app) newestBackup() (names []string, at time.Time) {
 }
 
 const stampForm = "20060102T150405Z.db"
+
+// onlyOlderBackups removes the newest: a key makes one in five minutes, so the next start has to
+// find only older ones.
+func (h app) onlyOlderBackups() {
+	names, _ := h.newestBackup()
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(h.Dir, "backups", name)); err != nil {
+			panic(err)
+		}
+	}
+}
 
 // olderBackups puts n backups like the newest beside it, a day apart.
 func (h app) olderBackups(n int) {

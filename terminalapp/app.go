@@ -388,6 +388,18 @@ func (a *App) outage(ctx context.Context, why error) error {
 	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "Nobody can sign in until this is repaired and the app has started again. The files stay as they are.",
 		"data_dir", a.env.DataDir, "error", why, "help", storecmd.Explain(a.c.Program, why))
 	a.health.broken.Store(o)
+	var noted sync.WaitGroup
+	defer noted.Wait()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if a.calls != nil {
+		// No night runs here. Next writes down that nobody can sign in, so that every backup
+		// stays for a day after the repair too.
+		noted.Go(func() {
+			hour, zone := a.calls.Night()
+			a.backups.Next(ctx, time.Now().In(zone), hour)
+		})
+	}
 	page, err := httpserver.OutagePage(httpserver.OutageConfig{
 		Assets: a.c.Page, Style: a.c.PageStyle, Title: a.c.Title + " cannot start", App: a.c.Title, APIPrefix: prefix, Restart: true,
 		Files: []httpserver.OutageFile{{Setting: o.setting, Class: o.class}},

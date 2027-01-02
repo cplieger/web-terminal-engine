@@ -10,6 +10,7 @@ import (
 	"github.com/cplieger/access"
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/signin"
+	"github.com/cplieger/access/account"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -93,8 +94,8 @@ func (a *App) nights(ctx context.Context) error {
 		return ctx.Err()
 	}
 	for {
-		_, err := a.people.Owner(ctx)
-		if err == nil {
+		// Where nobody can tell, there can be one: Nights also writes down that all have to stay.
+		if _, err := a.people.Owner(ctx); !errors.Is(err, account.ErrNotFound) {
 			a.backups.Nights(ctx, a.calls.Night)
 			return ctx.Err()
 		}

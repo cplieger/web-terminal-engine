@@ -792,6 +792,9 @@ func TestAProxyIsNoVisitor(t *testing.T) {
 	if got := try("203.0.113.8", kit.Username, kit.Password); got != 200 {
 		t.Errorf("after %d wrong passwords of a stranger the owner gets %d at another address", tries, got)
 	}
+	if log := h.Stop(); !strings.Contains(log, `"client_ip":"203.0.113.7"`) || strings.Contains(log, `"client_ip":"127.0.0.1"`) {
+		t.Errorf("the log does not say who came through the proxy:\n%s", log)
+	}
 }
 
 // A key for the settings sets the backups up. To keep fewer of them takes a tick of its own, or a

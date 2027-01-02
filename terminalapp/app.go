@@ -267,7 +267,12 @@ func (a *App) openData(ctx context.Context) error {
 	}
 	// The other file can be damaged alone. Who the people are is known then.
 	if a.db, a.noFile = a.store.DB(a.c.ID); a.noFile == nil {
-		if err := a.beginSettings(ctx, created); err != nil {
+		err := a.beginSettings(ctx, created)
+		switch {
+		case errors.Is(err, sqlitestore.ErrDamaged): // it has opened, and what is in it cannot be read
+			a.health.down.Store(&[]health.Condition{sqlitestore.Unreadable(a.c.ID, a.started, err)})
+			a.db, a.noFile = nil, err
+		case err != nil:
 			return err
 		}
 	}
@@ -304,15 +309,18 @@ func namesOf(at signin.Address, err error) (public, aliases []string, _ error) {
 	return public, aliases, err
 }
 
-// beginSettings puts the settings in force, and asks for a look at them where they are younger
-// than the data.
+// beginSettings puts the settings in force, asks for a look at them where they are younger than
+// the data, and reads what the app needs besides them.
 func (a *App) beginSettings(ctx context.Context, created bool) error {
 	set, hasData := a.settingsSet(), !created || a.c.HasData != nil && a.c.HasData()
 	err := a.db.Save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error { return set.Begin(ctx, tx, hasData) })
 	if err != nil {
 		return err
 	}
-	return a.settings.follow(ctx, a.db)
+	if err = a.settings.follow(ctx, a.db); err == nil && a.c.Read != nil {
+		err = a.c.Read(ctx, a.db)
+	}
+	return err
 }
 
 func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
@@ -320,10 +328,12 @@ func (a *App) openAccounts(ctx context.Context, signIn *signin.Set) error {
 	if err != nil {
 		return err
 	}
-	if a.people, err = a.openPeople(ctx, signIn); err != nil {
+	p, err := a.openPeople(ctx, signIn)
+	if err != nil {
 		return err
 	}
-	a.closes(a.people.close)
+	a.people = p
+	a.closes(p.close)
 	return nil
 }
 

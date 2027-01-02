@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 
@@ -24,24 +23,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Ports: terminalapp.Ports{Product: local, Plain: local, Ops: local},
 		Parts: []sqlitestore.Part{keptPart},
 	}
+	k := &keeper{file: os.Getenv("TRYOUT_WAITS_FOR"), settled: make(chan struct{})}
+	c.Read = k.read
 	if code, ok := terminalapp.Command(c, args, stdout, stderr); ok {
 		return code
 	}
-	return c.Main(stderr, func(ctx context.Context) error { return serve(ctx, c, os.Getenv("TRYOUT_WAITS_FOR")) })
+	return c.Main(stderr, func(ctx context.Context) error { return serve(ctx, c, k) })
 }
 
 // serve runs the app. With a file to wait for, it is one that keeps its terminals.
-func serve(ctx context.Context, c *terminalapp.Config, file string) error {
+func serve(ctx context.Context, c *terminalapp.Config, k *keeper) error {
 	a, err := terminalapp.Open(ctx, c)
 	if err != nil {
 		return err
 	}
-	k, err := newKeeper(ctx, a, file)
-	if err != nil {
-		return errors.Join(err, a.Close(ctx))
-	}
+	k.app = a
 	options, serving := a.ManagerOptions(), &terminalapp.Serving{}
-	if file != "" {
+	if k.file != "" {
 		options = append(options, k.options()...)
 		serving.Parts, serving.Drain = []lifecycle.Part{k.part()}, k.drain
 	}

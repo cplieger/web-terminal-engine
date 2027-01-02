@@ -99,7 +99,7 @@ The apps that are built on `terminalapp` write these lines too. The libraries be
 | `app.start.cancelled` | `INFO` | Somebody has stopped the app before it served. |
 | `app.start.failed` | `ERROR` | The app did not get to serve. `stage` is the step, and `error` says what to do. |
 | `app.run.failed` | `ERROR` | The app ends by itself. `stage` is the part that ended it. |
-| `app.service.restarting` | `INFO` | Somebody has asked to bring something back, which the next start tries. |
+| `app.restart.asked` | `INFO` | Somebody has asked to bring something back, which the next start tries. |
 | `backup.change.asked` | `INFO` | Somebody asked to make, bring back, move or delete a backup. The line says what and who. |
 | `backup.restore.stopped` | `INFO` | A stop has ended what somebody asked to bring back. |
 | `store.files.created` | `INFO` | A new store was made in `folder`. |

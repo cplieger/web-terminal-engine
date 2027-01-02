@@ -251,7 +251,9 @@ func (h *Home) Ended() (log string) {
 	if code := r.cmd.ProcessState.ExitCode(); code != 1 {
 		h.t.Errorf("the app ends with %d, want 1:\n%s", code, r.log.String())
 	}
-	if log = r.log.String(); strings.Contains(log, `"msg":"app.run.failed"`) || strings.Contains(log, `"msg":"lifecycle.part.ended"`) {
+	log = r.log.String()
+	_, after, asked := strings.Cut(log, `"msg":"app.restart.asked"`)
+	if !asked || strings.Contains(after, `"level":"ERROR"`) {
 		h.t.Errorf("an end on purpose reads like a failure:\n%s", log)
 	}
 	return log

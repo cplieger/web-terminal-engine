@@ -56,6 +56,10 @@ type Config struct {
 	Refusals map[errcode.Code]httpwire.Spec
 	// Parts are the app's own tables, in the file ID of the store.
 	Parts []sqlitestore.Part
+	// Read reads what the app needs of its own file before it serves, nil for nothing. Where the
+	// file turns out to be damaged there, the app serves as with one that does not open: the
+	// sign-in and the backups.
+	Read func(ctx context.Context, own *sqlitestore.DB) error
 	// Sections and Rows are the app's own settings, a row for each section, and Landed puts
 	// in force what is saved, before the save is answered.
 	Sections []settings.Definition

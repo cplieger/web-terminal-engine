@@ -20,20 +20,20 @@ var errAgain = errors.New("terminalapp: to be started anew")
 // ends or Docker asks for a stop, and answers the exit code. An end that nobody asked for has one
 // line in the log that says why.
 func (c *Config) Main(out io.Writer, serve func(context.Context) error) int {
-	c.SetUpLog(out)
-	lifecycle.Begin(slog.Default(), c.Program, c.Version)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	c.SetUpLog(out)
+	lifecycle.Begin(slog.Default(), c.Program, c.Version)
 	err := serve(ctx)
 	switch ran := (*runError)(nil); {
 	case err == nil:
 		return 0
-	case errors.Is(err, ErrStopped):
-		slog.Info("app.start.cancelled", "detail", "Somebody has stopped the app before it served.")
-		return 0
 	case errors.Is(err, errAgain): // not 0, so that `restart: on-failure` starts it too
 	case errors.As(err, &ran):
 		slog.Error("app.run.failed", "stage", lifecycle.Stage(ran.error), "error", err)
+	case errors.Is(err, ErrStopped), ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))):
+		slog.Info("app.start.cancelled", "detail", "Somebody has stopped the app before it served.")
+		return 0
 	default:
 		slog.Error("app.start.failed", "stage", stageOf(err), "error", err)
 	}

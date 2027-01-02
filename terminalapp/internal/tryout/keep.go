@@ -32,9 +32,8 @@ type keeper struct {
 	ready   atomic.Bool
 }
 
-func newKeeper(ctx context.Context, a *terminalapp.App, file string) (*keeper, error) {
-	k := &keeper{app: a, file: file, settled: make(chan struct{})}
-	return k, a.DB().Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
+func (k *keeper) read(ctx context.Context, own *sqlitestore.DB) error {
+	return own.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
 		text, found, err := sqlitestore.One(ctx, t, func(r *sql.Rows) (s string, err error) {
 			err = r.Scan(&s)
 			return s, err

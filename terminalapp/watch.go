@@ -39,7 +39,7 @@ func (a *App) lookSoon() {
 // goOn ends the wait for a choice after the store was lost, once somebody has set the app up
 // and has not brought a backup back: backups are made again from then on.
 func (a *App) goOn(ctx context.Context) error {
-	if a.people == nil || !a.store.Lost() {
+	if !a.health.open.Load() || !a.store.Lost() {
 		return nil
 	}
 	s, err := a.people.State(ctx, account.Client{})

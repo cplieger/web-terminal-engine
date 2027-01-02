@@ -67,7 +67,7 @@ func (a *App) openBackups(store *sqlitestore.Config, signIn *signin.Set) error {
 		Read: scoped(access.RightView), Make: scoped(access.RightSettings), Settings: scoped(access.RightSettings), Restore: accesswire.BackupsAccess(), Setup: accesswire.SetupAccess(),
 		Restart: func() {
 			if stop := a.restart.Load(); stop != nil {
-				a.log.Info("app.service.restarting", "detail", "Somebody has asked to bring something back, which the next start tries.")
+				a.log.Info("app.restart.asked", "detail", "Somebody has asked to bring something back, which the next start tries.")
 				(*stop)()
 			}
 		},

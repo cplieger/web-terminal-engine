@@ -257,8 +257,44 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 	}
 }
 
-// Where only the app's own file is damaged, its owner signs in as ever and brings a backup back.
+// Accounts that open and cannot be read are those of a day without a sign-in: the app stays there
+// and says so, and every backup stays.
+func TestAccountsThatAreDamagedInside(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	h.Stop()
+	h.DamageInside("accounts.db", kit.Username)
+	h.StartUntil(`"msg":"store.files.open_failed"`)
+	h.WaitFor(`"msg":"httpserver.ports.opened"`)
+	h.Eventually(func() bool {
+		_, err := os.Stat(filepath.Join(h.Dir, "sqlite-live", "keep-all.json"))
+		return err == nil
+	})
+	if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, "is damaged") {
+		t.Errorf("/healthz answers %d: %s", status, why)
+	}
+	h.alarms("store_unreadable", "accounts")
+	h.Stop()
+}
+
+// Where only the app's own file is damaged, its owner signs in as ever and brings a backup back,
+// whether the file does not open or has one bad place.
 func TestADamagedFileLeavesTheSignIn(t *testing.T) {
+	t.Run("as a whole", func(t *testing.T) {
+		damagedFile(t, func(h app) {
+			if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	t.Run("in one place", func(t *testing.T) {
+		damagedFile(t, func(h app) { h.DamageInside("tryout.db", `"max_open":7`) })
+	})
+}
+
+func damagedFile(t *testing.T, damage func(app)) {
+	t.Helper()
 	h := home(t)
 	h.Start()
 	secret := h.SetUp()
@@ -266,9 +302,7 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 	h.Save(terminals, key, kit.Object{"max_open": 7, "kept_lines": 1000})
 	run := h.backup(key)
 	h.Stop()
-	if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	damage(h)
 	h.StartUntil(`"msg":"store.files.open_failed"`)
 	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.Eventually(h.Listens)
@@ -372,6 +406,9 @@ func TestTheKeyFileIsGone(t *testing.T) {
 		put(content)
 		h.StartUntil(`"msg":"store.key_file.away"`)
 		h.WaitFor(`"msg":"httpserver.ports.opened"`)
+		if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_errors_logged_total{event="store.key_file.away"} 1`) {
+			t.Errorf("/metrics counts no line at ERROR:\n%s", page)
+		}
 		if got := h.wrong(key); !slices.Contains(got, code) {
 			t.Errorf("the status says %v, want %s", got, code)
 		}
@@ -477,13 +514,12 @@ func TestTheKeyFileIsGone(t *testing.T) {
 func TestNoBackupBeforeTheSetup(t *testing.T) {
 	h := home(t)
 	h.Start()
-	time.Sleep(2 * time.Second) // the names of backups tell the time in seconds
-	setup := time.Now().Truncate(time.Second)
+	time.Sleep(3 * time.Second) // longer than it takes to look for an owner again
+	if all, _ := filepath.Glob(filepath.Join(h.Dir, "backups", "*")); len(all) > 0 {
+		t.Errorf("before the setup there is %v", all)
+	}
 	h.SetUp()
 	h.Eventually(func() bool { all, _ := filepath.Glob(filepath.Join(h.Dir, "backups", "*.db")); return len(all) > 0 })
-	if _, at := h.newestBackup(); at.Before(setup) {
-		t.Errorf("there is a backup of %v, before the setup at %v", at, setup)
-	}
 }
 
 // While whoever has an authenticator app cannot sign in, no backup goes: nobody could say that
@@ -911,6 +947,8 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}
 	h.Call(202, "POST", "/backups/setup/restore", "", kit.Object{"run": run, "agreed": h.asks("/backups/setup/runs", run, code...)}, nil, code...)
 	h.Ended()
+	h.Start() // it brings the backup back
+	h.Stop()
 
 	// Whoever does not go on with the setup has backups each night all the same, and keeps the old.
 	isNew := h.onlyBackupsBeforeToday()

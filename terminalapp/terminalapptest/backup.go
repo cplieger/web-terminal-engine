@@ -2,6 +2,7 @@ package terminalapptest
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -67,10 +68,43 @@ func (h *Home) backups() (names []string) {
 	return names
 }
 
+// DamageInside overwrites each page of the file name of the store that holds text, and leaves the
+// rest. So the file still opens, as after a bad place on the disk.
+func (h *Home) DamageInside(name, text string) {
+	h.t.Helper()
+	live, err := os.OpenRoot(filepath.Join(h.Dir, "sqlite-live"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = live.Close() }()
+	all, err := live.ReadFile(name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	size := int(binary.BigEndian.Uint16(all[16:]))
+	if size == 1 {
+		size = 1 << 16
+	}
+	hit := 0
+	for at := size; at+size <= len(all); at += size {
+		if page := all[at : at+size]; bytes.Contains(page, []byte(text)) {
+			copy(page, bytes.Repeat([]byte{0xff}, size))
+			hit++
+		}
+	}
+	if hit == 0 {
+		h.t.Fatalf("no page of %s but the first holds %q", name, text)
+	}
+	if err := live.WriteFile(name, all, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 // OutlivesADamagedFile damages the file with the app's settings. The server starts all the same,
 // its owner signs in, and a backup brings the file back on the command line. It is for each app:
-// what an app adds to the server has to be there on such a day as well.
-func (h *Home) OutlivesADamagedFile(key string, secret []byte) {
+// what an app adds to the server has to be there on such a day as well. Then it does the same with
+// each place of the file that holds one of inside, which the app reads at its start.
+func (h *Home) OutlivesADamagedFile(key string, secret []byte, inside ...string) {
 	h.t.Helper()
 	h.Stop()
 	h.Says("store", "backup")
@@ -83,13 +117,24 @@ func (h *Home) OutlivesADamagedFile(key string, secret []byte) {
 	if err := os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
+	h.startsWithoutItsFile(key)
+	h.SignIn(secret)
+	h.Stop()
+	h.Says(append(restore, "--without-today="+strings.TrimSuffix(filepath.Base(file), ".db"))...)
+	for _, text := range inside {
+		h.DamageInside(filepath.Base(file), text)
+		h.startsWithoutItsFile(key)
+		h.Stop()
+		h.Says(append(restore, "--without-today="+strings.TrimSuffix(filepath.Base(file), ".db"))...)
+	}
+	h.Start()
+	h.mayOpen(key, 3)
+}
+
+func (h *Home) startsWithoutItsFile(key string) {
+	h.t.Helper()
 	h.StartUntil(`"msg":"store.files.open_failed"`)
 	h.WaitFor(`"msg":"httpserver.ports.opened"`)
 	h.Eventually(h.Listens)
 	h.Refused(http.StatusServiceUnavailable, "terminals_restoring", http.MethodPost, "/terminals", key, Object{"id": NewID()})
-	h.SignIn(secret)
-	h.Stop()
-	h.Says(append(restore, "--without-today="+strings.TrimSuffix(filepath.Base(file), ".db"))...)
-	h.Start()
-	h.mayOpen(key, 3)
 }

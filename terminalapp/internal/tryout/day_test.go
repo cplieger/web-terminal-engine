@@ -832,10 +832,10 @@ func TestAKeySetsTheBackupsUp(t *testing.T) {
 	h.Refused(403, "right_missing", "PUT", section, key, fewer, "If-Match", h.Tag(section, key))
 	look := h.Key("look", "view")
 	h.Refused(403, "auth_right_required", "PUT", section, look, fewer, "If-Match", h.Tag(section, key))
-	viewer := h.Key("looks at them", "view")
-	h.Call(200, "GET", "/settings/backups", viewer, nil, nil)
-	h.Refused(403, "auth_right_required", "GET", "/settings/log", viewer, nil)
-	h.Refused(403, "auth_right_required", "PUT", "/settings/backups", viewer, kit.Object{"value": kit.Object{"hour": 5, "nightly": 14, "by_hand": 7, "by_key": 3}}, "If-Match", h.Tag("/settings/backups", viewer))
+	// A script whose key has this one tick alone reads the section, whose tag each save sends.
+	script := h.Key("a script", "settings")
+	h.Save("/settings/backups", script, kit.Object{"hour": 5, "nightly": 14, "by_hand": 7, "by_key": 3})
+	h.Refused(403, "auth_right_required", "GET", "/settings/backups", h.Key("looks", "view"), nil)
 }
 
 // Who gives an agent a key with every tick is asked for nothing any more: it sets up all there

@@ -77,7 +77,6 @@ func TestWhoMayDoWhat(t *testing.T) {
 	_, table, _ := tableOf(t)
 	want := map[string][]string{
 		access.RightView: {
-			"settings.backups.get",
 			"terminals.all", "terminals.seen", "backups.state", "backups.runs", "backups.replaced",
 			"status.get", "status.codes.all", "needs.list", "needs.seen",
 		},
@@ -88,7 +87,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 			"settings.terminals.get", "settings.terminals.save",
 			"settings.general.get", "settings.general.save",
 			"settings.log.get", "settings.log.save",
-			"settings.backups.save", "backups.move", "backups.folders",
+			"settings.backups.get", "settings.backups.save", "backups.move", "backups.folders",
 			"settings.confirm",
 			"signin.sections", "signin.changes", "signin.export",
 			"signin.address.get", "signin.factors.get",

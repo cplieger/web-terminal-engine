@@ -83,8 +83,8 @@ func (h *Home) OutlivesADamagedFile(key string, secret []byte) {
 	if err := os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
-	h.StartUntil("msg=store.files.open_failed ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.files.open_failed"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	h.Eventually(h.Listens)
 	h.Refused(http.StatusServiceUnavailable, "terminals_restoring", http.MethodPost, "/terminals", key, Object{"id": NewID()})
 	h.SignIn(secret)

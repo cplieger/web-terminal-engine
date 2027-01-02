@@ -74,7 +74,9 @@ type Config struct {
 	// settings move.
 	Logger *slog.Logger
 	Level  *slog.LevelVar
-	errors *measure.LabeledCounter // what was logged at ERROR, nil without SetUpLog
+	// Form is that of a line, which the settings change too.
+	Form   *slogx.FormatVar
+	errors *measure.ErrorsLogged // what was logged at ERROR, nil without SetUpLog
 	// Schema and Reference are the built documents of the API.
 	Schema    []byte
 	Reference []byte
@@ -84,7 +86,7 @@ type Config struct {
 // so that one alert hears each that has none of its own. It is called once, before Open.
 func (c *Config) SetUpLog(out io.Writer) {
 	c.errors = measure.NewErrorsLogged()
-	c.Level = slogx.Setup(slogx.Options{Output: out, Errors: func(event string) { c.errors.Inc(event) }})
+	c.Level, c.Form = slogx.Setup(slogx.Options{Output: out, Errors: c.errors.Inc})
 }
 
 var goodID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)
@@ -95,6 +97,9 @@ func (c *Config) check() error {
 	}
 	if c.Level == nil {
 		c.Level = new(slog.LevelVar)
+	}
+	if c.Form == nil {
+		c.Form = new(slogx.FormatVar)
 	}
 	if c.Status == nil {
 		c.Status = StatusAs[ConditionCode]()

@@ -48,7 +48,7 @@ func Registry[C needsapi.Codes](ctx context.Context, c *terminalapp.Config, own 
 		Enums: append([]wiregen.EnumRef{
 			wiregen.StringEnum[C](), wiregen.StringEnum[needsapi.Level](), wiregen.StringEnum[health.Level](), wiregen.StringEnum[health.FactKind](),
 			wiregen.StringEnum[terminalwire.TerminalStatus](), wiregen.StringEnum[terminalwire.TerminalActivity](), wiregen.StringEnum[terminalwire.TerminalEndReason](), wiregen.StringEnum[terminalwire.NotReadyReason](),
-			wiregen.StringEnum[terminalapp.LogLevel](), wiregen.StringEnum[accesswire.LogOrder](), wiregen.StringEnum[settingsapi.SecretState](), wiregen.StringEnum[settingsapi.Effect](),
+			wiregen.StringEnum[terminalapp.LogLevel](), wiregen.StringEnum[terminalapp.LogFormat](), wiregen.StringEnum[accesswire.LogOrder](), wiregen.StringEnum[settingsapi.SecretState](), wiregen.StringEnum[settingsapi.Effect](),
 			wiregen.StringEnum[backupapi.Why](), wiregen.StringEnum[backupapi.Refused](), wiregen.StringEnum[backupapi.Trouble](),
 			wiregen.StringEnum[backupapi.Outcome](), wiregen.StringEnum[backupapi.Condition](), wiregen.StringEnum[backupapi.Replacer](),
 		}, own.Enums...),

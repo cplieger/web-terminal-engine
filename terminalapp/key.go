@@ -145,6 +145,12 @@ func (a *App) goOnWithOlderKey(ctx context.Context) (most int, err error) {
 	return k.Sealed, a.store.NewKey(ctx, file.Sealer())
 }
 
+// keyIsGone says that the app alone still has the key, which a restart would lose.
+func (a *App) keyIsGone() bool {
+	c, is := a.keyCondition()
+	return is && c.Code == keyGone.Name
+}
+
 // keyCondition is what is wrong with the key file now, if anything.
 func (a *App) keyCondition() (c health.Condition, is bool) {
 	away := a.health.away.Load()

@@ -3,6 +3,8 @@ package terminalapp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,10 +21,13 @@ import (
 	"github.com/cplieger/access/accesswire"
 	"github.com/cplieger/access/accesswire/accesswiretest"
 	"github.com/cplieger/access/account"
+	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/httpwire/httpwiretest"
+	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/web-terminal-engine/v6/terminal"
 )
 
@@ -138,9 +144,10 @@ func TestWhatIsWrongIsInTheList(t *testing.T) {
 		}
 		return []health.Condition{{Code: "example_tired", Level: health.LevelWarning}}
 	}
-	a.health.broken.Store(&outages[0])
+	down := a.unreadable(sqlitestore.ErrDamaged)
+	a.health.down.Store(&down)
 	all, _ := a.wrong(t.Context())
-	if len(all) == 0 || all[0].Code != codeStoreUnavailable {
+	if len(all) == 0 || all[0].Code != sqlitestore.CondUnreadable {
 		t.Fatalf("wrong is %+v", all)
 	}
 	for i := range all {
@@ -169,7 +176,7 @@ func TestNobodyKnowsIsNotWell(t *testing.T) {
 	if all, unasked := a.wrong(t.Context()); !slices.Contains(unasked, "settings_unconfirmed") {
 		t.Errorf("over a closed store %v is wrong and %v unknown", all, unasked)
 	}
-	if got := figures(t, a); strings.Contains(got, `code="settings_unconfirmed"`) || !strings.Contains(got, `code="store_unavailable"`) {
+	if got := figures(t, a); strings.Contains(got, `code="settings_unconfirmed"`) || !strings.Contains(got, `code="`+httpserver.ConditionCodes()[0].Name+`"`) {
 		t.Errorf("the figures say that all is well with what nobody has ever asked:\n%s", got)
 	}
 }
@@ -344,6 +351,16 @@ func TestABackupOnAShareIsALoss(t *testing.T) {
 				t.Errorf("the store counts as lost: %t, want %t", !lost, lost)
 			}
 		})
+	}
+}
+
+// Where every row is still there, nobody is sent to a backup: it would take the newest ones away.
+func TestABackupIsNoAnswerToADiskThatRefuses(t *testing.T) {
+	for _, err := range []error{sqlitestore.ErrFull, filesafe.ErrNotOwned, fs.ErrPermission, syscall.EROFS} {
+		o := outageOf(fmt.Errorf("accounts: %w", err))
+		if o == &outages[len(outages)-1] || strings.Contains(o.reason, "backup") {
+			t.Errorf("for %v the app says %q", err, o.reason)
+		}
 	}
 }
 

@@ -136,7 +136,7 @@ func (h *Home) Command(args ...string) *exec.Cmd {
 // Start starts the app and waits until it serves.
 func (h *Home) Start() {
 	h.t.Helper()
-	h.StartUntil("msg=app.service.ready ")
+	h.StartUntil(`"msg":"app.service.ready"`)
 }
 
 // StartUntil starts the app and waits for a line of its log that has text.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/sealed"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/settings"
@@ -21,9 +22,16 @@ type LogLevel string
 // Values are those of the setting.
 func (LogLevel) Values() []string { return []string{"debug", "info", "warn", "error"} }
 
+// LogFormat is the form of a line of the log.
+type LogFormat string
+
+// Values are those of the setting.
+func (LogFormat) Values() []string { return []string{"json", "text"} }
+
 // Log is the section "log".
 type Log struct {
-	Level LogLevel `json:"level"`
+	Level  LogLevel  `json:"level"`
+	Format LogFormat `json:"format"`
 }
 
 // Lines is a number of lines of a terminal's history, 0 for none.
@@ -52,6 +60,7 @@ type appSettings struct {
 	terminals *settings.Section[Terminals]
 	backups   *settings.Section[backupapi.Settings]
 	level     *slog.LevelVar
+	form      *slogx.FormatVar
 	now       atomic.Pointer[Terminals]
 	zone      atomic.Pointer[time.Location]
 	// open are the effects that wait until somebody has confirmed the settings.
@@ -63,8 +72,9 @@ type appSettings struct {
 func newSettings(c *Config, sealer *sealed.Sealer) (*appSettings, error) {
 	s := &appSettings{
 		level:   c.Level,
+		form:    c.Form,
 		general: settingsapi.General(),
-		log:     &settings.Section[Log]{Name: "log", Local: true, Default: func() Log { return Log{Level: "info"} }},
+		log:     &settings.Section[Log]{Name: "log", Local: true, Default: func() Log { return Log{Level: "info", Format: "json"} }},
 		terminals: &settings.Section[Terminals]{Name: "terminals", Default: func() Terminals {
 			return Terminals{MaxOpen: 50, KeptLines: 100_000}
 		}},
@@ -115,6 +125,17 @@ func InForce[T any](ctx context.Context, q sqlitestore.Queryer, section *setting
 	return v, false, nil
 }
 
+// write has the log go on as the setting says.
+func (s *appSettings) write(logs Log) {
+	var level slog.Level
+	if level.UnmarshalText([]byte(logs.Level)) == nil {
+		s.level.Set(level)
+	}
+	if form, known := slogx.ParseFormat(string(logs.Format)); known {
+		s.form.Set(form)
+	}
+}
+
 // follow puts in force what db says.
 func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 	return db.Read(ctx, func(ctx context.Context, t *sqlitestore.Tx) error {
@@ -130,10 +151,7 @@ func (s *appSettings) follow(ctx context.Context, db *sqlitestore.DB) error {
 		if err != nil {
 			return err
 		}
-		var level slog.Level
-		if level.UnmarshalText([]byte(logs.Level)) == nil {
-			s.level.Set(level)
-		}
+		s.write(logs)
 		if zone, unknown := general.TimeZone.Location(); unknown == nil {
 			s.zone.Store(zone)
 		}

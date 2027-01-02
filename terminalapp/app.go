@@ -395,6 +395,8 @@ func (a *App) outage(ctx context.Context, why error) error {
 	o := outageOf(why)
 	a.log.ErrorContext(ctx, "store.files.open_failed", "detail", "Nobody can sign in until this is repaired and the app has started again. The files stay as they are.",
 		"data_dir", a.env.DataDir, "error", why, "help", storecmd.Explain(a.c.Program, why))
+	down := a.unreadable(why)
+	a.health.down.Store(&down)
 	a.health.broken.Store(o)
 	var noted sync.WaitGroup
 	defer noted.Wait()

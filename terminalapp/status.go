@@ -25,25 +25,10 @@ import (
 	"github.com/cplieger/go/storewire/settingsapi"
 )
 
-const (
-	codeStoreUnavailable = "store_unavailable"
-	factReason           = "reason"
-)
-
 // Codes are what can be wrong with every terminal, and own after them. An app's page has a
 // sentence for each.
 func Codes(own health.Codes) health.Codes {
-	var why []string
-	for i := range outages {
-		if class := string(outages[i].class); !slices.Contains(why, class) {
-			why = append(why, class)
-		}
-	}
-	return slices.Concat(health.Codes{{
-		Name: codeStoreUnavailable, Level: health.LevelProblem, Urgent: true,
-		Facts:   []health.FactSpec{{Name: factReason, Kind: health.FactText, Values: why, Meaning: "Why it does not open."}},
-		Meaning: "The app's store or its key file does not open, so nobody can sign in. The log says what to do.",
-	}}, storeCodes(), httpserver.ConditionCodes(), own)
+	return slices.Concat(storeCodes(), httpserver.ConditionCodes(), own)
 }
 
 // storeCodes are those that nobody can judge while the store does not answer.
@@ -167,11 +152,10 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 	case <-ctx.Done(): // a disk that does not answer can hold the one before for long
 		return nil, a.codes.Names()
 	}
-	if o := a.health.broken.Load(); o != nil {
-		c := health.Condition{Code: codeStoreUnavailable, Level: health.LevelProblem, Since: a.started}
-		c.Facts.SetText(factReason, health.Text(o.class))
-		all = append(all, c)
+	if down := a.health.down.Load(); down != nil {
+		all = append(all, *down...)
 	}
+
 	if a.health.open.Load() {
 		of, not := a.wrongInStore(ctx)
 		all, unasked = append(all, of...), append(unasked, not...)
@@ -200,15 +184,9 @@ func (a *App) wrong(ctx context.Context) (all []health.Condition, unasked []stri
 
 // wrongInStore is what is wrong with the files, the backups and the settings.
 func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked []string) {
-	for _, db := range []*sqlitestore.DB{a.db, a.accounts} {
-		if db == nil {
-			continue // a file that does not open is said apart
-		}
-		s, err := db.State(ctx)
-		if err = cmp.Or(err, s.Why); err != nil {
-			a.unread(ctx, "The list of what is wrong has only what is known without it.", err)
-		}
-		all, unasked = append(all, s.Conditions...), append(unasked, s.Unasked...)
+	all, unasked, err := a.store.Conditions(ctx)
+	if err != nil {
+		a.unread(ctx, "The list of what is wrong has only what is known without it.", err)
 	}
 	all = append(all, a.backups.State(time.Now()).Conditions...)
 	if c, is := a.keyCondition(); is {
@@ -240,6 +218,23 @@ func (a *App) wrongInStore(ctx context.Context) (all []health.Condition, unasked
 		a.unread(ctx, "Nobody can say whether somebody has to look at the settings.", err)
 	}
 	return all, unasked
+}
+
+// unreadable are the files that did not open, by why: both where the store itself did not.
+func (a *App) unreadable(why error) (all []health.Condition) {
+	for _, file := range []string{accountsFile, a.c.ID} {
+		err := why
+		if a.store != nil {
+			if _, err = a.store.DB(file); err == nil {
+				continue
+			}
+		}
+		all = append(all, sqlitestore.Unreadable(file, a.started, err))
+	}
+	if all == nil { // they have opened, and what is in them does not let the sign-in begin
+		all = append(all, sqlitestore.Unreadable(accountsFile, a.started, why))
+	}
+	return all
 }
 
 // signInConditions are what the sign-in says of itself. Where that cannot be read, nobody can
@@ -279,12 +274,12 @@ func (b *begun) date(all []health.Condition) {
 // emit gives e what is wrong, by d.
 func (a *App) emit(ctx context.Context, e *measure.Emitter, d *measure.Desc) {
 	all, unasked := a.wrong(ctx)
-	files := []string{accountsFile}
-	if !a.health.open.Load() || a.noFile == nil { // one that does not open is said apart
-		files = append(files, a.c.ID)
+	shut := "" // the file of which nobody can tell more than that it did not open
+	if a.health.open.Load() && a.noFile != nil {
+		shut = a.c.ID
 	}
-	for _, s := range a.codes.Series(all, map[string][]string{"store_file": files}) {
-		if !s.Active && slices.Contains(unasked, s.Code) {
+	for _, s := range a.codes.Series(all, map[string][]string{"store_file": {accountsFile, a.c.ID}}) {
+		if !s.Active && (slices.Contains(unasked, s.Code) || shut != "" && s.ID == shut) {
 			e.EmitLast(d, s.Code, s.ID) // nobody can tell, and 0 would say that all is well
 			continue
 		}

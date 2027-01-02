@@ -118,7 +118,7 @@ func (h app) asks(path, run string, header ...string) []string {
 func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h := home(t)
 	h.Start()
-	h.WaitFor(`command="docker exec tryout tryout admin setup-token"`)
+	h.WaitFor(`"command":"docker exec tryout tryout admin setup-token"`)
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 	if status, _ := h.Get(h.Plain + "/"); status != http.StatusPermanentRedirect && status != http.StatusTemporaryRedirect {
 		t.Errorf("the plain port answers %d, want the way to HTTPS", status)
@@ -147,14 +147,16 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	}
 	var codes []struct{ Name, Level, Meaning string }
 	h.Call(200, "GET", "/status/codes/all", look, nil, &codes)
-	if len(codes) < 10 || codes[0].Name != "store_unavailable" {
+	if !slices.ContainsFunc(codes, func(c struct{ Name, Level, Meaning string }) bool {
+		return c.Name == "store_unreadable" && c.Meaning != ""
+	}) {
 		t.Errorf("what can be wrong is %+v", codes)
 	}
 	h.Eventually(func() bool {
 		_, page := h.Get(h.Ops + "/metrics")
 		return strings.Contains(page, "\ntryout_terminals 1\n")
 	})
-	if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unavailable",id=""} 0`) || !strings.Contains(page, `tryout_build_info{version="test"} 1`) || !strings.Contains(page, `tryout_condition{code="store_damaged",id="accounts"} 0`) {
+	if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unreadable",id="accounts"} 0`) || !strings.Contains(page, `tryout_build_info{version="test"} 1`) || !strings.Contains(page, `tryout_condition{code="store_damaged",id="accounts"} 0`) {
 		t.Errorf("/metrics has:\n%s", page)
 	}
 	// What the alerts on errors and restarts read.
@@ -174,10 +176,10 @@ func TestAProgramDoesTheFirstDay(t *testing.T) {
 	h.Refused(401, "auth_required", "GET", "/terminals/all", "", nil)
 
 	log := h.Stop()
-	if strings.Contains(log, "level=ERROR") {
+	if strings.Contains(log, `"level":"ERROR"`) {
 		t.Errorf("the log of a good day has an error:\n%s", log)
 	}
-	for _, want := range []string{`by="` + kit.Username + ` (API key everything)" may_type=true`, `by="` + kit.Username + ` (API key look)" may_type=false`} {
+	for _, want := range []string{`"by":"` + kit.Username + ` (API key everything)","may_type":true`, `"by":"` + kit.Username + ` (API key look)","may_type":false`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log does not say who had the terminal open: %s\n%s", want, log)
 		}
@@ -231,7 +233,7 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			h.StartUntil("msg=store.files.open_failed ")
+			h.StartUntil(`"msg":"store.files.open_failed"`)
 			h.Eventually(h.Listens)
 			if status, page := h.Get(h.Base + "/"); status != 503 || !strings.Contains(page, "Tryout cannot start") {
 				t.Errorf("the page answers %d:\n%s", status, page)
@@ -244,7 +246,7 @@ func TestAStoreThatDoesNotOpenSaysSo(t *testing.T) {
 			if h.Command("health").Run() == nil {
 				t.Error("the container's check passes")
 			}
-			if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unavailable",id=""} 1`) {
+			if _, page := h.Get(h.Ops + "/metrics"); !strings.Contains(page, `tryout_condition{code="store_unreadable",id="accounts"} 1`) {
 				t.Errorf("/metrics does not say it:\n%s", page)
 			}
 			h.Stop()
@@ -267,30 +269,30 @@ func TestADamagedFileLeavesTheSignIn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.StartUntil("msg=store.files.open_failed ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.files.open_failed"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	h.Eventually(h.Listens)
 	if status, why := h.Get(h.Ops + "/healthz"); status != 503 || !strings.Contains(why, "is damaged") {
 		t.Errorf("/healthz answers %d: %s", status, why)
 	}
-	if got := h.wrong(key); !slices.Contains(got, "store_unavailable") {
+	if got := h.wrong(key); !slices.Contains(got, "store_unreadable") {
 		t.Errorf("the status says %v", got)
 	}
-	h.alarms("store_unavailable", "")
+	h.alarms("store_unreadable", "tryout")
 	if _, page := h.Get(h.Ops + "/metrics"); strings.Contains(page, `code="store_damaged",id="tryout"} 0`) || strings.Contains(page, `code="settings_invalid"`) {
 		t.Errorf("the figures call well what does not open:\n%s", page)
 	}
 	// Somebody who knows it puts it away for everybody, and the alarm goes on.
 	all := h.waiting(key)
-	at := slices.IndexFunc(all, func(one waits) bool { return one.Code == "store_unavailable" })
+	at := slices.IndexFunc(all, func(one waits) bool { return one.Code == "store_unreadable" })
 	if at < 0 || all[at].Level != "broken" {
 		t.Fatalf("what waits is %+v", all)
 	}
 	h.Call(200, "POST", "/needs/mute", key, kit.Object{"needs": []kit.Object{{"code": all[at].Code, "id": all[at].ID, "mark": all[at].Mark}}}, nil)
-	if slices.ContainsFunc(h.waiting(key), func(one waits) bool { return one.Code == "store_unavailable" }) {
+	if slices.ContainsFunc(h.waiting(key), func(one waits) bool { return one.Code == "store_unreadable" }) {
 		t.Error("what was muted still waits")
 	}
-	h.alarms("store_unavailable", "")
+	h.alarms("store_unreadable", "tryout")
 	h.Refused(503, "terminals_restoring", "POST", "/terminals", key, kit.Object{"id": kit.NewID()})
 	h.Refused(503, "store_damaged", "GET", terminals, key, nil)
 	h.SignIn(secret)
@@ -368,8 +370,8 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	}
 	for code, content := range map[string][]byte{"key_file_missing": nil, "key_file_foreign": foreign, "key_file_unusable": {}} {
 		put(content)
-		h.StartUntil("msg=store.key_file.away ")
-		h.WaitFor("msg=app.service.ready ")
+		h.StartUntil(`"msg":"store.key_file.away"`)
+		h.WaitFor(`"msg":"app.service.ready"`)
 		if got := h.wrong(key); !slices.Contains(got, code) {
 			t.Errorf("the status says %v, want %s", got, code)
 		}
@@ -419,8 +421,8 @@ func TestTheKeyFileIsGone(t *testing.T) {
 		t.Errorf("a new key took the place of the one that the app runs with:\n%s", out)
 	}
 	h.Stop()
-	h.StartUntil("msg=store.key_file.away ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.key_file.away"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err != nil || !strings.Contains(string(out), "no longer open: 1") {
 		t.Fatalf("the new key: %v\n%s", err, out)
 	}
@@ -436,8 +438,8 @@ func TestTheKeyFileIsGone(t *testing.T) {
 	// Somebody finds the lost file and puts it in the place of the new one.
 	h.Stop()
 	put(kept)
-	h.StartUntil(`reason="older than the key of `)
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"reason":"older than the key of `)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	if got := h.wrong(key); !slices.Contains(got, "key_file_older") {
 		t.Errorf("with the key file from before the status says %v", got)
 	}
@@ -482,8 +484,8 @@ func TestNoBackupGoesWhileNobodyCanSignIn(t *testing.T) {
 	if err := os.Rename(file, file+".away"); err != nil {
 		t.Fatal(err)
 	}
-	h.StartUntil("msg=store.key_file.away ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.key_file.away"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	h.backup(key)
 	if got := len(h.files("backups")); got <= before {
 		t.Errorf("there are %d files of backups, want the %d from before and the new ones", got, before)
@@ -532,7 +534,7 @@ func TestNoBackupGoesAfterAStartWithoutAccounts(t *testing.T) {
 	if err := os.WriteFile(file, bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.StartUntil("msg=store.files.open_failed ")
+	h.StartUntil(`"msg":"store.files.open_failed"`)
 	h.Eventually(func() bool {
 		_, err := os.Stat(filepath.Join(h.Dir, "sqlite-live", "keep-all.json"))
 		return err == nil
@@ -561,8 +563,8 @@ func TestNoNewKeyBesideADamagedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(h.Dir, "sqlite-live", "tryout.db"), bytes.Repeat([]byte("no database "), 2000), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.StartUntil("msg=store.key_file.away ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.key_file.away"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	if out, err := h.Command("admin", "new-key").CombinedOutput(); err == nil {
 		t.Errorf("a new key was made:\n%s", out)
 	}
@@ -590,9 +592,9 @@ func TestAForeignKeyBesideADamagedFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h.StartUntil("msg=store.key_file.away ")
-	h.WaitFor("msg=app.service.ready ")
-	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") || !slices.Contains(got, "store_unavailable") {
+	h.StartUntil(`"msg":"store.key_file.away"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
+	if got := h.wrong(key); !slices.Contains(got, "key_file_foreign") || !slices.Contains(got, "store_unreadable") {
 		t.Errorf("the status says %v", got)
 	}
 }
@@ -614,13 +616,27 @@ func TestASecondCopyEnds(t *testing.T) {
 // A place for the commands that is none stops no app: they meet it at the usual one.
 func TestASocketThatIsNoPath(t *testing.T) {
 	h := home(t, "ADMIN_SOCKET=run/made-up")
-	h.StartUntil("msg=settings.value.refused ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"settings.value.refused"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	if out, err := h.Command("admin", "setup-token").CombinedOutput(); err != nil {
 		t.Errorf("the command does not reach the app: %v\n%s", err, out)
 	}
 	if strings.Contains(h.Stop(), "run/made-up") {
 		t.Error("the log repeats what was written there")
+	}
+}
+
+// The form of the log follows the setting, from the next line on.
+func TestTheLogAsText(t *testing.T) {
+	h := home(t)
+	h.Start()
+	h.SetUp()
+	key := h.Key("settings", "view", "settings")
+	h.Save("/settings/log", key, kit.Object{"level": "info", "format": "text"})
+	h.Key("another", "view")
+	log := h.Stop()
+	if !strings.Contains(log, `"msg":"app.service.ready"`) || !strings.Contains(log, "level=INFO msg=") {
+		t.Errorf("the log does not change its form:\n%s", log)
 	}
 }
 
@@ -856,8 +872,8 @@ func TestALostStoreComesBackInTheFirstSetup(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(h.Dir, "sqlite-live")); err != nil {
 		t.Fatal(err)
 	}
-	h.StartUntil("msg=store.files.lost ")
-	h.WaitFor("msg=app.service.ready ")
+	h.StartUntil(`"msg":"store.files.lost"`)
+	h.WaitFor(`"msg":"app.service.ready"`)
 	h.Refused(401, "auth_key_invalid", "GET", "/backups/runs", key, nil)
 	h.Refused(403, "auth_setup_refused", "GET", "/backups/setup/runs", "", nil)
 	code := []string{"X-Auth-Setup-Token", h.Admin("setup-token")}
@@ -927,6 +943,9 @@ func TestALostStoreBeginsAgain(t *testing.T) {
 // newestBackup are the files of the backup that was made last, and when.
 func (h app) newestBackup() (names []string, at time.Time) {
 	for _, name := range h.files("backups") {
+		if !strings.HasSuffix(name, ".db") { // one that is being written
+			continue
+		}
 		made, err := time.Parse(stampForm, name[strings.LastIndex(name, "-")+1:])
 		switch {
 		case err != nil:

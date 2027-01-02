@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"net/http"
 	"sync/atomic"
+	"syscall"
 
+	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/sqlitestore"
@@ -17,7 +20,9 @@ import (
 // terminal is, or a service elsewhere: those are not for whoever runs the container.
 type standing struct {
 	// broken is why the store does not open, nil while it has not failed.
-	broken   atomic.Pointer[outage]
+	broken atomic.Pointer[outage]
+	// down are its files then, where the app goes on without any.
+	down     atomic.Pointer[[]health.Condition]
 	open     atomic.Bool // the store and the accounts
 	serving  atomic.Bool // the product ports
 	draining atomic.Bool
@@ -33,15 +38,23 @@ type outage struct {
 	class   httpserver.OutageClass
 }
 
+const noAccess = "the store cannot open: its files have to belong to the user that the app runs as"
+
 // outages has the last for every other error.
 var outages = []outage{
 	{sqlitestore.ErrDamaged, varData, "the store cannot open: its file is damaged, so a backup has to take its place", httpserver.OutageDamaged},
 	{sqlitestore.ErrNewer, varData, "the store cannot open: its file was written by a newer version of the app", httpserver.OutageNewer},
 	{sqlitestore.ErrNetworkFolder, varData, "the store cannot open: its folder is on a network share, so it has to move to a local disk", httpserver.OutageUnreadable},
 	{sqlitestore.ErrMissing, varData, "the store cannot open: one of its files is missing", httpserver.OutageUnreadable},
-	{sqlitestore.ErrCopied, varData, "the store cannot open: its file was copied while the app ran, so a backup has to take its place", httpserver.OutageDamaged},
+	{sqlitestore.ErrCopied, varData, "the store cannot open: its file is a copy of one that was in use, and the log says how to go on", httpserver.OutageDamaged},
 	{sqlitestore.ErrLogMissing, varData, "the store cannot open: the file beside it that holds its newest saves is missing or empty", httpserver.OutageDamaged},
 	{sqlitestore.ErrNoRoom, varData, "the store cannot open: the disk has too little room for its update", httpserver.OutageUnwritable},
+	{sqlitestore.ErrLogAlone, varData, "the store cannot open: one of its files is gone and its newest saves lie beside it, so that very file has to come back", httpserver.OutageUnreadable},
+	// Everything is still there with these, so none of them speaks of a backup.
+	{sqlitestore.ErrFull, varData, "the store cannot open: the disk is full, so it needs room", httpserver.OutageUnwritable},
+	{filesafe.ErrNotOwned, varData, noAccess, httpserver.OutageUnreadable},
+	{fs.ErrPermission, varData, noAccess, httpserver.OutageUnreadable},
+	{syscall.EROFS, varData, "the store cannot open: its folder can only be read, so it has to be mounted for writing", httpserver.OutageUnwritable},
 	{nil, varData, "the store cannot open: the log says why", httpserver.OutageUnreadable},
 }
 

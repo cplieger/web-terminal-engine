@@ -835,7 +835,14 @@ func TestAKeySetsTheBackupsUp(t *testing.T) {
 	// A script whose key has this one tick alone reads the section, whose tag each save sends.
 	script := h.Key("a script", "settings")
 	h.Save("/settings/backups", script, kit.Object{"hour": 5, "nightly": 14, "by_hand": 7, "by_key": 3})
-	h.Refused(403, "auth_right_required", "GET", "/settings/backups", h.Key("looks", "view"), nil)
+	// Whoever may only look sees in their state when they are made and how many stay.
+	looks := h.Key("looks", "view")
+	h.Refused(403, "auth_right_required", "GET", "/settings/backups", looks, nil)
+	var state struct{ Settings struct{ Hour, Nightly int } }
+	h.Call(200, "GET", "/backups/state", looks, nil, &state)
+	if state.Settings.Hour != 5 || state.Settings.Nightly != 14 {
+		t.Errorf("the state of the backups says %+v, want hour 5 and 14 that stay", state.Settings)
+	}
 }
 
 // Who gives an agent a key with every tick is asked for nothing any more: it sets up all there
